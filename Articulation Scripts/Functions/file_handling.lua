@@ -428,20 +428,23 @@ function export.safeSliderText(name)
     name = name:gsub(",", ";")
     name = name:gsub("{", "("):gsub("}", ")")
     name = name:gsub("[<>]", "")
-    name = name:gsub('"', "'")
     name = name:gsub("%c", " ")
     return name
 end
 
 -- Safe inside a generated EEL2 string literal. The name is written into the script as
--- `match("<name>", ...)`, `#articulationLayer1 = "<name>"` and the right-click menu, so a
--- double quote closes the literal early and the script will not compile -- which is the
--- other half of the crash from a name like `14"`, and the half a safe file name does not
--- cover. A backslash goes for the same reason.
+-- `match("<name>", ...)`, `#articulationLayer1 = "<name>"` and the right-click menu, so an
+-- unescaped double quote closes the literal early and the script will not compile -- the
+-- half of the `14"` crash that a safe file name does not cover.
+--
+-- Escaped, not replaced: EEL2 takes \" inside a string and yields one character, measured
+-- with ysfx (a literal "Cymbal 20\"" reports strlen 10). So `Cymbal 20"` keeps its inch
+-- mark everywhere except the file name, where Windows will not have it at all.
+-- The backslash has to go first, or the ones added here would be escaped in turn.
 function export.safeCodeText(name)
     name = tostring(name or "")
-    name = name:gsub("\\", "")
-    name = name:gsub('"', "'")
+    name = name:gsub("\\", "\\\\")
+    name = name:gsub('"', '\\"')
     name = name:gsub("%c", " ")
     return name
 end
