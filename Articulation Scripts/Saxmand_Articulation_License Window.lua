@@ -56,15 +56,11 @@ local BUY_URL     = "https://www.paypal.com/paypalme/saxmand"
 local BUY_URL2     = "https://saxmaniac28.gumroad.com/coffee"
 local SUPPORT_URL = "https://forum.cockos.com/showthread.php?t=299999"
 
-local function openWebpage(url)
-    if reaper.GetOS():match("Win") then
-    os.execute('start "" "' .. url .. '"')
-    elseif reaper.GetOS():match("mac") then
-    os.execute('open "' .. url .. '"')
-    else -- Assume Linux
-    os.execute('xdg-open "' .. url .. '"')
-    end
-end
+-- Shared, so Windows gets a hidden console rather than one flashing over REAPER, and so
+-- macOS is recognised at all: this used to test GetOS() for "mac", which an Intel Mac
+-- reporting "OSX64" does not contain, so Buy and Support silently fell through to
+-- xdg-open and did nothing.
+local openWebpage = require("file_handling").openExternally
 
 local text = 
 [[Hi there. Thanks for your interest in my "Articulation Scripts" system.

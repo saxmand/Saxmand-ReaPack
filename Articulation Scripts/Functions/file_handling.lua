@@ -382,11 +382,94 @@ function export.openFolderInExplorer(folderPath)
         local command = 'open "' .. folderPath .. '"'
         os.execute(command)
     elseif osName:find("Win") then
-        -- Windows
-        local command = 'explorer "' .. folderPath:gsub("/", "\\") .. '"'
-        os.execute(command)
+        -- Windows. Through ExecProcess rather than os.execute: os.execute goes by way of
+        -- a shell, and on Windows that shell gets a console window which flashes up over
+        -- REAPER. ExecProcess runs it hidden, so it wants a plain executable and its
+        -- arguments with no shell syntax. -1 means do not wait for it.
+        reaper.ExecProcess('explorer.exe "' .. folderPath:gsub("/", "\\") .. '"', -1)
     else
         reaper.ShowMessageBox("Unsupported OS: " .. osName, "Error", 0)
+    end
+end
+
+-- Characters a file name cannot carry. The union of every platform's rules, not just this
+-- one's, because a script written on macOS is shared and opened on Windows: "/" is the
+-- only one macOS rejects (and REAPER turns it into ":" on save), while Windows also
+-- refuses \ : * ? " < > | and will not keep a trailing dot or space.
+--
+-- Three reports on the forum are this one bug: a title holding ">>HELLO<<" (VSL's series
+-- label), a name holding a double quote (cymbal sizes, 14"), and a bank called
+-- "Amber Violin/Viola". Each produced a file name the OS refused, io.open then returned
+-- nil, and the write crashed the Creator with no indication of what it disliked.
+function export.safeFileName(name)
+    name = tostring(name or "")
+    name = name:gsub('[/\\:%*%?"<>|]', "-")
+    name = name:gsub("%c", "")            -- control characters, newlines included
+    name = name:gsub("^%s+", ""):gsub("[%s%.]+$", "")  -- Windows keeps neither
+    if name == "" then name = "Articulation Script" end
+    return name
+end
+
+-- A JSFX slider states its options as `<min,max,inc{one,two,three}>Label`, so a name
+-- carrying a comma or a curly bracket ends the list early and the whole plugin fails to
+-- parse. Only the text shown on the slider is changed; the articulation keeps its real
+-- name everywhere else, including in the JSON the script is rebuilt from.
+--
+-- Angle brackets go too. REAPER ends the slider definition at the first ">", so a name
+-- holding one truncates the whole line and the script will not compile -- measured, with
+-- VSL's ">>HELLO<<" series label. They are removed rather than swapped for parentheses,
+-- because ">>Dimension Strings<< Sustain" reads correctly with them gone and reads
+-- backwards as "))Dimension Strings(( Sustain".
+--
+-- Only what is shown on the slider changes. Selection is by index, so two names that
+-- collide after this still pick out different articulations.
+function export.safeSliderText(name)
+    name = tostring(name or "")
+    name = name:gsub(",", ";")
+    name = name:gsub("{", "("):gsub("}", ")")
+    name = name:gsub("[<>]", "")
+    name = name:gsub('"', "'")
+    name = name:gsub("%c", " ")
+    return name
+end
+
+-- Safe inside a generated EEL2 string literal. The name is written into the script as
+-- `match("<name>", ...)`, `#articulationLayer1 = "<name>"` and the right-click menu, so a
+-- double quote closes the literal early and the script will not compile -- which is the
+-- other half of the crash from a name like `14"`, and the half a safe file name does not
+-- cover. A backslash goes for the same reason.
+function export.safeCodeText(name)
+    name = tostring(name or "")
+    name = name:gsub("\\", "")
+    name = name:gsub('"', "'")
+    name = name:gsub("%c", " ")
+    return name
+end
+
+-- The same, for REAPER's gfx_showmenu format, where "|" separates entries and a leading
+-- ">", "<", "#" or "!" opens a submenu, closes one, greys an entry out or ticks it. A name
+-- carrying those does not fail to compile; it quietly rearranges the menu.
+function export.safeMenuText(name)
+    name = export.safeCodeText(name)
+    name = name:gsub("|", "/")
+    name = name:gsub("^[><#!]+", "")
+    return name
+end
+
+-- Opens a URL or a file with whatever the system has registered for it.
+--
+-- Windows gets ExecProcess rather than os.execute for the same reason as above: a console
+-- window flashing over REAPER. "start" is a cmd builtin rather than a program, so cmd runs
+-- it -- hidden, and with the empty "" where start expects a window title, or start treats
+-- a quoted URL as the title and opens nothing.
+function export.openExternally(target)
+    local osName = reaper.GetOS()
+    if osName:find("Win") then
+        reaper.ExecProcess('cmd.exe /C start "" "' .. target .. '"', -1)
+    elseif osName:find("OS") then
+        os.execute('open "' .. target .. '"')
+    else
+        os.execute('xdg-open "' .. target .. '"')
     end
 end
 
