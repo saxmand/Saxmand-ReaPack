@@ -2,6 +2,9 @@
 
 local export = {}
 
+-- For noteText, which picks the quote character REAPER wraps a note's text in.
+local file_handling = require("file_handling")
+
 local takeClickState = { name = nil, time = 0, count = 0 }
 
 local function findParamWithNameAndSetTo(track, fx_index, name, val)
@@ -254,7 +257,7 @@ local function setNotationText(take, articulation, allNotes, forceInsert)
                     end
                 end
                 if newName then
-                    local text = "NOTE " .. noteChannel .. " " .. notePitch .. " text " .. '"' .. newName .. '"'
+                    local text = file_handling.noteText(noteChannel, notePitch, newName)
                     reaper.MIDI_InsertTextSysexEvt(take, selected, muted, notePpqpos, 15, text, true)
                 end
             end
@@ -396,7 +399,7 @@ local function setNotationText_OLD(take, articulation, allNotes, isOff)
                 newName = articulation --.. " / "
             end
 
-            local text = "NOTE " .. noteChannel .. " " .. notePitch .. " text " .. '"' .. newName .. '"'
+            local text = file_handling.noteText(noteChannel, notePitch, newName)
             reaper.MIDI_InsertTextSysexEvt(take, selected, muted, notePpqpos, 15, text, true)
         end
     end
@@ -625,7 +628,7 @@ function export.addCurrentArticulationToNotesWithoutArticulations(take)
             end
             local newName = table.concat(parts, " / ")
             if newName ~= "" then
-                local text = "NOTE " .. noteChannel .. " " .. notePitch .. " text " .. '"' .. newName .. '"'
+                local text = file_handling.noteText(noteChannel, notePitch, newName)
                 reaper.MIDI_InsertTextSysexEvt(take, selected, muted, notePpqpos, 15, text, true)
                 addedAny = true
             end

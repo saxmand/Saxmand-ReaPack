@@ -476,4 +476,23 @@ function export.openExternally(target)
     end
 end
 
+-- A note's text, in the form REAPER stores it.
+--
+-- REAPER wraps the text in a quote character the text itself does not contain: a double
+-- quote normally, a single quote when the name holds a double one, a backtick when it
+-- holds both. Writing a double quote around a name that contains one makes REAPER
+-- truncate at the inner quote, which is how an articulation called `Cymbal 20"` lost its
+-- inch mark on the way onto the note.
+--
+-- A backtick never reaches here: the generator takes it out of the name, because REAPER
+-- turns a typed backtick into a single quote and because it is the last wrapper left.
+function export.noteText(channel, pitch, name)
+    name = tostring(name or "")
+    local quote = '"'
+    if name:find('"', 1, true) then
+        quote = name:find("'", 1, true) and "`" or "'"
+    end
+    return "NOTE " .. channel .. " " .. pitch .. " text " .. quote .. name .. quote
+end
+
 return export
