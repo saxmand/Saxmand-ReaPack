@@ -17,7 +17,14 @@
 
 local export = {}
 
+-- The file it is written to.
 export.name = "Saxmand_Articulation - Live MIDI marker (input FX)"
+
+-- What to look for in a track's FX list. REAPER reports an effect by its desc line, not
+-- by its file name, and those differ here by the underscore -- so matching on the file
+-- name found nothing, and the marker was neither recognised as already there nor ever
+-- removed. The distinctive tail is common to both and cannot drift apart again.
+export.match = "Live MIDI marker (input FX)"
 export.gmem = "SaxmandArticulationLive"
 
 -- Kept in step with the reader the generator emits. Raise it when the layout changes, and
@@ -124,16 +131,92 @@ function export.ensureInstalled()
     return true
 end
 
--- Puts it last in the track's input FX chain, once. Input FX is what the true flag on
--- TrackFX_AddByName asks for.
+-- Input FX are addressed by their index plus this.
+local INPUT_FX = 0x1000000
+
+-- REAPER's "Auto-float UI for FX created via FX browser" (Preferences > Plug-ins; the
+-- reaper.ini setting fxfloat_focus, bit 4). Held off while the marker is added, or its
+-- window opens over whatever the user was doing -- it is a thing that works in the
+-- background and has nothing to show.
+--
+-- Put back to what it was afterwards, read fresh rather than writing the old number back
+-- in case something else changed another bit meanwhile. Without SWS, whose config
+-- functions these are, nothing is touched either way.
+local function withoutAutoFloat(add)
+    local get, set = reaper.SNM_GetIntConfigVar, reaper.SNM_SetIntConfigVar
+    if not (get and set) then return add() end
+
+    local value = get("fxfloat_focus", -1)
+    local wasOn = (value & 4) == 4
+    if wasOn then set("fxfloat_focus", value & ~4) end
+
+    local ok, result = pcall(add)
+
+    if wasOn then set("fxfloat_focus", get("fxfloat_focus", -1) | 4) end
+    if not ok then error(result, 0) end
+    return result
+end
+
+-- Where it sits in the track's input FX chain, or nil. Walked by name rather than asked
+-- for by TrackFX_AddByName, whose return for an input FX is not worth depending on.
+function export.indexOnTrack(track)
+    if not track then return nil end
+    local count = reaper.TrackFX_GetRecCount and reaper.TrackFX_GetRecCount(track) or 0
+    for i = 0, count - 1 do
+        local _, name = reaper.TrackFX_GetFXName(track, INPUT_FX + i)
+        if name and name:find(export.match, 1, true) then return i end
+    end
+    return nil
+end
+
+-- Puts it in the track's input FX chain, if it is not already there. Input FX is what the
+-- true flag on TrackFX_AddByName asks for.
 function export.addToTrack(track)
     if not track then return false end
+    if export.indexOnTrack(track) then return true end
     if not export.ensureInstalled() then return false end
 
-    local existing = reaper.TrackFX_AddByName(track, export.fxName(), true, 0)
-    if existing >= 0 then return true end          -- already on the track's input FX
+    return withoutAutoFloat(function()
+        -- A positive instantiate adds it only if it is not already there, so this cannot
+        -- stack up a second copy even if the walk above missed one.
+        return reaper.TrackFX_AddByName(track, export.fxName(), true, 1) >= 0
+    end)
+end
 
-    return reaper.TrackFX_AddByName(track, export.fxName(), true, -1) >= 0
+-- Whether the track carries an articulation script at all.
+local function hasArticulationScript(track)
+    for fx = 0, reaper.TrackFX_GetCount(track) - 1 do
+        local _, name = reaper.TrackFX_GetFXName(track, fx)
+        if name and name:find("(Articulation Script)", 1, true) then return true end
+    end
+    return false
+end
+
+-- A track with no articulation script on it has nothing that reads the marker, so the
+-- marker goes. Assigning a script takes care of the case where one is there but does not
+-- want it; this is for the one left behind after a script was simply deleted.
+--
+-- Only the selected tracks, which is where the user is working, and not on every pass.
+local lastSweep = 0
+function export.sweepSelectedTracks()
+    local now = reaper.time_precise()
+    if now - lastSweep < 0.5 then return end
+    lastSweep = now
+
+    for i = 0, reaper.CountSelectedTracks(0) - 1 do
+        local track = reaper.GetSelectedTrack(0, i)
+        if track and export.indexOnTrack(track) and not hasArticulationScript(track) then
+            export.removeFromTrack(track)
+        end
+    end
+end
+
+-- Taken off again when a script that does not use it is put on the track, so turning the
+-- setting off and reassigning is enough to be rid of it.
+function export.removeFromTrack(track)
+    local index = export.indexOnTrack(track)
+    if not index then return false end
+    return reaper.TrackFX_Delete(track, INPUT_FX + index) and true or false
 end
 
 return export

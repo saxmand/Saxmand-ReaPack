@@ -92,9 +92,14 @@ function export.addMapToTrack(track, mapName, forceFxIndex)
         end
 
         -- The script can only tell a played note from a played-back one if something in
-        -- the input FX chain notes what was played, so the pair is installed together.
+        -- the input FX chain notes what was played, so the pair is installed together --
+        -- and taken apart again, so a track that used to carry a script wanting the
+        -- marker is not left with one nothing reads.
+        local live_midi_marker = require("live_midi_marker")
         if luaTable.instrumentSettings.useLiveMidiMarker then
-            require("live_midi_marker").addToTrack(track)
+            live_midi_marker.addToTrack(track)
+        else
+            live_midi_marker.removeFromTrack(track)
         end
 
         if luaTable.instrumentSettings.addKeyswitchNamesToPianoRoll then

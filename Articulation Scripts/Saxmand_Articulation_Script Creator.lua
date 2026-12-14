@@ -50,6 +50,7 @@ require("pathes")
 local export = require("export")
 local file_handling = require("file_handling")
 local mapping_handling = require("mapping_handling")
+local features = require("features")
 local musicxml = require("musicxml")
 local addMap = require("add_script_to_instrument")
 local buttons = require("special_buttons")
@@ -1625,28 +1626,15 @@ local function loop()
                 saveAppSettings()
             end
 
-            -- Low-latency monitoring bypasses effects that report latency, which silences
-            -- an articulation script using PDC completely. Turning the script's own PDC
-            -- off instead keeps it working, for the selected track, while that mode is on.
-            if appSettings.adaptivePdc == nil then appSettings.adaptivePdc = true end
-            ret, val = reaper.ImGui_Checkbox(ctx, "Adaptive PDC in low latency mode", appSettings.adaptivePdc)
+            -- Low-latency monitoring bypasses effects that report latency, which switches
+            -- an articulation script off entirely and the track stops responding.
+            if appSettings.keepScriptsInLowLatency == nil then appSettings.keepScriptsInLowLatency = true end
+            ret, val = reaper.ImGui_Checkbox(ctx, "Keep articulation scripts working in low latency mode", appSettings.keepScriptsInLowLatency)
             if ret then
-                appSettings.adaptivePdc = val
+                appSettings.keepScriptsInLowLatency = val
                 saveAppSettings()
             end
-            setToolTipFunc("While low-latency monitoring is on, REAPER bypasses effects that report latency -- including an articulation script using PDC, which then stops responding at all.\n\nThis turns the script's own Use PDC off for the selected track instead, and puts it back when low latency ends or the selection moves.")
-
-            if appSettings.adaptivePdc then
-                reaper.ImGui_Indent(ctx)
-                if appSettings.adaptivePdcUsePlaybackOffset == nil then appSettings.adaptivePdcUsePlaybackOffset = true end
-                ret, val = reaper.ImGui_Checkbox(ctx, "Use media playback offset meanwhile", appSettings.adaptivePdcUsePlaybackOffset)
-                if ret then
-                    appSettings.adaptivePdcUsePlaybackOffset = val
-                    saveAppSettings()
-                end
-                setToolTipFunc("With PDC off the script still delays by its own figure and nothing compensates, so notes play late.\n\nThe track's media playback offset does the same job as PDC without reporting latency, so it stands in while PDC is off and the timing stays right. Put back with everything else afterwards.")
-                reaper.ImGui_Unindent(ctx)
-            end 
+            setToolTipFunc("Low-latency monitoring switches off effects that report latency, which includes an articulation script using PDC -- the track then stops responding to articulations.\n\nThis asks ReaLLM to leave those scripts alone. Nothing is changed in the script itself.\n\nWithout ReaLLM installed this does nothing.") 
             setToolTipFunc("When adding a script to a track, embed the UI in the TCP")
             
             reaper.ImGui_SetNextItemWidth(ctx, 127)
@@ -3672,6 +3660,86 @@ len > 0 ? (
                                 return title
                             end
                             
+                            -- One cell's editor, chosen by what the registry says about the column.
+                            --
+                            -- This replaced a chain of twenty-one branches that each named a column and
+                            -- called one of the functions above with its own numbers. The numbers live in
+                            -- features.lua now, beside everything else about that column.
+                            --
+                            -- usedStreamdeckIds is passed in rather than read: it is a local of the row
+                            -- loop, so a function defined up here cannot see it.
+                            function renderCellEditor(id, columnName, row, column, usedStreamdeckIds)
+                                local entry = features.find(columnName)
+                                local editor = entry and entry.editor
+                                if not editor then return false end
+                            
+                                -- Numbered columns share one width, under the family name.
+                                local size = tableSizes[entry.family or entry.key]
+                                if editor.width == "set" then reaper.ImGui_SetNextItemWidth(ctx, size) end
+                            
+                                local kind = editor.kind
+                                if kind == "increment" then
+                                    if editor.evenDivided then
+                                        if modify == "Increment" then
+                                            modifyIncrement(id, columnName, row, column, false, false, editor.min, editor.max)
+                                        elseif modify == "Even Divided" then
+                                            evenDivided(id, columnName, row, column)
+                                        else -- same or default
+                                            modifyIncrement(id, columnName, row, column, true, false, editor.min, editor.max)
+                                        end
+                                    elseif editor.text then
+                                        local position = tableInfo[row].Position
+                                        local defaultText = (position and position ~= "" and position ~= "Any")
+                                            and ("(" .. position .. ")") or ""
+                                        modifyIncrement(id, columnName, row, column, true, true, nil, nil, defaultText)
+                                    elseif editor.sameOnly then
+                                        if modify == "Same" then
+                                            modifyIncrement(id, columnName, row, column, true, false, editor.min, editor.max)
+                                        end
+                                    else
+                                        if modify == "Same" then
+                                            modifyIncrement(id, columnName, row, column, true, false, editor.min, editor.max, editor.default)
+                                        elseif modify == "Increment" then
+                                            modifyIncrement(id, columnName, row, column, false, false, editor.min, editor.max, editor.default)
+                                        end
+                                    end
+                            
+                                elseif kind == "velocity" then
+                                    modifyVelocity(id, columnName, row, column, editor.min, editor.max, size)
+                            
+                                elseif kind == "pitchRange" then
+                                    modifyPitchRange(id, columnName, row, column, editor.min, editor.max, size)
+                            
+                                elseif kind == "notes" then
+                                    modifyNotes(id, columnName, row, column, modify)
+                            
+                                elseif kind == "exact" then
+                                    if editor.options == "legato" then
+                                        modifyExact(id, columnName, row, column, legatoSelection, legatoKeys)
+                                    elseif editor.options == "live" then
+                                        modifyExact(id, columnName, row, column, liveArticulationSelection, liveArticulationKeys)
+                                    end
+                            
+                                elseif kind == "exactFromTable" then
+                                    modifyExactFromTable(id, columnName, row, column, getArrayOfSubarray(musicxml.articulations, "name"))
+                            
+                                elseif kind == "keyboardTrigger" then
+                                    modifyKeyboardTrigger(id, columnName, row, column)
+                            
+                                elseif kind == "uniqueNumber" then
+                                    local number = modifyUniqueNumberTrigger(id, columnName, row, column)
+                                    -- Two rows sharing a Stream Deck number: only the first shows, so say so.
+                                    if number and tonumber(number) and number > 0
+                                       and usedStreamdeckIds and usedStreamdeckIds[number] and usedStreamdeckIds[number] > 1 then
+                                        local x, y = reaper.ImGui_GetItemRectMin(ctx)
+                                        local x2, y2 = reaper.ImGui_GetItemRectMax(ctx)
+                                        reaper.ImGui_DrawList_AddRect(draw_list, x, y, x2, y2, colorRed, nil, nil, 2)
+                                        setToolTipFunc("Make numbers unique, to ensure they show as expected\n.When two shares the same number, the first one will be shown")
+                                    end
+                                end
+                                return true
+                            end
+
                             function modifyExact(id, columnName, row, column, selections, keys, storeAsBoolean)
                                 local title, mainLaneRow = getArticulationTextFromLane(columnName, row, defaultValue)
                                 if storeAsBoolean then
@@ -3817,7 +3885,10 @@ len > 0 ? (
                                                 | reaper.ImGui_TableFlags_Borders()
 
                                 if reaper.ImGui_BeginTable(ctx, 'table1', columnAmount + 1, tableFlags) then --, tableWidth - 10, windowH - tableY - 40) then -- ,reaper.ImGui_GetTextLineHeightWithSpacing(ctx) * 20) then
-                                    reaper.ImGui_TableSetupScrollFreeze(ctx, 2, 1)
+                                    -- Group and Title both stay put when there is a Group
+                                    -- column; it used to freeze a fixed two, so Group took
+                                    -- the slot and the name scrolled away.
+                                    reaper.ImGui_TableSetupScrollFreeze(ctx, features.frozenColumnCount(mappingType), 1)
                                     -- Display headers so we can inspect their interaction with borders.
                                     -- (Headers are not the main purpose of this section of the demo, so we are not elaborating on them too much. See other sections for details)
                                     reaper.ImGui_TableSetupColumn(ctx, "play", reaper.ImGui_TableColumnFlags_WidthFixed(), tableSizes.Play)
@@ -3846,8 +3917,58 @@ len > 0 ? (
         
                                     for column = 1, columnAmount  do
                                         reaper.ImGui_TableSetColumnIndex(ctx, column)
+                                        -- Where this cell's content starts on screen, so the
+                                        -- line between this column and the next can be found.
+                                        local cellStartX, cellStartY = reaper.ImGui_GetCursorScreenPos(ctx)
                                         local column_name = mappingType[column] -- reaper.ImGui_TableGetColumnName(ctx, column) -- Retrieve name passed to TableSetupColumn()
-                                        
+
+                                        -- Drag the line at the right-hand end of a Group
+                                        -- or Title heading to set its width.
+                                        --
+                                        -- Positioned from this column's own cell, which is
+                                        -- frozen, so it holds still however far the table
+                                        -- is scrolled. Taking it from the cell after this
+                                        -- one did not: that cell scrolls, and the zone
+                                        -- slid out from under the line with it.
+                                        --
+                                        -- Placed by screen position rather than by SameLine
+                                        -- so it sits across the line instead of stopping
+                                        -- short of it, and the cursor is put back before
+                                        -- the heading is drawn.
+                                        local widthSetting = features.widthSetting(column_name)
+                                        local resizeWidth = tableSizes[column_name]
+                                        if widthSetting and resizeWidth then
+                                            local reach = 4
+                                            local cellPadX = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding())
+                                            local lineX = cellStartX + resizeWidth + (cellPadX or 0)
+
+                                            reaper.ImGui_SetCursorScreenPos(ctx, lineX - reach, cellStartY)
+                                            reaper.ImGui_InvisibleButton(ctx, "##width" .. column_name,
+                                                reach * 2, reaper.ImGui_GetFrameHeight(ctx))
+
+                                            if reaper.ImGui_IsItemHovered(ctx) or reaper.ImGui_IsItemActive(ctx) then
+                                                reaper.ImGui_SetMouseCursor(ctx, reaper.ImGui_MouseCursor_ResizeEW())
+                                            end
+                                            if reaper.ImGui_IsItemActive(ctx) then
+                                                resizingColumn = column_name
+                                                local dragX = reaper.ImGui_GetMouseDragDelta(ctx, nil, nil, reaper.ImGui_MouseButton_Left(), 0)
+                                                if dragX and math.abs(dragX) >= 1 then
+                                                    -- The setting is unscaled; the column is
+                                                    -- drawn at fontSize per cent of it, so the
+                                                    -- pixels dragged are converted back.
+                                                    local perCent = (appSettings.fontSize and appSettings.fontSize > 0) and appSettings.fontSize or 100
+                                                    local stored = appSettings[widthSetting] or 100
+                                                    appSettings[widthSetting] = math.max(40, math.min(600, stored + dragX * 100 / perCent))
+                                                    reaper.ImGui_ResetMouseDragDelta(ctx, reaper.ImGui_MouseButton_Left())
+                                                end
+                                            end
+
+                                            -- Back to where the heading goes. The heading is
+                                            -- drawn straight after, so the cursor is not left
+                                            -- moved with nothing submitted behind it.
+                                            reaper.ImGui_SetCursorScreenPos(ctx, cellStartX, cellStartY)
+                                        end
+
                                         visualColumnName = mapping_handling.getVisualColumnName(column_name)
                                         
                                         reaper.ImGui_AlignTextToFramePadding(ctx)
@@ -3880,7 +4001,9 @@ len > 0 ? (
                                             visualColumnName = visualColumnName .. " Held "
                                         end
                                         
-                                        if column_name ~= "Title" then 
+                                        -- Title is part of every map, so it has no remove
+                                        -- button; the registry is what says so now.
+                                        if features.removable(column_name) then 
                                             local textSize = reaper.ImGui_CalcTextSize(ctx, visualColumnName,0,0)
                                             reaper.ImGui_SameLine(ctx, textSize)
                                             -- if reaper.ImGui_InvisibleButton(ctx, "X##"..column,xSizeW+10, xSizeH) then
@@ -3889,60 +4012,24 @@ len > 0 ? (
                                             reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonHovered(), 0x880000FF)
                                             if reaper.ImGui_SmallButton(ctx, "X##" .. column) then
                                                 undo_redo.commit({tableInfo, mapping})
-                                                if column_name == "Group" then
-                                                    mapping.Group = nil
-                                                elseif column_name == "Channel" then
-                                                    mapping.Channel = nil
-                                                elseif column_name == "Velocity" then
-                                                    mapping.Velocity = nil
-                                                elseif column_name == "Delay" then
-                                                    mapping.Delay = nil  
-                                                elseif column_name == "Program" then
-                                                    mapping.Program = nil  
-                                                elseif column_name == "Pitch" then
-                                                    mapping.Pitch = nil 
-                                                elseif column_name == "Position" then
-                                                    mapping.Position = nil
-                                                elseif column_name == "FilterChannel" then
-                                                    mapping.FilterChannel = nil  
-                                                elseif column_name == "FilterPitch" then
-                                                    mapping.FilterPitch = nil 
-                                                elseif column_name == "FilterVelocity" then
-                                                    mapping.FilterVelocity = nil 
-                                                elseif column_name == "FilterSpeed" then
-                                                    mapping.FilterSpeed = nil 
-                                                elseif column_name == "FilterInterval" then
-                                                    mapping.FilterInterval = nil 
-                                                elseif column_name == "FilterCount" then
-                                                    mapping.FilterCount = nil                                                                                                
-                                                elseif column_name == "Layer" then
-                                                    mapping.Layer = nil  
-                                                elseif column_name == "Transpose" then 
-                                                    mapping.Transpose = nil 
-                                                elseif column_name == "Interval" then
-                                                    mapping.Interval = nil 
-                                                elseif column_name == "KT" then
-                                                    mapping.KT = nil 
-                                                elseif column_name == "SD" then
-                                                    mapping.SD = nil 
-                                                elseif column_name == "Notation" then
-                                                    mapping.Notation = nil
-                                                elseif column_name == "LiveArticulation" then
-                                                    mapping.LiveArticulation = nil
-                                                elseif column_name == "UIText" then
-                                                    mapping.UIText = nil
-                                                elseif mapping_handling.getCCNumber(column_name) then
-                                                    mapping[column_name] = nil 
-                                                elseif mapping_handling.getNoteNumber(column_name) then  
-                                                    mapping[column_name] = nil 
-                                                end
+                                                -- Every branch of the chain that used to
+                                                -- be here did this, naming one column each.
+                                                mapping[column_name] = nil
                                             end
                                             reaper.ImGui_PopStyleColor(ctx, 3)
                                         end
+
+                                        -- Drag the right edge of the heading to set the
+                                        -- column's width. Only Group and Title: their
+                                        -- width is kept in a setting, which is what the
+                                        -- drag writes, where every other column is sized
+                                        -- to fit its contents and would have nowhere to
+                                        -- keep a dragged width.
                                         -- reaper.ImGui_PopID(ctx)
                                                                         
                                         reaper.ImGui_TableSetBgColor(ctx, reaper.ImGui_TableBgTarget_CellBg(), colorDarkGrey)
                                     end
+
     
                                     function rowIsALane(row)
                                         return tableInfo[row] and tableInfo[row].isLane
@@ -4243,117 +4330,8 @@ len > 0 ? (
                                                 
                                                 
                                             
-                                            elseif columnName == "Program" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Program)
-                                                if modify == "Same" then
-                                                    modifyIncrement(id, columnName, row, column, true, false, 0, 127, "")
-                                                elseif modify == "Increment" then
-                                                    modifyIncrement(id, columnName, row, column, false, false, 0, 127, "")
-                                                end
-                                            elseif columnName == "Channel" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Channel)
-                                                if modify == "Same" then
-                                                    modifyIncrement(id, columnName, row, column, true, false, 1, 16, 1)
-                                                elseif modify == "Increment" then
-                                                    modifyIncrement(id, columnName, row, column, false, false, 1, 16, 1)
-                                                end
-                                            elseif columnName == "Delay" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Delay)
-                                                if modify == "Same" then
-                                                    modifyIncrement(id, columnName, row, column, true, false, 0, 4000)
-                                                end
-                                            elseif columnName == "Pitch" then   
-                                                --modifyNotes(id, columnName, row, column, modify) 
-                                                modifyPitchRange(id, columnName, row, column, 0, 127, tableSizes.Pitch)
-                                            elseif columnName == "Velocity" then  
-                                                --reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Velocity)
-                                                modifyVelocity(id, columnName, row, column, 0, 127,tableSizes.Velocity) 
-                                            elseif mapping_handling.getNoteNumber(columnName) then 
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Note)
-                                                -- tableInfo[row][columnName] = 12
-                                                -- reaper.ShowConsoleMsg(#(tableInfo[row]).. " note\n")
-                                                -- reaper.ImGui_Button(ctx,columnName)
-                                                --if isNotALane(columnName, row) then
-                                                    modifyNotes(id, columnName, row, column, modify)
-                                                --end
-                                                
-                                                
-                                            elseif mapping_handling.getCCNumber(columnName) then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.CC)
-                                                --if isNotALane(columnName, row) then
-                                                    
-                                                        
-                                                    if modify == "Increment" then
-                                                        modifyIncrement(id, columnName, row, column, false, false, 0, 127)
-                                                    elseif modify == "Even Divided" then
-                                                        evenDivided(id, columnName, row, column)
-                                                    else -- same or default
-                                                        modifyIncrement(id, columnName, row, column, true, false, 0, 127)
-                                                    end 
-                                                --end
-                                            elseif columnName == "Position" then 
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Position)
-                                                modifyExact(id, columnName, row, column, legatoSelection, legatoKeys)
-                                                
-                                            elseif columnName == "FilterVelocity" then  
-                                                modifyVelocity(id, columnName, row, column, 0, 127, tableSizes.FilterVelocity)    
-                                            elseif columnName == "FilterSpeed" then  
-                                                modifyVelocity(id, columnName, row, column, 0, 4000, tableSizes.FilterSpeed, nil)
-                                            elseif columnName == "FilterInterval" then  
-                                                modifyVelocity(id, columnName, row, column, 0, 127, tableSizes.FilterInterval, nil)
-                                            elseif columnName == "FilterCount" then  
-                                                modifyVelocity(id, columnName, row, column, 0, 100, tableSizes.FilterCount, nil)
-                                            elseif columnName == "FilterChannel" then  
-                                                modifyVelocity(id, columnName, row, column, 1, 16, tableSizes.FilterChannel) 
-                                            elseif columnName == "FilterPitch" then  
-                                                modifyPitchRange(id, columnName, row, column, 0, 127, tableSizes.FilterPitch)
-                                                
-                                            elseif columnName == "Transpose" then 
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Transpose)
-                                                if modify == "Same" then
-                                                    modifyIncrement(id, columnName, row, column, true, false, -127, 127,0)
-                                                elseif modify == "Increment" then
-                                                    modifyIncrement(id, columnName, row, column, false, false, -127, 127,0)
-                                                end 
-                                            elseif columnName == "Interval" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Interval)
-                                                --if isNotALane(columnName, row) then
-                                                    if modify == "Same" then
-                                                        modifyIncrement(id, columnName, row, column, true, false, -127, 127)
-                                                    elseif modify == "Increment" then
-                                                        modifyIncrement(id, columnName, row, column, false, false, -127, 127)
-                                                    end 
-                                                --end
-                                            elseif columnName == "KT" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.KT)
-                                                --if isNotALane(columnName, row) then
-                                                    modifyKeyboardTrigger(id, columnName, row, column)
-                                                --end
-                                            elseif columnName == "SD" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.SD)
-                                                --if isNotALane(columnName, row) then
-                                                    local number = modifyUniqueNumberTrigger(id, columnName, row, column)
-                                                    if number and tonumber(number) and number > 0 and usedStreamdeckIds[number] and usedStreamdeckIds[number] > 1 then                                                     
-                                                        local x, y = reaper.ImGui_GetItemRectMin(ctx)
-                                                        local x2, y2 = reaper.ImGui_GetItemRectMax(ctx)
-                                                        reaper.ImGui_DrawList_AddRect(draw_list, x, y, x2, y2, colorRed, nil, nil, 2)
-                                                        setToolTipFunc("Make numbers unique, to ensure they show as expected\n.When two shares the same number, the first one will be shown")
-                                                    end
-                                                --end
-                                            elseif columnName == "LiveArticulation" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.LiveArticulation)
-                                                modifyExact(id, columnName, row, column, liveArticulationSelection, liveArticulationKeys)
-                                            elseif columnName == "Notation" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Notation)
-                                                --if isNotALane(columnName, row) then 
-                                                    modifyExactFromTable(id, columnName, row, column, getArrayOfSubarray(musicxml.articulations, "name"))
-                                                --end
-                                            elseif columnName == "UIText" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.UIText)
-                                                --if modify == "Same" then
-                                                    local defaultText = (tableInfo[row].Position and tableInfo[row].Position ~= "" and tableInfo[row].Position ~= "Any") and ("(" .. tableInfo[row].Position .. ")") or ""
-                                                    modifyIncrement(id, columnName, row, column, true, true, nil, nil, defaultText)
-                                                --end
+                                            else
+                                                renderCellEditor(id, columnName, row, column, usedStreamdeckIds)
                                             end
                                             -- elseif column > 3 then 
                                             --  reaper.ImGui_SetNextItemWidth(ctx,90)
@@ -4498,6 +4476,18 @@ len > 0 ? (
                                     
                                     tableEndPosY = reaper.ImGui_GetCursorPosY(ctx) 
                                     reaper.ImGui_EndTable(ctx)
+
+                                    -- Letting go, handled here rather than in the heading
+                                    -- being dragged: a column removed mid-drag takes its
+                                    -- own heading with it, and the drag would never end.
+                                    if resizingColumn and not reaper.ImGui_IsMouseDown(ctx, reaper.ImGui_MouseButton_Left()) then
+                                        local setting = features.widthSetting(resizingColumn)
+                                        if setting and appSettings[setting] then
+                                            appSettings[setting] = math.floor(appSettings[setting] + 0.5)
+                                            saveAppSettings()
+                                        end
+                                        resizingColumn = nil
+                                    end
                                 end
                               reaper.ImGui_EndChild(ctx)
                             end 

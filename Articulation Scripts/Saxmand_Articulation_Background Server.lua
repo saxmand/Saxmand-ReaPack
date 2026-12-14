@@ -327,6 +327,8 @@ end
 
 local function loop()
     low_latency_pdc.update()
+    -- A live MIDI marker left on a track whose articulation script has gone.
+    require("live_midi_marker").sweepSelectedTracks()
 
     state            = reaper.JS_Mouse_GetState(-1)
     isShiftPressed   = (state & 0x08) ~= 0
@@ -746,9 +748,6 @@ toolbarSet = true
 reaper.defer(loop)
 
 local function exit()
-    -- Never leave a project with PDC switched off behind the user's back.
-    low_latency_pdc.restoreAll()
-    low_latency_pdc.releaseReaLlm()
     if engine then engine:destroy() end
     reaper.SetExtState("articulationMapOnDevice", "trackName", "", false)
     reaper.SetExtState("articulationMapOnDevice", "articulations", "", false)
