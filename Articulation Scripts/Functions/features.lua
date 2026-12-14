@@ -40,9 +40,9 @@ export.groups = {
 --   { scale = n }         n, scaled
 export.list = {
     { key = "Group",  group = "identity", order = 110, width = { setting = "tableSizeGroup" },
-      long = "Group the articulation belongs to" },
+      pinned = true, long = "Group the articulation belongs to" },
     { key = "Title",  group = "identity", order = 120, width = { setting = "tableSizeTitle" },
-      always = true, long = "Name of the articulation" },
+      always = true, pinned = true, long = "Name of the articulation" },
     { key = "Layer",  group = "identity", order = 130, width = { sample = "Layer  X" },
       long = "Which layer the articulation belongs to" },
     { key = "Notation", group = "identity", order = 140, width = { sample = "Notation     X" },
@@ -169,6 +169,23 @@ function export.label(columnName)
         return entry.label or entry.family
     end
     return entry.label or entry.key
+end
+
+-- How many columns stay put when the table is scrolled sideways, counting the play column
+-- on the left that is not a mapping at all.
+--
+-- Only the leading pinned ones count: a column cannot be frozen unless everything to its
+-- left is too. Which is the whole point here -- with a Group column present it comes
+-- first, and freezing a fixed two columns froze the play column and Group while letting
+-- the name of the articulation scroll out of sight.
+function export.frozenColumnCount(columns)
+    local frozen = 1
+    for _, name in ipairs(columns or {}) do
+        local entry = export.find(name)
+        if not (entry and entry.pinned) then break end
+        frozen = frozen + 1
+    end
+    return frozen
 end
 
 -- Whether the column can be taken out of the table. A column marked always is part of

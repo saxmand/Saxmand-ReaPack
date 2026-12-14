@@ -3818,7 +3818,10 @@ len > 0 ? (
                                                 | reaper.ImGui_TableFlags_Borders()
 
                                 if reaper.ImGui_BeginTable(ctx, 'table1', columnAmount + 1, tableFlags) then --, tableWidth - 10, windowH - tableY - 40) then -- ,reaper.ImGui_GetTextLineHeightWithSpacing(ctx) * 20) then
-                                    reaper.ImGui_TableSetupScrollFreeze(ctx, 2, 1)
+                                    -- Group and Title both stay put when there is a Group
+                                    -- column; it used to freeze a fixed two, so Group took
+                                    -- the slot and the name scrolled away.
+                                    reaper.ImGui_TableSetupScrollFreeze(ctx, features.frozenColumnCount(mappingType), 1)
                                     -- Display headers so we can inspect their interaction with borders.
                                     -- (Headers are not the main purpose of this section of the demo, so we are not elaborating on them too much. See other sections for details)
                                     reaper.ImGui_TableSetupColumn(ctx, "play", reaper.ImGui_TableColumnFlags_WidthFixed(), tableSizes.Play)
