@@ -176,6 +176,34 @@ function export.addToTrack(track)
     end)
 end
 
+-- Whether the track carries an articulation script at all.
+local function hasArticulationScript(track)
+    for fx = 0, reaper.TrackFX_GetCount(track) - 1 do
+        local _, name = reaper.TrackFX_GetFXName(track, fx)
+        if name and name:find("(Articulation Script)", 1, true) then return true end
+    end
+    return false
+end
+
+-- A track with no articulation script on it has nothing that reads the marker, so the
+-- marker goes. Assigning a script takes care of the case where one is there but does not
+-- want it; this is for the one left behind after a script was simply deleted.
+--
+-- Only the selected tracks, which is where the user is working, and not on every pass.
+local lastSweep = 0
+function export.sweepSelectedTracks()
+    local now = reaper.time_precise()
+    if now - lastSweep < 0.5 then return end
+    lastSweep = now
+
+    for i = 0, reaper.CountSelectedTracks(0) - 1 do
+        local track = reaper.GetSelectedTrack(0, i)
+        if track and export.indexOnTrack(track) and not hasArticulationScript(track) then
+            export.removeFromTrack(track)
+        end
+    end
+end
+
 -- Taken off again when a script that does not use it is put on the track, so turning the
 -- setting off and reassigning is enough to be rid of it.
 function export.removeFromTrack(track)

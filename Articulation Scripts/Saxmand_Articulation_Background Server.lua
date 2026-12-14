@@ -327,6 +327,8 @@ end
 
 local function loop()
     low_latency_pdc.update()
+    -- A live MIDI marker left on a track whose articulation script has gone.
+    require("live_midi_marker").sweepSelectedTracks()
 
     state            = reaper.JS_Mouse_GetState(-1)
     isShiftPressed   = (state & 0x08) ~= 0
