@@ -102,7 +102,7 @@ function readLocalScripts()
                 tbl.index = #articulation_scripts_list_currentVersion + 1
                 tbl.json = "//json:" .. jsonString
 
-                tbl.name = tbl.mapName or ""
+                tbl.name = script.name or "" --tbl.mapName or ""
                 tbl.creator = tbl.instrumentSettings.Creator or ""
                 tbl.vendor = tbl.instrumentSettings.Vendor or ""
                 tbl.product = tbl.instrumentSettings.Product or ""
@@ -207,8 +207,8 @@ function findPatchesMatching(patchesObject)
         local columnText = {}
         for i, v in ipairs(columnsTbl) do
             if i == 1 then
-                allFieldsText = allFieldsText .. tbl.mapName
-                columnText[v] = tbl.mapName
+                allFieldsText = allFieldsText .. (tbl.name and tbl.name or tbl.mapName)
+                columnText[v] = (tbl.name and tbl.name or tbl.mapName)
             else
                 allFieldsText = allFieldsText .. (tbl.instrumentSettings[v] and (" " .. tbl.instrumentSettings[v]) or "")
                 columnText[v] = (tbl.instrumentSettings[v] and (" " .. tbl.instrumentSettings[v]) or "")
@@ -535,7 +535,7 @@ local function loop()
         setToolTipFunc("Clear search.\n - Press escape to clear")
 
         function addScript()
-            addMapToInstruments(mapName, nil, { genTime = genTime, overwrite = true })
+            addMapToInstruments(mapName, isLocal and true or nil, { genTime = genTime, overwrite = true })
             if not isLocal then
                 --  reloadLocalScript = true
             end
@@ -752,7 +752,7 @@ local function loop()
                         local index = tbl.index
                         local isFocused = focusedScriptIndex == index
                         if v == "Name" then
-                            local name = tbl.mapName -- database_focus == "Local"  and tbl.name or tbl.mapName
+                            local name = (tbl.name and tbl.name or tbl.mapName) -- database_focus == "Local"  and tbl.name or tbl.mapName
                             if reaper.ImGui_Selectable(ctx, name .. "##" .. patchNumber .. "column1", isFocused) then
                                 focusedScriptIndex = index
 
