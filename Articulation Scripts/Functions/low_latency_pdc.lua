@@ -20,28 +20,52 @@ local suspended = {}
 local PDC_PARAM_NAME = "Use PDC"
 
 -- REAPER has no API for "is low-latency monitoring on"; it is an action toggle, so it is
--- asked for by command id. Stored rather than hard-coded because the id is not something
--- that can be looked up by name, and a wrong one would leave this quietly doing nothing.
--- Set it with export.setCommandId, or from the action's "Copy selected action command ID".
+-- asked for by command id.
+--
+-- The default is ReaLLM, ak5k's low-latency monitoring extension, which is what provides
+-- the toggle. It is a named command, so it resolves itself and nothing needs configuring
+-- -- and when the extension is not installed the lookup simply fails and this leaves
+-- every track alone. Override it with export.setCommandId for a different action, by name
+-- ("_SOMETHING") or by number.
 local SECTION = "ArticulationScripts"
 local KEY = "lowLatencyCommandId"
+local DEFAULT_COMMAND = "_AK5K_REALLM"
 
-function export.commandId()
-    local stored = tonumber(reaper.GetExtState(SECTION, KEY) or "")
-    return stored and stored > 0 and stored or nil
-end
+-- Re-resolved now and then rather than once: the extension may not have registered its
+-- action yet the first time this runs.
+local resolved, resolvedFrom, resolvedAt = nil, nil, 0
 
 function export.setCommandId(id)
-    reaper.SetExtState(SECTION, KEY, tostring(tonumber(id) or 0), true)
+    reaper.SetExtState(SECTION, KEY, tostring(id or ""), true)
+    resolved, resolvedFrom, resolvedAt = nil, nil, 0
 end
 
--- nil when we have not been told which action to watch, so the caller can say so once
--- rather than behaving as though low latency were simply off.
+function export.commandId()
+    local want = reaper.GetExtState(SECTION, KEY)
+    if not want or want == "" then want = DEFAULT_COMMAND end
+
+    local now = reaper.time_precise()
+    if resolved and resolvedFrom == want and now - resolvedAt < 5 then return resolved end
+
+    local id
+    if want:sub(1, 1) == "_" then
+        id = reaper.NamedCommandLookup(want)    -- 0 when the extension is not installed
+    else
+        id = tonumber(want)
+    end
+    if not id or id == 0 then id = nil end
+
+    resolved, resolvedFrom, resolvedAt = id, want, now
+    return id
+end
+
+-- nil when there is no such action, so the caller leaves everything alone rather than
+-- behaving as though low latency were simply off.
 function export.lowLatencyOn()
     local id = export.commandId()
     if not id then return nil end
     local state = reaper.GetToggleCommandState(id)
-    if state == -1 then return nil end          -- not a toggle, or not a known action
+    if state == -1 then return nil end          -- known, but it does not report a state
     return state == 1
 end
 
