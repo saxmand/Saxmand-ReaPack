@@ -748,6 +748,7 @@ reaper.defer(loop)
 local function exit()
     -- Never leave a project with PDC switched off behind the user's back.
     low_latency_pdc.restoreAll()
+    low_latency_pdc.releaseReaLlm()
     if engine then engine:destroy() end
     reaper.SetExtState("articulationMapOnDevice", "trackName", "", false)
     reaper.SetExtState("articulationMapOnDevice", "articulations", "", false)
