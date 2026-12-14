@@ -141,42 +141,43 @@ end
 -- ReaLLM's own hook
 --------------------------------------------------------------------------------
 
--- Llm_SetParameterChange tells ReaLLM to move a parameter instead of disabling the
--- effect. That is a better answer than anything done from out here: ReaLLM decides when
--- latency has to come down and flips "Use PDC" itself, so the script is never bypassed,
--- there is no polling race, and nothing has to work out who bypassed what.
+-- ReaLLM's Llm_SetParameterChange looks made for this -- it moves a parameter instead of
+-- disabling the effect -- but registering one makes ReaLLM rename the effect, to "llm js:
+-- ..." , so it can recognise what it manages. That rename is on the FX instance, it shows
+-- in the chain, and anything matching an articulation script by its exact name stops
+-- finding it. Not worth it, so it is not used; the switching below does the same job
+-- without touching the name.
 --
--- Registered per effect name because that is how ReaLLM identifies them, and the slider's
--- index differs between generated scripts.
-local registered = {}
-
--- Defined below, but called from above it.
-local restoreTrack
-
+-- Clearing up after it: a rename that looks like ReaLLM's is undone, and the registration
+-- is cleared under both the renamed and the original name, since which one it keys on is
+-- not documented. A name the user chose themselves is left alone.
 local function reaLlmAvailable()
     return reaper.Llm_SetParameterChange ~= nil
 end
 
-local function registerParameterChange(track, fxName, pdcParam)
-    local key = fxName .. "/" .. pdcParam
-    if registered[key] then return end
-    registered[key] = true
-    -- val1 is the value it is left at normally, val2 the one it takes when latency has to
-    -- come down: on, then off.
-    reaper.Llm_SetParameterChange(fxName, pdcParam, 1, 0)
+local function namedConfig(track, fx, key)
+    local ok, value = reaper.TrackFX_GetNamedConfigParm(track, fx, key)
+    return ok and value or nil
 end
 
-local function clearParameterChanges()
-    if not reaLlmAvailable() then registered = {} return end
-    for key in pairs(registered) do
-        local fxName = key:match("^(.*)/%-?%d+$")
-        if fxName then
-            -- -666 clears every change registered for that name.
-            reaper.Llm_SetParameterChange(fxName, -666, 0, 0)
+local function undoReaLlmRename(track, fx)
+    local renamed = namedConfig(track, fx, "renamed_name")
+    if not renamed or renamed == "" then return end
+    if not renamed:lower():match("^llm%s") then return end   -- the user's own name, not ReaLLM's
+
+    local original = namedConfig(track, fx, "original_name")
+    if reaLlmAvailable() then
+        -- -666 clears every change registered for that name.
+        reaper.Llm_SetParameterChange(renamed, -666, 0, 0)
+        if original and original ~= "" then
+            reaper.Llm_SetParameterChange(original, -666, 0, 0)
         end
     end
-    registered = {}
+    reaper.TrackFX_SetNamedConfigParm(track, fx, "renamed_name", "")
 end
+
+-- Defined below, but called from above it.
+local restoreTrack
 
 -- Everything that has to be true while low latency is on, for one track. Safe to call
 -- every cycle: it only acts where the state differs from what is wanted.
@@ -260,21 +261,11 @@ local function trackByGuid(guid)
     end
 end
 
--- Told to ReaLLM up front, not once it has already decided to reduce latency: it needs to
--- know there is a parameter to move before it reaches for the bypass.
-local function registerTrack(track)
-    if not reaLlmAvailable() then return end
-    for _, f in ipairs(articulationFx(track)) do
-        registerParameterChange(track, select(2, reaper.TrackFX_GetFXName(track, f.fx)), f.pdcParam)
-    end
-end
-
 -- Called from the background server's loop. Only looks at the selected tracks, and only
 -- touches one whose state needs to differ.
 function export.update()
     if not export.enabled() then
         if next(suspended) then export.restoreAll() end
-        if next(registered) then clearParameterChanges() end
         return
     end
 
@@ -286,7 +277,9 @@ function export.update()
         local track = reaper.GetSelectedTrack(0, i)
         if track then
             local guid = trackGuid(track)
-            registerTrack(track)
+            -- Undo a rename ReaLLM left behind, from when this did register a
+            -- parameter change with it.
+            for _, f in ipairs(articulationFx(track)) do undoReaLlmRename(track, f.fx) end
             if on then
                 wanted[guid] = true
                 suspendTrack(track, guid)
@@ -308,10 +301,9 @@ function export.restoreAll()
     end
 end
 
--- Leaves ReaLLM as it was found, so a project is not left with changes registered by a
--- script that is no longer running.
+-- Kept so the background server's exit hook stays valid; nothing is registered with
+-- ReaLLM any more, so there is nothing to give back.
 function export.releaseReaLlm()
-    clearParameterChanges()
 end
 
 return export
