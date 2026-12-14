@@ -1,7 +1,7 @@
 -- @description Articulation Scripts
 -- @author Saxmand
 -- @package Articulation Scripts
--- @version 1.6.1
+-- @version 1.7.0
 -- @about
 --   A complete system for the MOST advanced articulation system
 -- @provides
@@ -21,7 +21,17 @@
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Converter.lua
 -- @changelog
 --   Scripts need regenerating for the fixes below to take effect.
---   (1.6.0 was never released: its compiled dependencies were built before the fixes.)
+--   Low latency
+--   + New option: "Keep articulation scripts working in low latency mode" (on by
+--     default). Low-latency monitoring switches off effects that report latency, which
+--     includes an articulation script using PDC -- the track then stopped responding to
+--     articulations at all. The script is switched back on instead. One you switched off
+--     yourself is left alone. Needs ReaLLM, which comes with ReaPack.
+--   Creator
+--   + Group and Title both stay in place now when the table is scrolled sideways. With a
+--     Group column the name used to scroll out of sight.
+--   + The Group and Title columns can be made wider or narrower by dragging the right-hand
+--     end of their heading.
 --   Timing
 --   + Notes without an articulation now play where they were written. They used to take
 --     the delay of whichever articulation was last used, so they played early and came
