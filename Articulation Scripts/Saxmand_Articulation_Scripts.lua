@@ -1,7 +1,7 @@
 -- @description Articulation Scripts
 -- @author Saxmand
 -- @package Articulation Scripts
--- @version 1.6.0
+-- @version 1.6.1
 -- @about
 --   A complete system for the MOST advanced articulation system
 -- @provides
@@ -21,6 +21,7 @@
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Converter.lua
 -- @changelog
 --   Scripts need regenerating for the fixes below to take effect.
+--   (1.6.0 was never released: its compiled dependencies were built before the fixes.)
 --   Timing
 --   + Notes without an articulation now play where they were written. They used to take
 --     the delay of whichever articulation was last used, so they played early and came
