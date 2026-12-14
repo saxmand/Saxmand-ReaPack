@@ -178,69 +178,42 @@ local function clearParameterChanges()
     registered = {}
 end
 
--- With ReaLLM moving the parameter, all that is left out here is the compensation: when
--- it has switched PDC off, the track's playback offset has to do PDC's job, and when it
--- switches back the offset has to go. Driven by what the parameter actually reads, so it
--- follows ReaLLM rather than guessing at the same time as it.
-local function followParameter(track, guid)
-    local list = articulationFx(track)
-    if #list == 0 then return end
-
-    local anyOff, longestDelayMs = false, 0
-    for _, f in ipairs(list) do
-        registerParameterChange(track, select(2, reaper.TrackFX_GetFXName(track, f.fx)), f.pdcParam)
-        local pdc = reaper.TrackFX_GetParam(track, f.fx, f.pdcParam)
-        if pdc and pdc <= 0 then
-            anyOff = true
-            if f.delayParam then
-                local ms = reaper.TrackFX_GetParam(track, f.fx, f.delayParam)
-                if ms and ms < 0 and -ms > longestDelayMs then longestDelayMs = -ms end
-            end
-        end
-    end
-
-    local held = suspended[guid]
-    if anyOff and export.usesPlaybackOffset() and longestDelayMs > 0 then
-        if not held then
-            suspended[guid] = {
-                fx = {},
-                offsetFlag = reaper.GetMediaTrackInfo_Value(track, "I_PLAY_OFFSET_FLAG"),
-                offsetValue = reaper.GetMediaTrackInfo_Value(track, "D_PLAY_OFFSET"),
-            }
-            reaper.SetMediaTrackInfo_Value(track, "I_PLAY_OFFSET_FLAG", 0)
-            reaper.SetMediaTrackInfo_Value(track, "D_PLAY_OFFSET", -longestDelayMs / 1000)
-        end
-    elseif held then
-        restoreTrack(track, guid)
-    end
-end
-
+-- Everything that has to be true while low latency is on, for one track. Safe to call
+-- every cycle: it only acts where the state differs from what is wanted.
+--
+-- ReaLLM is asked to move the parameter itself, which is the better route -- it then never
+-- bypasses the script. But that depends on it matching the effect by name and on the
+-- parameter index meaning what we think, neither of which can be checked from here, so
+-- the switching is done here as well. Where ReaLLM got there first the parameter already
+-- reads off and this adds nothing; where it did not, the result is the same.
 local function suspendTrack(track, guid)
-    if suspended[guid] then return end
-
     local list = articulationFx(track)
     if #list == 0 then return end
 
-    local saved = { fx = {} }
-    local useOffset = export.usesPlaybackOffset()
-    local longestDelayMs = 0
+    local saved = suspended[guid] or { fx = {} }
+    local anyOff, longestDelayMs = false, 0
 
     for _, f in ipairs(list) do
-        local entry = { fx = f.fx, pdcParam = f.pdcParam }
-
         -- Bypassed, but the user did not do it: low-latency monitoring got there first.
         -- Switching PDC off removes its reason to, so the effect is put back on.
-        local enabledNow = reaper.TrackFX_GetEnabled(track, f.fx)
-        if not enabledNow and userEnabled[fxKey(guid, f.fx)] ~= false then
+        if not reaper.TrackFX_GetEnabled(track, f.fx)
+           and userEnabled[fxKey(guid, f.fx)] ~= false then
             reaper.TrackFX_SetEnabled(track, f.fx, true)
-            entry.reenabled = true
         end
 
         local pdc = reaper.TrackFX_GetParam(track, f.fx, f.pdcParam)
         if pdc and pdc > 0 then
-            entry.pdcValue = pdc
+            -- Remembered once: a second pass must not record the zero we just wrote.
+            local already = false
+            for _, e in ipairs(saved.fx) do if e.fx == f.fx then already = true end end
+            if not already then
+                saved.fx[#saved.fx + 1] = { fx = f.fx, pdcParam = f.pdcParam, pdcValue = pdc }
+            end
             reaper.TrackFX_SetParam(track, f.fx, f.pdcParam, 0)
-
+            pdc = 0
+        end
+        if pdc and pdc <= 0 then
+            anyOff = true
             -- "PDC delay" holds the compensation in milliseconds, negative. The track
             -- offset has to cover the longest of them.
             if f.delayParam then
@@ -248,21 +221,19 @@ local function suspendTrack(track, guid)
                 if ms and ms < 0 and -ms > longestDelayMs then longestDelayMs = -ms end
             end
         end
-
-        if entry.pdcValue or entry.reenabled then saved.fx[#saved.fx + 1] = entry end
     end
 
-    if #saved.fx == 0 then return end
-
-    -- Same compensation, by a route that reports no latency, so nothing moves.
-    if useOffset and longestDelayMs > 0 then
+    -- Same compensation, by a route that reports no latency, so nothing moves. Applied
+    -- whoever switched PDC off, us or ReaLLM.
+    if anyOff and export.usesPlaybackOffset() and longestDelayMs > 0
+       and saved.offsetFlag == nil then
         saved.offsetFlag = reaper.GetMediaTrackInfo_Value(track, "I_PLAY_OFFSET_FLAG")
         saved.offsetValue = reaper.GetMediaTrackInfo_Value(track, "D_PLAY_OFFSET")
         reaper.SetMediaTrackInfo_Value(track, "I_PLAY_OFFSET_FLAG", 0)
         reaper.SetMediaTrackInfo_Value(track, "D_PLAY_OFFSET", -longestDelayMs / 1000)
     end
 
-    suspended[guid] = saved
+    if #saved.fx > 0 or saved.offsetFlag ~= nil then suspended[guid] = saved end
 end
 
 function restoreTrack(track, guid)
@@ -289,6 +260,15 @@ local function trackByGuid(guid)
     end
 end
 
+-- Told to ReaLLM up front, not once it has already decided to reduce latency: it needs to
+-- know there is a parameter to move before it reaches for the bypass.
+local function registerTrack(track)
+    if not reaLlmAvailable() then return end
+    for _, f in ipairs(articulationFx(track)) do
+        registerParameterChange(track, select(2, reaper.TrackFX_GetFXName(track, f.fx)), f.pdcParam)
+    end
+end
+
 -- Called from the background server's loop. Only looks at the selected tracks, and only
 -- touches one whose state needs to differ.
 function export.update()
@@ -298,26 +278,6 @@ function export.update()
         return
     end
 
-    -- ReaLLM can move the parameter itself, which is better than anything done from here:
-    -- the effect is never bypassed, so there is no race to win and no question of who
-    -- bypassed it. All that is left is making the playback offset follow.
-    if reaLlmAvailable() then
-        local seen = {}
-        for i = 0, reaper.CountSelectedTracks(0) - 1 do
-            local track = reaper.GetSelectedTrack(0, i)
-            if track then
-                local guid = trackGuid(track)
-                seen[guid] = true
-                followParameter(track, guid)
-            end
-        end
-        for guid in pairs(suspended) do
-            if not seen[guid] then restoreTrack(trackByGuid(guid), guid) end
-        end
-        return
-    end
-
-    -- Without it, watch the toggle and do the switching here instead.
     local on = export.lowLatencyOn()
     if on == nil then return end                -- nothing to watch; leave everything alone
 
@@ -326,6 +286,7 @@ function export.update()
         local track = reaper.GetSelectedTrack(0, i)
         if track then
             local guid = trackGuid(track)
+            registerTrack(track)
             if on then
                 wanted[guid] = true
                 suspendTrack(track, guid)
