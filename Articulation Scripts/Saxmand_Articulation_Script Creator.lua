@@ -3990,12 +3990,18 @@ len > 0 ? (
                                         -- keep a dragged width.
                                         local widthSetting = features.widthSetting(column_name)
                                         if widthSetting then
+                                            -- Placed at the column's own width, not at
+                                            -- whatever space is left. These columns are
+                                            -- never given a TableSetupColumn, so inside
+                                            -- the cell GetContentRegionAvail reports the
+                                            -- rest of the table: padding out to it made
+                                            -- the first column as wide as everything.
                                             local gripWidth = 8
-                                            local avail = reaper.ImGui_GetContentRegionAvail(ctx)
-                                            reaper.ImGui_SameLine(ctx, 0, 0)
-                                            if avail > gripWidth then
-                                                reaper.ImGui_Dummy(ctx, avail - gripWidth, 1)
-                                                reaper.ImGui_SameLine(ctx, 0, 0)
+                                            local columnWidth = tableSizes[column_name]
+                                            if columnWidth and columnWidth > gripWidth then
+                                                reaper.ImGui_SameLine(ctx, columnWidth - gripWidth)
+                                            else
+                                                reaper.ImGui_SameLine(ctx)
                                             end
                                             reaper.ImGui_InvisibleButton(ctx, "##width" .. column_name,
                                                 gripWidth, reaper.ImGui_GetFrameHeight(ctx))
