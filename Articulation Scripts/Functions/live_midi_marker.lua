@@ -17,7 +17,14 @@
 
 local export = {}
 
+-- The file it is written to.
 export.name = "Saxmand_Articulation - Live MIDI marker (input FX)"
+
+-- What to look for in a track's FX list. REAPER reports an effect by its desc line, not
+-- by its file name, and those differ here by the underscore -- so matching on the file
+-- name found nothing, and the marker was neither recognised as already there nor ever
+-- removed. The distinctive tail is common to both and cannot drift apart again.
+export.match = "Live MIDI marker (input FX)"
 export.gmem = "SaxmandArticulationLive"
 
 -- Kept in step with the reader the generator emits. Raise it when the layout changes, and
@@ -157,7 +164,7 @@ function export.indexOnTrack(track)
     local count = reaper.TrackFX_GetRecCount and reaper.TrackFX_GetRecCount(track) or 0
     for i = 0, count - 1 do
         local _, name = reaper.TrackFX_GetFXName(track, INPUT_FX + i)
-        if name and name:find(export.name, 1, true) then return i end
+        if name and name:find(export.match, 1, true) then return i end
     end
     return nil
 end
