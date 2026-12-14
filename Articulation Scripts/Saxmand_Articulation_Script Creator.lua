@@ -4498,7 +4498,13 @@ len > 0 ? (
                                             end
                                         end
 
+                                        -- Putting the cursor back is not enough on its
+                                        -- own: moving it without submitting anything
+                                        -- leaves the child unable to work out its own
+                                        -- bounds, and EndChild says so. A zero-sized item
+                                        -- settles it without taking any space.
                                         reaper.ImGui_SetCursorScreenPos(ctx, keepX, keepY)
+                                        reaper.ImGui_Dummy(ctx, 0, 0)
                                     end
 
                                     -- Letting go, handled here rather than inside a grab
