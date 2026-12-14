@@ -3673,6 +3673,86 @@ len > 0 ? (
                                 return title
                             end
                             
+                            -- One cell's editor, chosen by what the registry says about the column.
+                            --
+                            -- This replaced a chain of twenty-one branches that each named a column and
+                            -- called one of the functions above with its own numbers. The numbers live in
+                            -- features.lua now, beside everything else about that column.
+                            --
+                            -- usedStreamdeckIds is passed in rather than read: it is a local of the row
+                            -- loop, so a function defined up here cannot see it.
+                            function renderCellEditor(id, columnName, row, column, usedStreamdeckIds)
+                                local entry = features.find(columnName)
+                                local editor = entry and entry.editor
+                                if not editor then return false end
+                            
+                                -- Numbered columns share one width, under the family name.
+                                local size = tableSizes[entry.family or entry.key]
+                                if editor.width == "set" then reaper.ImGui_SetNextItemWidth(ctx, size) end
+                            
+                                local kind = editor.kind
+                                if kind == "increment" then
+                                    if editor.evenDivided then
+                                        if modify == "Increment" then
+                                            modifyIncrement(id, columnName, row, column, false, false, editor.min, editor.max)
+                                        elseif modify == "Even Divided" then
+                                            evenDivided(id, columnName, row, column)
+                                        else -- same or default
+                                            modifyIncrement(id, columnName, row, column, true, false, editor.min, editor.max)
+                                        end
+                                    elseif editor.text then
+                                        local position = tableInfo[row].Position
+                                        local defaultText = (position and position ~= "" and position ~= "Any")
+                                            and ("(" .. position .. ")") or ""
+                                        modifyIncrement(id, columnName, row, column, true, true, nil, nil, defaultText)
+                                    elseif editor.sameOnly then
+                                        if modify == "Same" then
+                                            modifyIncrement(id, columnName, row, column, true, false, editor.min, editor.max)
+                                        end
+                                    else
+                                        if modify == "Same" then
+                                            modifyIncrement(id, columnName, row, column, true, false, editor.min, editor.max, editor.default)
+                                        elseif modify == "Increment" then
+                                            modifyIncrement(id, columnName, row, column, false, false, editor.min, editor.max, editor.default)
+                                        end
+                                    end
+                            
+                                elseif kind == "velocity" then
+                                    modifyVelocity(id, columnName, row, column, editor.min, editor.max, size)
+                            
+                                elseif kind == "pitchRange" then
+                                    modifyPitchRange(id, columnName, row, column, editor.min, editor.max, size)
+                            
+                                elseif kind == "notes" then
+                                    modifyNotes(id, columnName, row, column, modify)
+                            
+                                elseif kind == "exact" then
+                                    if editor.options == "legato" then
+                                        modifyExact(id, columnName, row, column, legatoSelection, legatoKeys)
+                                    elseif editor.options == "live" then
+                                        modifyExact(id, columnName, row, column, liveArticulationSelection, liveArticulationKeys)
+                                    end
+                            
+                                elseif kind == "exactFromTable" then
+                                    modifyExactFromTable(id, columnName, row, column, getArrayOfSubarray(musicxml.articulations, "name"))
+                            
+                                elseif kind == "keyboardTrigger" then
+                                    modifyKeyboardTrigger(id, columnName, row, column)
+                            
+                                elseif kind == "uniqueNumber" then
+                                    local number = modifyUniqueNumberTrigger(id, columnName, row, column)
+                                    -- Two rows sharing a Stream Deck number: only the first shows, so say so.
+                                    if number and tonumber(number) and number > 0
+                                       and usedStreamdeckIds and usedStreamdeckIds[number] and usedStreamdeckIds[number] > 1 then
+                                        local x, y = reaper.ImGui_GetItemRectMin(ctx)
+                                        local x2, y2 = reaper.ImGui_GetItemRectMax(ctx)
+                                        reaper.ImGui_DrawList_AddRect(draw_list, x, y, x2, y2, colorRed, nil, nil, 2)
+                                        setToolTipFunc("Make numbers unique, to ensure they show as expected\n.When two shares the same number, the first one will be shown")
+                                    end
+                                end
+                                return true
+                            end
+
                             function modifyExact(id, columnName, row, column, selections, keys, storeAsBoolean)
                                 local title, mainLaneRow = getArticulationTextFromLane(columnName, row, defaultValue)
                                 if storeAsBoolean then
@@ -4205,117 +4285,8 @@ len > 0 ? (
                                                 
                                                 
                                             
-                                            elseif columnName == "Program" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Program)
-                                                if modify == "Same" then
-                                                    modifyIncrement(id, columnName, row, column, true, false, 0, 127, "")
-                                                elseif modify == "Increment" then
-                                                    modifyIncrement(id, columnName, row, column, false, false, 0, 127, "")
-                                                end
-                                            elseif columnName == "Channel" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Channel)
-                                                if modify == "Same" then
-                                                    modifyIncrement(id, columnName, row, column, true, false, 1, 16, 1)
-                                                elseif modify == "Increment" then
-                                                    modifyIncrement(id, columnName, row, column, false, false, 1, 16, 1)
-                                                end
-                                            elseif columnName == "Delay" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Delay)
-                                                if modify == "Same" then
-                                                    modifyIncrement(id, columnName, row, column, true, false, 0, 4000)
-                                                end
-                                            elseif columnName == "Pitch" then   
-                                                --modifyNotes(id, columnName, row, column, modify) 
-                                                modifyPitchRange(id, columnName, row, column, 0, 127, tableSizes.Pitch)
-                                            elseif columnName == "Velocity" then  
-                                                --reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Velocity)
-                                                modifyVelocity(id, columnName, row, column, 0, 127,tableSizes.Velocity) 
-                                            elseif mapping_handling.getNoteNumber(columnName) then 
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Note)
-                                                -- tableInfo[row][columnName] = 12
-                                                -- reaper.ShowConsoleMsg(#(tableInfo[row]).. " note\n")
-                                                -- reaper.ImGui_Button(ctx,columnName)
-                                                --if isNotALane(columnName, row) then
-                                                    modifyNotes(id, columnName, row, column, modify)
-                                                --end
-                                                
-                                                
-                                            elseif mapping_handling.getCCNumber(columnName) then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.CC)
-                                                --if isNotALane(columnName, row) then
-                                                    
-                                                        
-                                                    if modify == "Increment" then
-                                                        modifyIncrement(id, columnName, row, column, false, false, 0, 127)
-                                                    elseif modify == "Even Divided" then
-                                                        evenDivided(id, columnName, row, column)
-                                                    else -- same or default
-                                                        modifyIncrement(id, columnName, row, column, true, false, 0, 127)
-                                                    end 
-                                                --end
-                                            elseif columnName == "Position" then 
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Position)
-                                                modifyExact(id, columnName, row, column, legatoSelection, legatoKeys)
-                                                
-                                            elseif columnName == "FilterVelocity" then  
-                                                modifyVelocity(id, columnName, row, column, 0, 127, tableSizes.FilterVelocity)    
-                                            elseif columnName == "FilterSpeed" then  
-                                                modifyVelocity(id, columnName, row, column, 0, 4000, tableSizes.FilterSpeed, nil)
-                                            elseif columnName == "FilterInterval" then  
-                                                modifyVelocity(id, columnName, row, column, 0, 127, tableSizes.FilterInterval, nil)
-                                            elseif columnName == "FilterCount" then  
-                                                modifyVelocity(id, columnName, row, column, 0, 100, tableSizes.FilterCount, nil)
-                                            elseif columnName == "FilterChannel" then  
-                                                modifyVelocity(id, columnName, row, column, 1, 16, tableSizes.FilterChannel) 
-                                            elseif columnName == "FilterPitch" then  
-                                                modifyPitchRange(id, columnName, row, column, 0, 127, tableSizes.FilterPitch)
-                                                
-                                            elseif columnName == "Transpose" then 
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Transpose)
-                                                if modify == "Same" then
-                                                    modifyIncrement(id, columnName, row, column, true, false, -127, 127,0)
-                                                elseif modify == "Increment" then
-                                                    modifyIncrement(id, columnName, row, column, false, false, -127, 127,0)
-                                                end 
-                                            elseif columnName == "Interval" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Interval)
-                                                --if isNotALane(columnName, row) then
-                                                    if modify == "Same" then
-                                                        modifyIncrement(id, columnName, row, column, true, false, -127, 127)
-                                                    elseif modify == "Increment" then
-                                                        modifyIncrement(id, columnName, row, column, false, false, -127, 127)
-                                                    end 
-                                                --end
-                                            elseif columnName == "KT" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.KT)
-                                                --if isNotALane(columnName, row) then
-                                                    modifyKeyboardTrigger(id, columnName, row, column)
-                                                --end
-                                            elseif columnName == "SD" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.SD)
-                                                --if isNotALane(columnName, row) then
-                                                    local number = modifyUniqueNumberTrigger(id, columnName, row, column)
-                                                    if number and tonumber(number) and number > 0 and usedStreamdeckIds[number] and usedStreamdeckIds[number] > 1 then                                                     
-                                                        local x, y = reaper.ImGui_GetItemRectMin(ctx)
-                                                        local x2, y2 = reaper.ImGui_GetItemRectMax(ctx)
-                                                        reaper.ImGui_DrawList_AddRect(draw_list, x, y, x2, y2, colorRed, nil, nil, 2)
-                                                        setToolTipFunc("Make numbers unique, to ensure they show as expected\n.When two shares the same number, the first one will be shown")
-                                                    end
-                                                --end
-                                            elseif columnName == "LiveArticulation" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.LiveArticulation)
-                                                modifyExact(id, columnName, row, column, liveArticulationSelection, liveArticulationKeys)
-                                            elseif columnName == "Notation" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Notation)
-                                                --if isNotALane(columnName, row) then 
-                                                    modifyExactFromTable(id, columnName, row, column, getArrayOfSubarray(musicxml.articulations, "name"))
-                                                --end
-                                            elseif columnName == "UIText" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.UIText)
-                                                --if modify == "Same" then
-                                                    local defaultText = (tableInfo[row].Position and tableInfo[row].Position ~= "" and tableInfo[row].Position ~= "Any") and ("(" .. tableInfo[row].Position .. ")") or ""
-                                                    modifyIncrement(id, columnName, row, column, true, true, nil, nil, defaultText)
-                                                --end
+                                            else
+                                                renderCellEditor(id, columnName, row, column, usedStreamdeckIds)
                                             end
                                             -- elseif column > 3 then 
                                             --  reaper.ImGui_SetNextItemWidth(ctx,90)
