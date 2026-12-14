@@ -50,6 +50,7 @@ require("pathes")
 local export = require("export")
 local file_handling = require("file_handling")
 local mapping_handling = require("mapping_handling")
+local features = require("features")
 local musicxml = require("musicxml")
 local addMap = require("add_script_to_instrument")
 local buttons = require("special_buttons")
@@ -3880,7 +3881,9 @@ len > 0 ? (
                                             visualColumnName = visualColumnName .. " Held "
                                         end
                                         
-                                        if column_name ~= "Title" then 
+                                        -- Title is part of every map, so it has no remove
+                                        -- button; the registry is what says so now.
+                                        if features.removable(column_name) then 
                                             local textSize = reaper.ImGui_CalcTextSize(ctx, visualColumnName,0,0)
                                             reaper.ImGui_SameLine(ctx, textSize)
                                             -- if reaper.ImGui_InvisibleButton(ctx, "X##"..column,xSizeW+10, xSizeH) then
@@ -3889,53 +3892,9 @@ len > 0 ? (
                                             reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonHovered(), 0x880000FF)
                                             if reaper.ImGui_SmallButton(ctx, "X##" .. column) then
                                                 undo_redo.commit({tableInfo, mapping})
-                                                if column_name == "Group" then
-                                                    mapping.Group = nil
-                                                elseif column_name == "Channel" then
-                                                    mapping.Channel = nil
-                                                elseif column_name == "Velocity" then
-                                                    mapping.Velocity = nil
-                                                elseif column_name == "Delay" then
-                                                    mapping.Delay = nil  
-                                                elseif column_name == "Program" then
-                                                    mapping.Program = nil  
-                                                elseif column_name == "Pitch" then
-                                                    mapping.Pitch = nil 
-                                                elseif column_name == "Position" then
-                                                    mapping.Position = nil
-                                                elseif column_name == "FilterChannel" then
-                                                    mapping.FilterChannel = nil  
-                                                elseif column_name == "FilterPitch" then
-                                                    mapping.FilterPitch = nil 
-                                                elseif column_name == "FilterVelocity" then
-                                                    mapping.FilterVelocity = nil 
-                                                elseif column_name == "FilterSpeed" then
-                                                    mapping.FilterSpeed = nil 
-                                                elseif column_name == "FilterInterval" then
-                                                    mapping.FilterInterval = nil 
-                                                elseif column_name == "FilterCount" then
-                                                    mapping.FilterCount = nil                                                                                                
-                                                elseif column_name == "Layer" then
-                                                    mapping.Layer = nil  
-                                                elseif column_name == "Transpose" then 
-                                                    mapping.Transpose = nil 
-                                                elseif column_name == "Interval" then
-                                                    mapping.Interval = nil 
-                                                elseif column_name == "KT" then
-                                                    mapping.KT = nil 
-                                                elseif column_name == "SD" then
-                                                    mapping.SD = nil 
-                                                elseif column_name == "Notation" then
-                                                    mapping.Notation = nil
-                                                elseif column_name == "LiveArticulation" then
-                                                    mapping.LiveArticulation = nil
-                                                elseif column_name == "UIText" then
-                                                    mapping.UIText = nil
-                                                elseif mapping_handling.getCCNumber(column_name) then
-                                                    mapping[column_name] = nil 
-                                                elseif mapping_handling.getNoteNumber(column_name) then  
-                                                    mapping[column_name] = nil 
-                                                end
+                                                -- Every branch of the chain that used to
+                                                -- be here did this, naming one column each.
+                                                mapping[column_name] = nil
                                             end
                                             reaper.ImGui_PopStyleColor(ctx, 3)
                                         end

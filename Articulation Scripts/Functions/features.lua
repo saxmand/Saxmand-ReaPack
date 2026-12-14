@@ -46,59 +46,80 @@ export.list = {
     { key = "Layer",  group = "identity", order = 130, width = { sample = "Layer  X" },
       long = "Which layer the articulation belongs to" },
     { key = "Notation", group = "identity", order = 140, width = { sample = "Notation     X" },
-      long = "Notation text this articulation answers to" },
+      long = "Notation text this articulation answers to" ,
+      editor = { kind = "exactFromTable", width = "set", options = "notation" } },
 
     { family = "Note", pattern = "^Note(%d+)$", label = "Note", group = "switch", order = 210,
-      width = { sample = "Note (M)      X" }, lanes = true, long = "Keyswitch note to send" },
+      width = { sample = "Note (M)      X" }, lanes = true, long = "Keyswitch note to send" ,
+      editor = { kind = "notes", width = "set" } },
     -- The heading carries the number for a CC, because which CC it is matters at a
     -- glance; a Note column's number is only which keyswitch slot it is, so the heading
     -- is just "Note" and the number lives in the row.
     { family = "CC", pattern = "^CC(%d+)$", group = "control", order = 310,
       labelFromKey = true, width = { sample = "CC127 X" }, lanes = true,
-      long = "CC value to send" },
+      long = "CC value to send" ,
+      editor = { kind = "increment", width = "set", min = 0, max = 127, evenDivided = true } },
 
     { key = "Program",   group = "note", order = 405, width = { sample = "Program  X" },
-      lanes = true, long = "Program change to send" },
+      lanes = true, long = "Program change to send" ,
+      editor = { kind = "increment", width = "set", min = 0, max = 127, default = "" } },
     { key = "Velocity",  group = "note", order = 410, width = { sameAs = "FilterVelocity" },
-      lanes = true, long = "Velocity to play the note at" },
+      lanes = true, long = "Velocity to play the note at" ,
+      editor = { kind = "velocity", width = "arg", min = 0, max = 127 } },
     { key = "Channel",   group = "note", order = 415, width = { sample = "Channel X" },
-      lanes = true, long = "MIDI channel to send on" },
+      lanes = true, long = "MIDI channel to send on" ,
+      editor = { kind = "increment", width = "set", min = 1, max = 16, default = 1 } },
     { key = "Delay",     label = "N.Delay", group = "note", order = 420,
       width = { sample = "N.Delay  X" }, lanes = true,
-      long = "Negative delay: how far ahead of the beat to trigger" },
+      long = "Negative delay: how far ahead of the beat to trigger" ,
+      editor = { kind = "increment", width = "set", min = 0, max = 4000, sameOnly = true } },
     { key = "Pitch",     group = "note", order = 425, width = { sameAs = "FilterVelocity" },
-      lanes = true, long = "Force the note to a pitch" },
+      lanes = true, long = "Force the note to a pitch" ,
+      editor = { kind = "pitchRange", width = "arg", min = 0, max = 127 } },
     { key = "Transpose", group = "note", order = 430, width = { sample = "Traspose   X" },
-      lanes = true, long = "Transpose the note" },
+      lanes = true, long = "Transpose the note" ,
+      editor = { kind = "increment", width = "set", min = -127, max = 127, default = 0 } },
     { key = "Interval",  group = "note", order = 435, width = { sample = "Interval   X" },
-      lanes = true, long = "Add a second note at this interval" },
+      lanes = true, long = "Add a second note at this interval" ,
+      editor = { kind = "increment", width = "set", min = -127, max = 127 } },
 
     { key = "Position",       group = "filter", order = 505, width = { sample = "Position   X" },
-      lanes = true, long = "Where in a phrase the note falls" },
+      lanes = true, long = "Where in a phrase the note falls" ,
+      editor = { kind = "exact", width = "set", options = "legato" } },
     { key = "FilterChannel",  label = "F.Channel",  group = "filter", order = 510,
-      width = { sample = "F.Channel  X" }, lanes = true, long = "Only on this incoming channel" },
+      width = { sample = "F.Channel  X" }, lanes = true, long = "Only on this incoming channel" ,
+      editor = { kind = "velocity", width = "arg", min = 1, max = 16 } },
     { key = "FilterPitch",    label = "F.Pitch",    group = "filter", order = 515,
-      width = { sameAs = "FilterVelocity" }, lanes = true, long = "Only within this pitch range" },
+      width = { sameAs = "FilterVelocity" }, lanes = true, long = "Only within this pitch range" ,
+      editor = { kind = "pitchRange", width = "arg", min = 0, max = 127 } },
     { key = "FilterVelocity", label = "F.Velocity", group = "filter", order = 520,
       width = { sample = "F.Velocity  X", extra = 10 }, lanes = true,
-      long = "Only within this velocity range" },
+      long = "Only within this velocity range" ,
+      editor = { kind = "velocity", width = "arg", min = 0, max = 127 } },
     { key = "FilterSpeed",    label = "F.Speed",    group = "filter", order = 525,
       width = { sample = "F.Speed  X" }, lanes = true,
-      long = "Only when notes are this far apart" },
+      long = "Only when notes are this far apart" ,
+      editor = { kind = "velocity", width = "arg", min = 0, max = 4000, plain = true } },
     { key = "FilterInterval", label = "F.Interval", group = "filter", order = 530,
-      width = { sample = "F.Interval  X" }, lanes = true, long = "Only at this interval" },
+      width = { sample = "F.Interval  X" }, lanes = true, long = "Only at this interval" ,
+      editor = { kind = "velocity", width = "arg", min = 0, max = 127, plain = true } },
     { key = "FilterCount",    label = "F.N.Count",  group = "filter", order = 535,
       width = { sample = "F.Note Count  X" }, lanes = true,
-      long = "Only on this many notes into the phrase" },
+      long = "Only on this many notes into the phrase" ,
+      editor = { kind = "velocity", width = "arg", min = 0, max = 100, plain = true } },
 
     { key = "KT", group = "extra", order = 610, width = { sample = "KT X" },
-      long = "Keyboard trigger position" },
+      long = "Keyboard trigger position" ,
+      editor = { kind = "keyboardTrigger", width = "set" } },
     { key = "SD", group = "extra", order = 620, width = { sample = "SD X" },
-      long = "Stream Deck position" },
+      long = "Stream Deck position" ,
+      editor = { kind = "uniqueNumber", width = "set" } },
     { key = "LiveArticulation", label = "Live", group = "extra", order = 630,
-      width = { sample = "Live X" }, long = "Triggered from a surface, not attached to notes" },
+      width = { sample = "Live X" }, long = "Triggered from a surface, not attached to notes" ,
+      editor = { kind = "exact", width = "set", options = "live" } },
     { key = "UIText", group = "extra", order = 640, width = { sample = "UIText  X" },
-      lanes = true, long = "Text shown on the script's own display" },
+      lanes = true, long = "Text shown on the script's own display" ,
+      editor = { kind = "increment", width = "set", text = true, default = "position" } },
 }
 
 -- Columns that are part of the table but never part of a mapping.
@@ -148,6 +169,14 @@ function export.label(columnName)
         return entry.label or entry.family
     end
     return entry.label or entry.key
+end
+
+-- Whether the column can be taken out of the table. A column marked always is part of
+-- every map and has no remove button; a name the registry does not know keeps one, which
+-- is what it had before this was asked here.
+function export.removable(columnName)
+    local entry = export.find(columnName)
+    return not (entry and entry.always == true)
 end
 
 function export.usesLanes(columnName)
