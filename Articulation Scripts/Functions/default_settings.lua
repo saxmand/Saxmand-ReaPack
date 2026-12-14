@@ -23,6 +23,15 @@ export.InstrumentSettings = {
     addKeyswitchNamesOverwriteAllCC = false, 
     recognizeArticulationsKeyswitches = true,
     triggerArticulationOnEveryNote = true,
+    -- A note with no articulation is treated as played rather than played back, and sent
+    -- straight out -- but PDC has already pulled its arrival earlier, so it lands early.
+    -- Dropping PDC in that state puts the arrival back. On by default; it is only wrong
+    -- where articulated and unarticulated notes are mixed, and the marker below is the
+    -- complete answer when they are.
+    pdcOffWithoutArticulation = true,
+    -- Know rather than guess: an input-FX effect notes what was really played, so the
+    -- script can tell a live note from one off the timeline. Replaces the setting above.
+    useLiveMidiMarker = false,
 }
 
 

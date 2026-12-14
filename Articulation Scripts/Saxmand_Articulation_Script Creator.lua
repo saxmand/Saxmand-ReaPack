@@ -4645,6 +4645,29 @@ len > 0 ? (
                             _, instrumentSettings.usePDC = reaper.ImGui_Checkbox(ctx, "Use PDC", instrumentSettings.usePDC)
                             setToolTipFunc("Use script PDC timer delay instead of Track's media playback offset.\nThis option is only relevant if you script contains Delay")
                             
+                            -- Two answers to the same question, so only one of them is
+                            -- live at a time: what should happen to a note that carries no
+                            -- articulation. The script treats such a note as played rather
+                            -- than played back and sends it straight out, but PDC has
+                            -- already pulled its arrival earlier, so it lands early.
+                            if instrumentSettings.pdcOffWithoutArticulation == nil then instrumentSettings.pdcOffWithoutArticulation = true end
+                            local markerOn = instrumentSettings.useLiveMidiMarker == true
+                            if markerOn then reaper.ImGui_BeginDisabled(ctx, true) end
+                            _, instrumentSettings.pdcOffWithoutArticulation = reaper.ImGui_Checkbox(ctx, "Drop PDC when a note has no articulation", instrumentSettings.pdcOffWithoutArticulation)
+                            if markerOn then reaper.ImGui_EndDisabled(ctx) end
+                            setToolTipFunc(markerOn
+                                and "Not needed while the live MIDI marker is used: a note off the timeline is recognised as one and put back by the script instead."
+                                or "A note with no articulation is sent out the moment it arrives, but PDC has already moved that arrival earlier, so the note plays early.\nThis drops PDC while that is the case.\n\nWhere articulated and unarticulated notes are mixed, PDC then changes once per note and always a note late. Use the live MIDI marker instead for those.")
+
+                            reaper.ImGui_SameLine(ctx)
+                            local markerChanged
+                            markerChanged, instrumentSettings.useLiveMidiMarker = reaper.ImGui_Checkbox(ctx, "Use JSFX on input FX to register MIDI input", instrumentSettings.useLiveMidiMarker)
+                            setToolTipFunc("Adds a small effect to the track's INPUT FX chain that notes what is actually played.\nInput FX never see the track's own items, so the script can tell a live note from one off the timeline instead of guessing.\n\nA live note goes straight out with no added latency; a note off the timeline is put back where it was written.\n\nThe effect is added for you when the script is assigned to a track.")
+                            if markerChanged and instrumentSettings.useLiveMidiMarker then
+                                -- They answer the same question; the marker answers it properly.
+                                instrumentSettings.pdcOffWithoutArticulation = false
+                            end
+
                             if instrumentSettings.usePDC == nil then instrumentSettings.usePDC = true end                             
                             _, instrumentSettings.triggerArticulationOnEveryNote = reaper.ImGui_Checkbox(ctx, "Trigger articulation on every note", instrumentSettings.triggerArticulationOnEveryNote)
                             setToolTipFunc("Send out mapped articulation trigger on every note played")

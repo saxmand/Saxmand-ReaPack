@@ -101,6 +101,9 @@ converter = require("converter")
 mirror_notation_to_unique_text_events = require("mirror_notation_to_unique_text_events").mirror_notation_to_unique_text_events
 
 live_articulations = require("live_articulations")
+-- Keeps an articulation script usable while REAPER is in low-latency monitoring, by
+-- turning the script's own PDC off rather than letting REAPER bypass the whole effect.
+local low_latency_pdc = require("low_latency_pdc")
 convertProgramChangesToArticulations = live_articulations.convertProgramChangesToArticulations
 
 
@@ -323,6 +326,8 @@ local function settleArticulationText(take)
 end
 
 local function loop()
+    low_latency_pdc.update()
+
     state            = reaper.JS_Mouse_GetState(-1)
     isShiftPressed   = (state & 0x08) ~= 0
     isSuperPressed   = (state & (isWin and 0x20 or 0x04)) ~= 0
@@ -741,6 +746,8 @@ toolbarSet = true
 reaper.defer(loop)
 
 local function exit()
+    -- Never leave a project with PDC switched off behind the user's back.
+    low_latency_pdc.restoreAll()
     if engine then engine:destroy() end
     reaper.SetExtState("articulationMapOnDevice", "trackName", "", false)
     reaper.SetExtState("articulationMapOnDevice", "articulations", "", false)
