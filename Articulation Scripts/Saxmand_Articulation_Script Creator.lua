@@ -3926,7 +3926,6 @@ len > 0 ? (
         
                                     -- reaper.ImGui_TableHeadersRow(ctx)
                                     -- Instead of calling TableHeadersRow() we'll submit custom headers ourselves
-                                    columnResizeLines = {}
                                     reaper.ImGui_TableNextRow(ctx)--, reaper.ImGui_TableRowFlags_Headers())
         
                                     for column = 1, columnAmount  do
@@ -3936,20 +3935,45 @@ len > 0 ? (
                                         local cellStartX, cellStartY = reaper.ImGui_GetCursorScreenPos(ctx)
                                         local column_name = mappingType[column] -- reaper.ImGui_TableGetColumnName(ctx, column) -- Retrieve name passed to TableSetupColumn()
 
-                                        -- Where the line to the right of this column
-                                        -- falls. Taken from the column's own cell, which
-                                        -- for Group and Title is frozen, so it stays put
-                                        -- when the table is scrolled sideways -- the cell
-                                        -- after it does not, and a grab zone placed there
-                                        -- slid out from under the line.
+                                        -- Drag the right-hand end of a Group or Title
+                                        -- heading to set its width.
+                                        --
+                                        -- In the column's own cell, ending at its edge.
+                                        -- Group and Title are frozen, so this holds still
+                                        -- however far the table is scrolled -- which a
+                                        -- zone in the cell after it did not, because that
+                                        -- one scrolls out from under the line. Ending at
+                                        -- the edge rather than sitting across it is what
+                                        -- keeps it from widening the very column it sets:
+                                        -- these columns are as wide as their widest cell.
                                         local widthSetting = features.widthSetting(column_name)
-                                        if widthSetting and tableSizes[column_name] then
-                                            local cellPadX = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding())
-                                            columnResizeLines[#columnResizeLines + 1] = {
-                                                name = column_name,
-                                                setting = widthSetting,
-                                                x = cellStartX + tableSizes[column_name] + (cellPadX or 0),
-                                            }
+                                        local resizeWidth = tableSizes[column_name]
+                                        if widthSetting and resizeWidth then
+                                            local gripWidth = 8
+                                            if resizeWidth > gripWidth then
+                                                reaper.ImGui_SameLine(ctx, resizeWidth - gripWidth)
+                                            else
+                                                reaper.ImGui_SameLine(ctx)
+                                            end
+                                            reaper.ImGui_InvisibleButton(ctx, "##width" .. column_name,
+                                                gripWidth, reaper.ImGui_GetFrameHeight(ctx))
+
+                                            if reaper.ImGui_IsItemHovered(ctx) or reaper.ImGui_IsItemActive(ctx) then
+                                                reaper.ImGui_SetMouseCursor(ctx, reaper.ImGui_MouseCursor_ResizeEW())
+                                            end
+                                            if reaper.ImGui_IsItemActive(ctx) then
+                                                resizingColumn = column_name
+                                                local dragX = reaper.ImGui_GetMouseDragDelta(ctx, nil, nil, reaper.ImGui_MouseButton_Left(), 0)
+                                                if dragX and math.abs(dragX) >= 1 then
+                                                    -- The setting is unscaled; the column is
+                                                    -- drawn at fontSize per cent of it, so the
+                                                    -- pixels dragged are converted back.
+                                                    local perCent = (appSettings.fontSize and appSettings.fontSize > 0) and appSettings.fontSize or 100
+                                                    local stored = appSettings[widthSetting] or 100
+                                                    appSettings[widthSetting] = math.max(40, math.min(600, stored + dragX * 100 / perCent))
+                                                    reaper.ImGui_ResetMouseDragDelta(ctx, reaper.ImGui_MouseButton_Left())
+                                                end
+                                            end
                                         end
 
                                         visualColumnName = mapping_handling.getVisualColumnName(column_name)
@@ -4460,56 +4484,9 @@ len > 0 ? (
                                     tableEndPosY = reaper.ImGui_GetCursorPosY(ctx) 
                                     reaper.ImGui_EndTable(ctx)
 
-                                    -- The grab zones for the resizable columns, down the
-                                    -- whole table rather than only its heading.
-                                    --
-                                    -- After the table on purpose. A later item takes the
-                                    -- mouse from an earlier one, so these win the click
-                                    -- over whatever cell is underneath, and being a real
-                                    -- item is what stops the same drag moving the window.
-                                    -- Outside the table, so sitting across a line cannot
-                                    -- push the column it belongs to.
-                                    if columnResizeLines and #columnResizeLines > 0 then
-                                        local _, tableTop = reaper.ImGui_GetItemRectMin(ctx)
-                                        local _, tableBottom = reaper.ImGui_GetItemRectMax(ctx)
-                                        local keepX, keepY = reaper.ImGui_GetCursorScreenPos(ctx)
-                                        local reach = 4
-
-                                        for _, line in ipairs(columnResizeLines) do
-                                            reaper.ImGui_SetCursorScreenPos(ctx, line.x - reach, tableTop)
-                                            reaper.ImGui_InvisibleButton(ctx, "##width" .. line.name,
-                                                reach * 2, math.max(1, tableBottom - tableTop))
-
-                                            if reaper.ImGui_IsItemHovered(ctx) or reaper.ImGui_IsItemActive(ctx) then
-                                                reaper.ImGui_SetMouseCursor(ctx, reaper.ImGui_MouseCursor_ResizeEW())
-                                            end
-                                            if reaper.ImGui_IsItemActive(ctx) then
-                                                resizingColumn = line.name
-                                                local dragX = reaper.ImGui_GetMouseDragDelta(ctx, nil, nil, reaper.ImGui_MouseButton_Left(), 0)
-                                                if dragX and math.abs(dragX) >= 1 then
-                                                    -- The setting is unscaled; the column is
-                                                    -- drawn at fontSize per cent of it, so the
-                                                    -- pixels dragged are converted back.
-                                                    local perCent = (appSettings.fontSize and appSettings.fontSize > 0) and appSettings.fontSize or 100
-                                                    local stored = appSettings[line.setting] or 100
-                                                    appSettings[line.setting] = math.max(40, math.min(600, stored + dragX * 100 / perCent))
-                                                    reaper.ImGui_ResetMouseDragDelta(ctx, reaper.ImGui_MouseButton_Left())
-                                                end
-                                            end
-                                        end
-
-                                        -- Putting the cursor back is not enough on its
-                                        -- own: moving it without submitting anything
-                                        -- leaves the child unable to work out its own
-                                        -- bounds, and EndChild says so. A zero-sized item
-                                        -- settles it without taking any space.
-                                        reaper.ImGui_SetCursorScreenPos(ctx, keepX, keepY)
-                                        reaper.ImGui_Dummy(ctx, 0, 0)
-                                    end
-
-                                    -- Letting go, handled here rather than inside a grab
-                                    -- zone: a column removed mid-drag takes its zone with
-                                    -- it, and the drag would never end.
+                                    -- Letting go, handled here rather than in the heading
+                                    -- being dragged: a column removed mid-drag takes its
+                                    -- own heading with it, and the drag would never end.
                                     if resizingColumn and not reaper.ImGui_IsMouseDown(ctx, reaper.ImGui_MouseButton_Left()) then
                                         local setting = features.widthSetting(resizingColumn)
                                         if setting and appSettings[setting] then
