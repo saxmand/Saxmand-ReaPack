@@ -1,0 +1,309 @@
+-- @noindex
+-- Keeps an articulation script usable while REAPER is in low-latency monitoring.
+--
+-- Low-latency monitoring bypasses effects that report latency, and an articulation script
+-- using PDC reports plenty -- so the script itself gets bypassed and the track stops
+-- responding to articulations at all. Turning the script's own "Use PDC" off instead keeps
+-- everything working.
+--
+-- On its own that moves the music: with PDC off the script still schedules by
+-- trackDelay + delay and nothing compensates for it, so notes come out late by up to the
+-- script's longest delay. The track's own media playback offset does the same job as PDC
+-- without reporting latency, so it is set to match while PDC is off -- which is the second
+-- option here and why it is on by default.
+--
+-- Only selected tracks are touched, and everything taken is put back when low latency
+-- goes off, the selection moves on, or the server exits.
+
+local export = {}
+
+local default_settings = require("default_settings")
+
+-- GUID -> what was changed, so it can all be put back exactly as it was.
+local suspended = {}
+
+-- Per FX, the enabled state last seen while low latency was OFF. That is the user's own
+-- intent, and it is the only way to tell an effect they bypassed themselves from one
+-- low-latency monitoring bypassed for them.
+local userEnabled = {}
+
+local PDC_PARAM_NAME   = "Use PDC"
+local PDC_DELAY_PARAM  = "PDC delay"
+
+-- REAPER has no API for "is low-latency monitoring on"; it is an action toggle, so it is
+-- asked for by command id.
+--
+-- The default is ReaLLM, ak5k's low-latency monitoring extension, which is what provides
+-- the toggle. It is a named command, so it resolves itself and nothing needs configuring
+-- -- and when the extension is not installed the lookup simply fails and this leaves
+-- every track alone. Override it with export.setCommandId for a different action, by name
+-- ("_SOMETHING") or by number.
+local SECTION = "ArticulationScripts"
+local KEY = "lowLatencyCommandId"
+local DEFAULT_COMMAND = "_AK5K_REALLM"
+
+-- Re-resolved now and then rather than once: the extension may not have registered its
+-- action yet the first time this runs.
+local resolved, resolvedFrom, resolvedAt = nil, nil, 0
+
+function export.setCommandId(id)
+    reaper.SetExtState(SECTION, KEY, tostring(id or ""), true)
+    resolved, resolvedFrom, resolvedAt = nil, nil, 0
+end
+
+function export.commandId()
+    local want = reaper.GetExtState(SECTION, KEY)
+    if not want or want == "" then want = DEFAULT_COMMAND end
+
+    local now = reaper.time_precise()
+    if resolved and resolvedFrom == want and now - resolvedAt < 5 then return resolved end
+
+    local id
+    if want:sub(1, 1) == "_" then
+        id = reaper.NamedCommandLookup(want)    -- 0 when the extension is not installed
+    else
+        id = tonumber(want)
+    end
+    if not id or id == 0 then id = nil end
+
+    resolved, resolvedFrom, resolvedAt = id, want, now
+    return id
+end
+
+-- nil when there is no such action, so the caller leaves everything alone rather than
+-- behaving as though low latency were simply off.
+function export.lowLatencyOn()
+    local id = export.commandId()
+    if not id then return nil end
+    local state = reaper.GetToggleCommandState(id)
+    if state == -1 then return nil end          -- known, but it does not report a state
+    return state == 1
+end
+
+--------------------------------------------------------------------------------
+-- Settings
+--------------------------------------------------------------------------------
+
+-- The options menu writes these; the defaults are what they are when it never has.
+local function setting(name)
+    local defaults = default_settings.app or {}
+    local value
+    if appSettings ~= nil then value = appSettings[name] end
+    if value == nil then value = defaults[name] end
+    if value == nil then return true end         -- both of these default to on
+    return value == true
+end
+
+function export.enabled() return setting("adaptivePdc") end
+function export.usesPlaybackOffset() return setting("adaptivePdcUsePlaybackOffset") end
+
+--------------------------------------------------------------------------------
+
+local function trackGuid(track) return reaper.GetTrackGUID(track) end
+
+local function paramNamed(track, fx, wanted)
+    for param = 0, reaper.TrackFX_GetNumParams(track, fx) - 1 do
+        local _, name = reaper.TrackFX_GetParamName(track, fx, param)
+        if name == wanted then return param end
+    end
+end
+
+-- Every articulation script on the track, with where its PDC controls are.
+local function articulationFx(track)
+    local found = {}
+    for fx = 0, reaper.TrackFX_GetCount(track) - 1 do
+        local _, fxName = reaper.TrackFX_GetFXName(track, fx)
+        if fxName:find("(Articulation Script)", 1, true) then
+            local pdc = paramNamed(track, fx, PDC_PARAM_NAME)
+            if pdc then
+                found[#found + 1] = {
+                    fx = fx,
+                    pdcParam = pdc,
+                    delayParam = paramNamed(track, fx, PDC_DELAY_PARAM),
+                }
+            end
+        end
+    end
+    return found
+end
+
+local function fxKey(guid, fx) return guid .. "/" .. fx end
+
+-- While low latency is off, whatever state the effects are in is the state the user put
+-- them in. Remembered so that a bypass appearing later can be attributed correctly.
+local function noteUserIntent(track, guid)
+    for _, f in ipairs(articulationFx(track)) do
+        userEnabled[fxKey(guid, f.fx)] = reaper.TrackFX_GetEnabled(track, f.fx)
+    end
+end
+
+--------------------------------------------------------------------------------
+-- ReaLLM's own hook
+--------------------------------------------------------------------------------
+
+-- ReaLLM's Llm_SetParameterChange looks made for this -- it moves a parameter instead of
+-- disabling the effect -- but registering one makes ReaLLM rename the effect, to "llm js:
+-- ..." , so it can recognise what it manages. That rename is on the FX instance, it shows
+-- in the chain, and anything matching an articulation script by its exact name stops
+-- finding it. Not worth it, so it is not used; the switching below does the same job
+-- without touching the name.
+--
+-- Clearing up after it: a rename that looks like ReaLLM's is undone, and the registration
+-- is cleared under both the renamed and the original name, since which one it keys on is
+-- not documented. A name the user chose themselves is left alone.
+local function reaLlmAvailable()
+    return reaper.Llm_SetParameterChange ~= nil
+end
+
+local function namedConfig(track, fx, key)
+    local ok, value = reaper.TrackFX_GetNamedConfigParm(track, fx, key)
+    return ok and value or nil
+end
+
+local function undoReaLlmRename(track, fx)
+    local renamed = namedConfig(track, fx, "renamed_name")
+    if not renamed or renamed == "" then return end
+    if not renamed:lower():match("^llm%s") then return end   -- the user's own name, not ReaLLM's
+
+    local original = namedConfig(track, fx, "original_name")
+    if reaLlmAvailable() then
+        -- -666 clears every change registered for that name.
+        reaper.Llm_SetParameterChange(renamed, -666, 0, 0)
+        if original and original ~= "" then
+            reaper.Llm_SetParameterChange(original, -666, 0, 0)
+        end
+    end
+    reaper.TrackFX_SetNamedConfigParm(track, fx, "renamed_name", "")
+end
+
+-- Defined below, but called from above it.
+local restoreTrack
+
+-- Everything that has to be true while low latency is on, for one track. Safe to call
+-- every cycle: it only acts where the state differs from what is wanted.
+--
+-- ReaLLM is asked to move the parameter itself, which is the better route -- it then never
+-- bypasses the script. But that depends on it matching the effect by name and on the
+-- parameter index meaning what we think, neither of which can be checked from here, so
+-- the switching is done here as well. Where ReaLLM got there first the parameter already
+-- reads off and this adds nothing; where it did not, the result is the same.
+local function suspendTrack(track, guid)
+    local list = articulationFx(track)
+    if #list == 0 then return end
+
+    local saved = suspended[guid] or { fx = {} }
+    local anyOff, longestDelayMs = false, 0
+
+    for _, f in ipairs(list) do
+        -- Bypassed, but the user did not do it: low-latency monitoring got there first.
+        -- Switching PDC off removes its reason to, so the effect is put back on.
+        if not reaper.TrackFX_GetEnabled(track, f.fx)
+           and userEnabled[fxKey(guid, f.fx)] ~= false then
+            reaper.TrackFX_SetEnabled(track, f.fx, true)
+        end
+
+        local pdc = reaper.TrackFX_GetParam(track, f.fx, f.pdcParam)
+        if pdc and pdc > 0 then
+            -- Remembered once: a second pass must not record the zero we just wrote.
+            local already = false
+            for _, e in ipairs(saved.fx) do if e.fx == f.fx then already = true end end
+            if not already then
+                saved.fx[#saved.fx + 1] = { fx = f.fx, pdcParam = f.pdcParam, pdcValue = pdc }
+            end
+            reaper.TrackFX_SetParam(track, f.fx, f.pdcParam, 0)
+            pdc = 0
+        end
+        if pdc and pdc <= 0 then
+            anyOff = true
+            -- "PDC delay" holds the compensation in milliseconds, negative. The track
+            -- offset has to cover the longest of them.
+            if f.delayParam then
+                local ms = reaper.TrackFX_GetParam(track, f.fx, f.delayParam)
+                if ms and ms < 0 and -ms > longestDelayMs then longestDelayMs = -ms end
+            end
+        end
+    end
+
+    -- Same compensation, by a route that reports no latency, so nothing moves. Applied
+    -- whoever switched PDC off, us or ReaLLM.
+    if anyOff and export.usesPlaybackOffset() and longestDelayMs > 0
+       and saved.offsetFlag == nil then
+        saved.offsetFlag = reaper.GetMediaTrackInfo_Value(track, "I_PLAY_OFFSET_FLAG")
+        saved.offsetValue = reaper.GetMediaTrackInfo_Value(track, "D_PLAY_OFFSET")
+        reaper.SetMediaTrackInfo_Value(track, "I_PLAY_OFFSET_FLAG", 0)
+        reaper.SetMediaTrackInfo_Value(track, "D_PLAY_OFFSET", -longestDelayMs / 1000)
+    end
+
+    if #saved.fx > 0 or saved.offsetFlag ~= nil then suspended[guid] = saved end
+end
+
+function restoreTrack(track, guid)
+    local saved = suspended[guid]
+    if not saved then return end
+    suspended[guid] = nil
+    if not track or not reaper.ValidatePtr2(0, track, "MediaTrack*") then return end
+
+    for _, entry in ipairs(saved.fx) do
+        if entry.pdcValue then
+            reaper.TrackFX_SetParam(track, entry.fx, entry.pdcParam, entry.pdcValue)
+        end
+    end
+    if saved.offsetFlag ~= nil then
+        reaper.SetMediaTrackInfo_Value(track, "D_PLAY_OFFSET", saved.offsetValue)
+        reaper.SetMediaTrackInfo_Value(track, "I_PLAY_OFFSET_FLAG", saved.offsetFlag)
+    end
+end
+
+local function trackByGuid(guid)
+    for i = 0, reaper.CountTracks(0) - 1 do
+        local t = reaper.GetTrack(0, i)
+        if t and trackGuid(t) == guid then return t end
+    end
+end
+
+-- Called from the background server's loop. Only looks at the selected tracks, and only
+-- touches one whose state needs to differ.
+function export.update()
+    if not export.enabled() then
+        if next(suspended) then export.restoreAll() end
+        return
+    end
+
+    local on = export.lowLatencyOn()
+    if on == nil then return end                -- nothing to watch; leave everything alone
+
+    local wanted = {}
+    for i = 0, reaper.CountSelectedTracks(0) - 1 do
+        local track = reaper.GetSelectedTrack(0, i)
+        if track then
+            local guid = trackGuid(track)
+            -- Undo a rename ReaLLM left behind, from when this did register a
+            -- parameter change with it.
+            for _, f in ipairs(articulationFx(track)) do undoReaLlmRename(track, f.fx) end
+            if on then
+                wanted[guid] = true
+                suspendTrack(track, guid)
+            else
+                noteUserIntent(track, guid)
+            end
+        end
+    end
+
+    for guid in pairs(suspended) do
+        if not wanted[guid] then restoreTrack(trackByGuid(guid), guid) end
+    end
+end
+
+-- On the way out, so a project is never left with PDC switched off behind the user's back.
+function export.restoreAll()
+    for guid in pairs(suspended) do
+        restoreTrack(trackByGuid(guid), guid)
+    end
+end
+
+-- Kept so the background server's exit hook stays valid; nothing is registered with
+-- ReaLLM any more, so there is nothing to give back.
+function export.releaseReaLlm()
+end
+
+return export

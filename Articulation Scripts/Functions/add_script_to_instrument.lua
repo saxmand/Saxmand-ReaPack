@@ -91,6 +91,12 @@ function export.addMapToTrack(track, mapName, forceFxIndex)
             reaper.SetMediaTrackInfo_Value(track, "I_PLAY_OFFSET_FLAG", 1)
         end
 
+        -- The script can only tell a played note from a played-back one if something in
+        -- the input FX chain notes what was played, so the pair is installed together.
+        if luaTable.instrumentSettings.useLiveMidiMarker then
+            require("live_midi_marker").addToTrack(track)
+        end
+
         if luaTable.instrumentSettings.addKeyswitchNamesToPianoRoll then
             local articulationLayers = export.getArticulationsLayers(luaTable.tableInfo)
 

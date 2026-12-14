@@ -38,12 +38,8 @@ function export.install_plugin()
 
 --reaper.ShowConsoleMsg(tostring(plugin_file) .. "\n")
 --file_handling.openFolderInExplorer(plugin_folder) 
-  local os_name = reaper.GetOS()
-  if os_name:find("Win") then
-    os.execute('start "" "' .. plugin_file .. '"')
-  else
-    os.execute('open "' .. plugin_file .. '"')
-  end
+  -- Hidden on Windows: os.execute would flash a console window over REAPER.
+  require("file_handling").openExternally(plugin_file)
 end
 
 return export

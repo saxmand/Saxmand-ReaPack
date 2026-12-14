@@ -2,6 +2,9 @@
 
 local export = {}
 
+-- For noteText, which picks the quote character REAPER wraps a note's text in.
+local file_handling = require("file_handling")
+
 local takeClickState = { name = nil, time = 0, count = 0 }
 
 local function findParamWithNameAndSetTo(track, fx_index, name, val)
@@ -200,7 +203,7 @@ local function setNotationText(take, articulation, allNotes, forceInsert)
                         for layerIndex, layer in ipairs(triggerTableLayers) do
                             local found = false
                             if existsInScript and existsInScript.layer == layerIndex then
-                                if not isAToggle or not isToggleOn then
+                                if not isAToggle or not isToggleOn and not existsInScript.live then
                                     table.insert(newArtsTbl, articulation)
                                 end
                                 --newArtsTbl[layerIndex] = (not isAToggle or not isToggleOn) and articulation or ""
@@ -222,7 +225,7 @@ local function setNotationText(take, articulation, allNotes, forceInsert)
                                         end
                                         --newArtsTbl[layerIndex] = layer[1].articulation
                                     else
-                                        if #triggerTableLayers == layerIndex then
+                                        if #triggerTableLayers == layerIndex and not layer[1].live then
                                             table.insert(newArtsTbl, "")
                                             --newArtsTbl[layerIndex] = ""
                                         end
@@ -254,7 +257,7 @@ local function setNotationText(take, articulation, allNotes, forceInsert)
                     end
                 end
                 if newName then
-                    local text = "NOTE " .. noteChannel .. " " .. notePitch .. " text " .. '"' .. newName .. '"'
+                    local text = file_handling.noteText(noteChannel, notePitch, newName)
                     reaper.MIDI_InsertTextSysexEvt(take, selected, muted, notePpqpos, 15, text, true)
                 end
             end
@@ -396,7 +399,7 @@ local function setNotationText_OLD(take, articulation, allNotes, isOff)
                 newName = articulation --.. " / "
             end
 
-            local text = "NOTE " .. noteChannel .. " " .. notePitch .. " text " .. '"' .. newName .. '"'
+            local text = file_handling.noteText(noteChannel, notePitch, newName)
             reaper.MIDI_InsertTextSysexEvt(take, selected, muted, notePpqpos, 15, text, true)
         end
     end
@@ -616,11 +619,16 @@ function export.addCurrentArticulationToNotesWithoutArticulations(take)
                 local idx = math.floor(reaper.TrackFX_GetParam(takeTrack, slider.fxNumber, slider.param))
                 local layerList = triggerTableLayers[slider.layer]
                 local art = layerList and layerList[idx + 1]
-                table.insert(parts, art and art.articulation or "")
+                -- art is nil when the slider points past the end of the layer, so it is
+                -- asked about before it is indexed. A live articulation is left out of the
+                -- name entirely; a missing one still contributes its empty slot, as before.
+                if not (art and art.live) then
+                    table.insert(parts, art and art.articulation or "")
+                end
             end
             local newName = table.concat(parts, " / ")
             if newName ~= "" then
-                local text = "NOTE " .. noteChannel .. " " .. notePitch .. " text " .. '"' .. newName .. '"'
+                local text = file_handling.noteText(noteChannel, notePitch, newName)
                 reaper.MIDI_InsertTextSysexEvt(take, selected, muted, notePpqpos, 15, text, true)
                 addedAny = true
             end

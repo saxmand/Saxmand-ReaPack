@@ -1,7 +1,7 @@
 -- @description Articulation Scripts
 -- @author Saxmand
 -- @package Articulation Scripts
--- @version 1.5.7
+-- @version 1.6.0
 -- @about
 --   A complete system for the MOST advanced articulation system
 -- @provides
@@ -20,4 +20,42 @@
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Popup List Overview Surface.lua
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Converter.lua
 -- @changelog
+--   Scripts need regenerating for the fixes below to take effect.
+--   Timing
+--   + Notes without an articulation now play where they were written. They used to take
+--     the delay of whichever articulation was last used, so they played early and came
+--     out longer than they were played, which showed up as overlaps and legato that was
+--     never performed.
+--   + An articulation with no Delay of its own no longer inherits one from the note before.
+--   + New option: "Drop PDC when a note has no articulation" (on by default).
+--   + New option: "Use JSFX on input FX to register MIDI input". Adds a small effect to the
+--     track's input FX chain so the script knows whether a note was played live or came off
+--     the timeline, instead of guessing. Live notes go out with nothing added; timeline
+--     notes are placed where they were written.
+--   + New option: "Adaptive PDC in low latency mode" (on by default). Low-latency
+--     monitoring bypasses effects that report latency, which silenced an articulation
+--     script completely. Its own PDC is turned off for the selected track instead, with the
+--     track's media playback offset standing in so the timing stays right.
+--   Names
+--   + Names containing " or / or >> << no longer crash on save. Only the file name is
+--     changed; the script keeps its real name everywhere it is shown.
+--   + An articulation called Cymbal 20" keeps its inch mark, and its articulation text is
+--     recognised on notes.
+--   + A backtick is no longer allowed in a name; REAPER needs it for note text.
+--   Scripts that would not compile
+--   + A realtime trigger with a value on only one side.
+--   + A map with no mappings at all, or a row with no title.
+--   + The Creator now says which line is wrong instead of writing the script out silently,
+--     and a batch update reports every script it could not build.
+--   Fixed
+--   + Hanging notes when the transport stopped. The guard meant to stop them was looking at
+--     the wrong note on every MIDI channel but the first, and never reached the last
+--     sixteen notes at all.
+--   + Windows: generating many scripts at once opened a terminal window per script and
+--     could bury the machine. Nothing is run as a process any more.
+--   + Windows: console windows no longer flash when opening the scripts folder, the Stream
+--     Deck plugin, or a link.
+--   + macOS on Intel: the Buy and Support buttons did nothing.
+--   + A crash when adding the current articulation to notes on a layer with a live
+--     articulation.
 --   + changed order of desc, so BIG articulation scripts are recognized correctly by reaper.  

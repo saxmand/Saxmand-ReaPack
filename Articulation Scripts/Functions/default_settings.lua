@@ -12,6 +12,14 @@ export.app = {
     autoResizeWindowWidth = false,
     autoResizeWindowHeight = false,    
     fontSize = 100,
+    -- Low-latency monitoring bypasses effects that report latency, which silences an
+    -- articulation script using PDC completely. Turning the script's own PDC off instead
+    -- keeps it working, for the selected track, while that mode is on.
+    adaptivePdc = true,
+    -- With PDC off the script still schedules by its delay and nothing compensates, so
+    -- notes come out late. The track's media playback offset does the same job without
+    -- reporting latency, so it stands in while PDC is off.
+    adaptivePdcUsePlaybackOffset = true,
 }
 
 export.InstrumentSettings = {
@@ -23,6 +31,15 @@ export.InstrumentSettings = {
     addKeyswitchNamesOverwriteAllCC = false, 
     recognizeArticulationsKeyswitches = true,
     triggerArticulationOnEveryNote = true,
+    -- A note with no articulation is treated as played rather than played back, and sent
+    -- straight out -- but PDC has already pulled its arrival earlier, so it lands early.
+    -- Dropping PDC in that state puts the arrival back. On by default; it is only wrong
+    -- where articulated and unarticulated notes are mixed, and the marker below is the
+    -- complete answer when they are.
+    pdcOffWithoutArticulation = true,
+    -- Know rather than guess: an input-FX effect notes what was really played, so the
+    -- script can tell a live note from one off the timeline. Replaces the setting above.
+    useLiveMidiMarker = false,
 }
 
 
