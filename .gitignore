@@ -17,3 +17,6 @@ Video/Helpers/vision_label_bin
 Video/Saxmand_Video Framestore Test.lua
 Video/Saxmand_Video Preview Test.lua
 Video/extension/build/
+
+# Runtime settings written by the Articulation background server
+Articulation Scripts/settings/
