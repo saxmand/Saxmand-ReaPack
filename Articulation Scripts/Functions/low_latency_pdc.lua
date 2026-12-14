@@ -1,23 +1,34 @@
 -- @noindex
 -- Keeps an articulation script usable while REAPER is in low-latency monitoring.
 --
--- Low-latency monitoring bypasses FX that report latency, and an articulation script using
--- PDC reports plenty -- so the script itself gets bypassed and the track stops responding
--- to articulations at all. Turning the script's own "Use PDC" off instead costs the
--- negative delay and keeps everything else working, which is the better half of the trade
--- while you are playing in.
+-- Low-latency monitoring bypasses effects that report latency, and an articulation script
+-- using PDC reports plenty -- so the script itself gets bypassed and the track stops
+-- responding to articulations at all. Turning the script's own "Use PDC" off instead keeps
+-- everything working.
 --
--- Only tracks that are selected are touched, because that is the track being played, and
--- the setting is put back the moment low latency goes off or the selection moves on.
+-- On its own that moves the music: with PDC off the script still schedules by
+-- trackDelay + delay and nothing compensates for it, so notes come out late by up to the
+-- script's longest delay. The track's own media playback offset does the same job as PDC
+-- without reporting latency, so it is set to match while PDC is off -- which is the second
+-- option here and why it is on by default.
+--
+-- Only selected tracks are touched, and everything taken is put back when low latency
+-- goes off, the selection moves on, or the server exits.
 
 local export = {}
 
--- What was turned off, so it can be put back exactly as it was: GUID -> { value, fxGuid }.
+local default_settings = require("default_settings")
+
+-- GUID -> what was changed, so it can all be put back exactly as it was.
 local suspended = {}
 
--- The slider the generated scripts expose. Matched by name so it survives the slider
--- block being added to.
-local PDC_PARAM_NAME = "Use PDC"
+-- Per FX, the enabled state last seen while low latency was OFF. That is the user's own
+-- intent, and it is the only way to tell an effect they bypassed themselves from one
+-- low-latency monitoring bypassed for them.
+local userEnabled = {}
+
+local PDC_PARAM_NAME   = "Use PDC"
+local PDC_DELAY_PARAM  = "PDC delay"
 
 -- REAPER has no API for "is low-latency monitoring on"; it is an action toggle, so it is
 -- asked for by command id.
@@ -69,44 +80,111 @@ function export.lowLatencyOn()
     return state == 1
 end
 
-local function trackGuid(track)
-    return reaper.GetTrackGUID(track)
+--------------------------------------------------------------------------------
+-- Settings
+--------------------------------------------------------------------------------
+
+-- The options menu writes these; the defaults are what they are when it never has.
+local function setting(name)
+    local defaults = default_settings.app or {}
+    local value
+    if appSettings ~= nil then value = appSettings[name] end
+    if value == nil then value = defaults[name] end
+    if value == nil then return true end         -- both of these default to on
+    return value == true
 end
 
--- Every articulation script on the track, as { fxIndex, paramIndex } for its Use PDC.
-local function pdcParams(track)
+function export.enabled() return setting("adaptivePdc") end
+function export.usesPlaybackOffset() return setting("adaptivePdcUsePlaybackOffset") end
+
+--------------------------------------------------------------------------------
+
+local function trackGuid(track) return reaper.GetTrackGUID(track) end
+
+local function paramNamed(track, fx, wanted)
+    for param = 0, reaper.TrackFX_GetNumParams(track, fx) - 1 do
+        local _, name = reaper.TrackFX_GetParamName(track, fx, param)
+        if name == wanted then return param end
+    end
+end
+
+-- Every articulation script on the track, with where its PDC controls are.
+local function articulationFx(track)
     local found = {}
     for fx = 0, reaper.TrackFX_GetCount(track) - 1 do
-        local _, fxName = reaper.TrackFX_GetFXName(track, fx, "")
+        local _, fxName = reaper.TrackFX_GetFXName(track, fx)
         if fxName:find("(Articulation Script)", 1, true) then
-            for param = 0, reaper.TrackFX_GetNumParams(track, fx) - 1 do
-                local _, paramName = reaper.TrackFX_GetParamName(track, fx, param, "")
-                if paramName == PDC_PARAM_NAME then
-                    found[#found + 1] = { fx = fx, param = param }
-                    break
-                end
+            local pdc = paramNamed(track, fx, PDC_PARAM_NAME)
+            if pdc then
+                found[#found + 1] = {
+                    fx = fx,
+                    pdcParam = pdc,
+                    delayParam = paramNamed(track, fx, PDC_DELAY_PARAM),
+                }
             end
         end
     end
     return found
 end
 
-local function suspendTrack(track)
-    local guid = trackGuid(track)
+local function fxKey(guid, fx) return guid .. "/" .. fx end
+
+-- While low latency is off, whatever state the effects are in is the state the user put
+-- them in. Remembered so that a bypass appearing later can be attributed correctly.
+local function noteUserIntent(track, guid)
+    for _, f in ipairs(articulationFx(track)) do
+        userEnabled[fxKey(guid, f.fx)] = reaper.TrackFX_GetEnabled(track, f.fx)
+    end
+end
+
+local function suspendTrack(track, guid)
     if suspended[guid] then return end
 
-    local params = pdcParams(track)
-    if #params == 0 then return end
+    local list = articulationFx(track)
+    if #list == 0 then return end
 
-    local saved = {}
-    for _, p in ipairs(params) do
-        local value = reaper.TrackFX_GetParam(track, p.fx, p.param)
-        if value and value > 0 then
-            saved[#saved + 1] = { fx = p.fx, param = p.param, value = value }
-            reaper.TrackFX_SetParam(track, p.fx, p.param, 0)
+    local saved = { fx = {} }
+    local useOffset = export.usesPlaybackOffset()
+    local longestDelayMs = 0
+
+    for _, f in ipairs(list) do
+        local entry = { fx = f.fx, pdcParam = f.pdcParam }
+
+        -- Bypassed, but the user did not do it: low-latency monitoring got there first.
+        -- Switching PDC off removes its reason to, so the effect is put back on.
+        local enabledNow = reaper.TrackFX_GetEnabled(track, f.fx)
+        if not enabledNow and userEnabled[fxKey(guid, f.fx)] ~= false then
+            reaper.TrackFX_SetEnabled(track, f.fx, true)
+            entry.reenabled = true
         end
+
+        local pdc = reaper.TrackFX_GetParam(track, f.fx, f.pdcParam)
+        if pdc and pdc > 0 then
+            entry.pdcValue = pdc
+            reaper.TrackFX_SetParam(track, f.fx, f.pdcParam, 0)
+
+            -- "PDC delay" holds the compensation in milliseconds, negative. The track
+            -- offset has to cover the longest of them.
+            if f.delayParam then
+                local ms = reaper.TrackFX_GetParam(track, f.fx, f.delayParam)
+                if ms and ms < 0 and -ms > longestDelayMs then longestDelayMs = -ms end
+            end
+        end
+
+        if entry.pdcValue or entry.reenabled then saved.fx[#saved.fx + 1] = entry end
     end
-    if #saved > 0 then suspended[guid] = saved end
+
+    if #saved.fx == 0 then return end
+
+    -- Same compensation, by a route that reports no latency, so nothing moves.
+    if useOffset and longestDelayMs > 0 then
+        saved.offsetFlag = reaper.GetMediaTrackInfo_Value(track, "I_PLAY_OFFSET_FLAG")
+        saved.offsetValue = reaper.GetMediaTrackInfo_Value(track, "D_PLAY_OFFSET")
+        reaper.SetMediaTrackInfo_Value(track, "I_PLAY_OFFSET_FLAG", 0)
+        reaper.SetMediaTrackInfo_Value(track, "D_PLAY_OFFSET", -longestDelayMs / 1000)
+    end
+
+    suspended[guid] = saved
 end
 
 local function restoreTrack(track, guid)
@@ -114,54 +192,59 @@ local function restoreTrack(track, guid)
     if not saved then return end
     suspended[guid] = nil
     if not track or not reaper.ValidatePtr2(0, track, "MediaTrack*") then return end
-    for _, p in ipairs(saved) do
-        reaper.TrackFX_SetParam(track, p.fx, p.param, p.value)
+
+    for _, entry in ipairs(saved.fx) do
+        if entry.pdcValue then
+            reaper.TrackFX_SetParam(track, entry.fx, entry.pdcParam, entry.pdcValue)
+        end
+    end
+    if saved.offsetFlag ~= nil then
+        reaper.SetMediaTrackInfo_Value(track, "D_PLAY_OFFSET", saved.offsetValue)
+        reaper.SetMediaTrackInfo_Value(track, "I_PLAY_OFFSET_FLAG", saved.offsetFlag)
     end
 end
 
--- Called from the background server's loop. Cheap when nothing has changed: it only looks
--- at the selected tracks, and only touches a track whose state needs to differ.
+local function trackByGuid(guid)
+    for i = 0, reaper.CountTracks(0) - 1 do
+        local t = reaper.GetTrack(0, i)
+        if t and trackGuid(t) == guid then return t end
+    end
+end
+
+-- Called from the background server's loop. Only looks at the selected tracks, and only
+-- touches one whose state needs to differ.
 function export.update()
+    if not export.enabled() then
+        if next(suspended) then export.restoreAll() end
+        return
+    end
+
     local on = export.lowLatencyOn()
-    if on == nil then return end                -- not configured; leave everything alone
+    if on == nil then return end                -- nothing to watch; leave everything alone
 
     local wanted = {}
-    if on then
-        for i = 0, reaper.CountSelectedTracks(0) - 1 do
-            local track = reaper.GetSelectedTrack(0, i)
-            if track then
-                wanted[trackGuid(track)] = track
-                suspendTrack(track)
+    for i = 0, reaper.CountSelectedTracks(0) - 1 do
+        local track = reaper.GetSelectedTrack(0, i)
+        if track then
+            local guid = trackGuid(track)
+            if on then
+                wanted[guid] = true
+                suspendTrack(track, guid)
+            else
+                noteUserIntent(track, guid)
             end
         end
     end
 
-    -- Anything we turned off that is no longer wanted goes back, whether because low
-    -- latency went off or because the selection moved to another track.
     for guid in pairs(suspended) do
-        if not wanted[guid] then
-            local track = reaper.BR_GetMediaTrackByGUID and reaper.BR_GetMediaTrackByGUID(0, guid)
-            if not track then
-                -- Without SWS, find it the plain way.
-                for i = 0, reaper.CountTracks(0) - 1 do
-                    local t = reaper.GetTrack(0, i)
-                    if t and trackGuid(t) == guid then track = t break end
-                end
-            end
-            restoreTrack(track, guid)
-        end
+        if not wanted[guid] then restoreTrack(trackByGuid(guid), guid) end
     end
 end
 
 -- On the way out, so a project is never left with PDC switched off behind the user's back.
 function export.restoreAll()
     for guid in pairs(suspended) do
-        local track
-        for i = 0, reaper.CountTracks(0) - 1 do
-            local t = reaper.GetTrack(0, i)
-            if t and trackGuid(t) == guid then track = t break end
-        end
-        restoreTrack(track, guid)
+        restoreTrack(trackByGuid(guid), guid)
     end
 end
 

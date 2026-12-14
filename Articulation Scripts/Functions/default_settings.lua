@@ -12,6 +12,14 @@ export.app = {
     autoResizeWindowWidth = false,
     autoResizeWindowHeight = false,    
     fontSize = 100,
+    -- Low-latency monitoring bypasses effects that report latency, which silences an
+    -- articulation script using PDC completely. Turning the script's own PDC off instead
+    -- keeps it working, for the selected track, while that mode is on.
+    adaptivePdc = true,
+    -- With PDC off the script still schedules by its delay and nothing compensates, so
+    -- notes come out late. The track's media playback offset does the same job without
+    -- reporting latency, so it stands in while PDC is off.
+    adaptivePdcUsePlaybackOffset = true,
 }
 
 export.InstrumentSettings = {
