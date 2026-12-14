@@ -3981,6 +3981,48 @@ len > 0 ? (
                                             end
                                             reaper.ImGui_PopStyleColor(ctx, 3)
                                         end
+
+                                        -- Drag the right edge of the heading to set the
+                                        -- column's width. Only Group and Title: their
+                                        -- width is kept in a setting, which is what the
+                                        -- drag writes, where every other column is sized
+                                        -- to fit its contents and would have nowhere to
+                                        -- keep a dragged width.
+                                        local widthSetting = features.widthSetting(column_name)
+                                        if widthSetting then
+                                            local gripWidth = 8
+                                            local avail = reaper.ImGui_GetContentRegionAvail(ctx)
+                                            reaper.ImGui_SameLine(ctx, 0, 0)
+                                            if avail > gripWidth then
+                                                reaper.ImGui_Dummy(ctx, avail - gripWidth, 1)
+                                                reaper.ImGui_SameLine(ctx, 0, 0)
+                                            end
+                                            reaper.ImGui_InvisibleButton(ctx, "##width" .. column_name,
+                                                gripWidth, reaper.ImGui_GetFrameHeight(ctx))
+
+                                            if reaper.ImGui_IsItemHovered(ctx) or reaper.ImGui_IsItemActive(ctx) then
+                                                reaper.ImGui_SetMouseCursor(ctx, reaper.ImGui_MouseCursor_ResizeEW())
+                                            end
+
+                                            if reaper.ImGui_IsItemActive(ctx) then
+                                                local dragX = reaper.ImGui_GetMouseDragDelta(ctx, nil, nil, reaper.ImGui_MouseButton_Left(), 0)
+                                                if dragX and math.abs(dragX) >= 1 then
+                                                    -- The setting is unscaled; the column is
+                                                    -- drawn at fontSize per cent of it, so the
+                                                    -- pixels dragged are converted back.
+                                                    local perCent = (appSettings.fontSize and appSettings.fontSize > 0) and appSettings.fontSize or 100
+                                                    local stored = appSettings[widthSetting] or 100
+                                                    appSettings[widthSetting] = math.max(40, math.min(600, stored + dragX * 100 / perCent))
+                                                    reaper.ImGui_ResetMouseDragDelta(ctx, reaper.ImGui_MouseButton_Left())
+                                                end
+                                            end
+
+                                            -- Written once the drag ends, not every frame of it.
+                                            if reaper.ImGui_IsItemDeactivated(ctx) then
+                                                appSettings[widthSetting] = math.floor(appSettings[widthSetting] + 0.5)
+                                                saveAppSettings()
+                                            end
+                                        end
                                         -- reaper.ImGui_PopID(ctx)
                                                                         
                                         reaper.ImGui_TableSetBgColor(ctx, reaper.ImGui_TableBgTarget_CellBg(), colorDarkGrey)

@@ -188,6 +188,15 @@ function export.frozenColumnCount(columns)
     return frozen
 end
 
+-- The app setting a column's width is stored in, when it has one. Those are the columns
+-- worth letting people drag: every other column is sized to fit what goes in it, so a
+-- width dragged onto one would have nowhere to live and nothing to read it back.
+function export.widthSetting(columnName)
+    local entry = export.find(columnName)
+    local width = entry and entry.width
+    return width and width.setting or nil
+end
+
 -- Whether the column can be taken out of the table. A column marked always is part of
 -- every map and has no remove button; a name the registry does not know keeps one, which
 -- is what it had before this was asked here.
