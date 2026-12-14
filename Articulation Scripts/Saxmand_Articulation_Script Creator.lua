@@ -3935,28 +3935,29 @@ len > 0 ? (
                                         local cellStartX, cellStartY = reaper.ImGui_GetCursorScreenPos(ctx)
                                         local column_name = mappingType[column] -- reaper.ImGui_TableGetColumnName(ctx, column) -- Retrieve name passed to TableSetupColumn()
 
-                                        -- Drag the right-hand end of a Group or Title
-                                        -- heading to set its width.
+                                        -- Drag the line at the right-hand end of a Group
+                                        -- or Title heading to set its width.
                                         --
-                                        -- In the column's own cell, ending at its edge.
-                                        -- Group and Title are frozen, so this holds still
-                                        -- however far the table is scrolled -- which a
-                                        -- zone in the cell after it did not, because that
-                                        -- one scrolls out from under the line. Ending at
-                                        -- the edge rather than sitting across it is what
-                                        -- keeps it from widening the very column it sets:
-                                        -- these columns are as wide as their widest cell.
+                                        -- Positioned from this column's own cell, which is
+                                        -- frozen, so it holds still however far the table
+                                        -- is scrolled. Taking it from the cell after this
+                                        -- one did not: that cell scrolls, and the zone
+                                        -- slid out from under the line with it.
+                                        --
+                                        -- Placed by screen position rather than by SameLine
+                                        -- so it sits across the line instead of stopping
+                                        -- short of it, and the cursor is put back before
+                                        -- the heading is drawn.
                                         local widthSetting = features.widthSetting(column_name)
                                         local resizeWidth = tableSizes[column_name]
                                         if widthSetting and resizeWidth then
-                                            local gripWidth = 8
-                                            if resizeWidth > gripWidth then
-                                                reaper.ImGui_SameLine(ctx, resizeWidth - gripWidth)
-                                            else
-                                                reaper.ImGui_SameLine(ctx)
-                                            end
+                                            local reach = 4
+                                            local cellPadX = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding())
+                                            local lineX = cellStartX + resizeWidth + (cellPadX or 0)
+
+                                            reaper.ImGui_SetCursorScreenPos(ctx, lineX - reach, cellStartY)
                                             reaper.ImGui_InvisibleButton(ctx, "##width" .. column_name,
-                                                gripWidth, reaper.ImGui_GetFrameHeight(ctx))
+                                                reach * 2, reaper.ImGui_GetFrameHeight(ctx))
 
                                             if reaper.ImGui_IsItemHovered(ctx) or reaper.ImGui_IsItemActive(ctx) then
                                                 reaper.ImGui_SetMouseCursor(ctx, reaper.ImGui_MouseCursor_ResizeEW())
@@ -3974,6 +3975,11 @@ len > 0 ? (
                                                     reaper.ImGui_ResetMouseDragDelta(ctx, reaper.ImGui_MouseButton_Left())
                                                 end
                                             end
+
+                                            -- Back to where the heading goes. The heading is
+                                            -- drawn straight after, so the cursor is not left
+                                            -- moved with nothing submitted behind it.
+                                            reaper.ImGui_SetCursorScreenPos(ctx, cellStartX, cellStartY)
                                         end
 
                                         visualColumnName = mapping_handling.getVisualColumnName(column_name)
