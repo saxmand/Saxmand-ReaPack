@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<index version="1" commit="7f9a3800a40b58df6b3b3a329c284402425d513e" name="Saxmand ReaPack">
+<index version="1" commit="0417ade08c5b2530c9838f13e76cd8537660984e" name="Saxmand ReaPack">
   <category name="Articulation Scripts">
     <reapack name="Articulation Scripts Web Surface.www" type="webinterface" desc="Articulation Scripts Web Surface">
       <version name="0.0.1" author="saxmand" time="2026-02-04T15:26:13Z">
@@ -6385,6 +6385,105 @@ Fixed
         <source main="main midi_inlineeditor midi_editor" file="Saxmand_Articulation_List Overview Surface.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/40616663187dcfb7f3ba95dbe8778f4348d170be/Articulation%20Scripts/Saxmand_Articulation_List%20Overview%20Surface.lua</source>
         <source main="main midi_inlineeditor midi_editor" file="Saxmand_Articulation_Popup List Overview Surface.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/40616663187dcfb7f3ba95dbe8778f4348d170be/Articulation%20Scripts/Saxmand_Articulation_Popup%20List%20Overview%20Surface.lua</source>
         <source main="main midi_inlineeditor midi_editor" file="Saxmand_Articulation_Converter.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/40616663187dcfb7f3ba95dbe8778f4348d170be/Articulation%20Scripts/Saxmand_Articulation_Converter.lua</source>
+      </version>
+      <version name="1.6.1" author="Saxmand" time="2026-12-14T19:14:18Z">
+        <changelog><![CDATA[Scripts need regenerating for the fixes below to take effect.
+(1.6.0 was never released: its compiled dependencies were built before the fixes.)
+Timing
++ Notes without an articulation now play where they were written. They used to take
+  the delay of whichever articulation was last used, so they played early and came
+  out longer than they were played, which showed up as overlaps and legato that was
+  never performed.
++ An articulation with no Delay of its own no longer inherits one from the note before.
++ New option: "Drop PDC when a note has no articulation" (on by default).
++ New option: "Use JSFX on input FX to register MIDI input". Adds a small effect to the
+  track's input FX chain so the script knows whether a note was played live or came off
+  the timeline, instead of guessing. Live notes go out with nothing added; timeline
+  notes are placed where they were written.
++ New option: "Adaptive PDC in low latency mode" (on by default). Low-latency
+  monitoring bypasses effects that report latency, which silenced an articulation
+  script completely. Its own PDC is turned off for the selected track instead, with the
+  track's media playback offset standing in so the timing stays right.
+Names
++ Names containing " or / or >> << no longer crash on save. Only the file name is
+  changed; the script keeps its real name everywhere it is shown.
++ An articulation called Cymbal 20" keeps its inch mark, and its articulation text is
+  recognised on notes.
++ A backtick is no longer allowed in a name; REAPER needs it for note text.
+Scripts that would not compile
++ A realtime trigger with a value on only one side.
++ A map with no mappings at all, or a row with no title.
++ The Creator now says which line is wrong instead of writing the script out silently,
+  and a batch update reports every script it could not build.
+Fixed
++ Hanging notes when the transport stopped. The guard meant to stop them was looking at
+  the wrong note on every MIDI channel but the first, and never reached the last
+  sixteen notes at all.
++ Windows: generating many scripts at once opened a terminal window per script and
+  could bury the machine. Nothing is run as a process any more.
++ Windows: console windows no longer flash when opening the scripts folder, the Stream
+  Deck plugin, or a link.
++ macOS on Intel: the Buy and Support buttons did nothing.
++ A crash when adding the current articulation to notes on a layer with a live
+  articulation.
++ changed order of desc, so BIG articulation scripts are recognized correctly by reaper.  ]]></changelog>
+        <source main="main">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Saxmand_Articulation_Scripts.lua</source>
+        <source file="articulation_scripts_library.txt">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/articulation_scripts_library.txt</source>
+        <source file="Functions/add_script_to_instrument.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/add_script_to_instrument.lua</source>
+        <source file="Functions/change_articulation.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/change_articulation.lua</source>
+        <source file="Functions/converter.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/converter.lua</source>
+        <source file="Functions/default_settings.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/default_settings.lua</source>
+        <source file="Functions/dependencies.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/dependencies.lua</source>
+        <source file="Functions/embed_ui.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/embed_ui.lua</source>
+        <source file="Functions/file_handling.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/file_handling.lua</source>
+        <source file="Functions/imgui_colors.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/imgui_colors.lua</source>
+        <source file="Functions/imgui_docking.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/imgui_docking.lua</source>
+        <source file="Functions/jsfx_validate.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/jsfx_validate.lua</source>
+        <source file="Functions/json_text.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/json_text.lua</source>
+        <source file="Functions/keyboard_trigger.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/keyboard_trigger.lua</source>
+        <source file="Functions/list_overview.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/list_overview.lua</source>
+        <source file="Functions/live_articulations.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/live_articulations.lua</source>
+        <source file="Functions/live_midi_marker.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/live_midi_marker.lua</source>
+        <source file="Functions/low_latency_pdc.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/low_latency_pdc.lua</source>
+        <source file="Functions/mapping_handling.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/mapping_handling.lua</source>
+        <source file="Functions/midi_note_names.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/midi_note_names.lua</source>
+        <source file="Functions/mirror_notation_to_unique_text_events.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/mirror_notation_to_unique_text_events.lua</source>
+        <source file="Functions/modern_ui.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/modern_ui.lua</source>
+        <source file="Functions/musicxml.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/musicxml.lua</source>
+        <source file="Functions/notation_events.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/notation_events.lua</source>
+        <source file="Functions/ocr_capture.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/ocr_capture.lua</source>
+        <source file="Functions/pathes.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/pathes.lua</source>
+        <source file="Functions/reabank_converter.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/reabank_converter.lua</source>
+        <source file="Functions/scripts_list.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/scripts_list.lua</source>
+        <source file="Functions/special_buttons.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/special_buttons.lua</source>
+        <source file="Functions/streamdeck.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/streamdeck.lua</source>
+        <source file="Functions/track_depending_on_selection.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/track_depending_on_selection.lua</source>
+        <source file="Functions/undo_redo.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/undo_redo.lua</source>
+        <source file="Functions/articulation_scripts_library.dat">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/articulation_scripts_library.dat</source>
+        <source file="Functions/check_license.dat">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/check_license.dat</source>
+        <source file="Functions/export.dat">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/export.dat</source>
+        <source file="Functions/get_articulation_scripts.dat">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/get_articulation_scripts.dat</source>
+        <source file="Functions/md5.dat">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/md5.dat</source>
+        <source file="Functions/read_articulation_script.dat">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/read_articulation_script.dat</source>
+        <source file="Functions/Helpers/get_screen_size.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/Helpers/get_screen_size.lua</source>
+        <source file="Functions/Helpers/json.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/Helpers/json.lua</source>
+        <source file="Functions/Helpers/keyboard_tables.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/Helpers/keyboard_tables.lua</source>
+        <source file="Functions/Helpers/pass_through_command.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/Helpers/pass_through_command.lua</source>
+        <source file="Functions/Helpers/reaper_sections.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/Helpers/reaper_sections.lua</source>
+        <source file="Functions/pre_delay_lib/midi_editor_bounds.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/pre_delay_lib/midi_editor_bounds.lua</source>
+        <source file="Functions/pre_delay_lib/midi_editor_canvas.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/pre_delay_lib/midi_editor_canvas.lua</source>
+        <source file="Functions/pre_delay_lib/midi_editor_state_watcher.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/pre_delay_lib/midi_editor_state_watcher.lua</source>
+        <source file="Functions/pre_delay_lib/pre_delay_engine.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/pre_delay_lib/pre_delay_engine.lua</source>
+        <source file="Functions/pre_delay_lib/pre_delay_overlay.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/pre_delay_lib/pre_delay_overlay.lua</source>
+        <source file="Functions/streamdeck/dev.reaper.articulation.streamDeckPlugin">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Functions/streamdeck/dev.reaper.articulation.streamDeckPlugin</source>
+        <source main="main" file="Saxmand_Articulation_Script Creator.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Saxmand_Articulation_Script%20Creator.lua</source>
+        <source main="main" file="Saxmand_Articulation_License Window.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Saxmand_Articulation_License%20Window.lua</source>
+        <source main="main" file="Saxmand_Articulation_Background Server.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Saxmand_Articulation_Background%20Server.lua</source>
+        <source main="main" file="Saxmand_Articulation_Scripts Browser.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Saxmand_Articulation_Scripts%20Browser.lua</source>
+        <source main="main midi_inlineeditor midi_editor" file="Saxmand_Articulation_Keyboard Trigger Surface.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Saxmand_Articulation_Keyboard%20Trigger%20Surface.lua</source>
+        <source main="main midi_inlineeditor midi_editor" file="Saxmand_Articulation_List Overview Surface.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Saxmand_Articulation_List%20Overview%20Surface.lua</source>
+        <source main="main midi_inlineeditor midi_editor" file="Saxmand_Articulation_Popup List Overview Surface.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Saxmand_Articulation_Popup%20List%20Overview%20Surface.lua</source>
+        <source main="main midi_inlineeditor midi_editor" file="Saxmand_Articulation_Converter.lua">https://github.com/saxmand/Saxmand-ReaPack/raw/0417ade08c5b2530c9838f13e76cd8537660984e/Articulation%20Scripts/Saxmand_Articulation_Converter.lua</source>
       </version>
     </reapack>
   </category>
