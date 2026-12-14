@@ -3934,6 +3934,51 @@ len > 0 ? (
                                         -- line between this column and the next can be found.
                                         local cellStartX, cellStartY = reaper.ImGui_GetCursorScreenPos(ctx)
                                         local column_name = mappingType[column] -- reaper.ImGui_TableGetColumnName(ctx, column) -- Retrieve name passed to TableSetupColumn()
+
+                                        -- The grab zone for the column to the LEFT of this
+                                        -- one, sitting on the line between them.
+                                        --
+                                        -- It lives here rather than in that column because
+                                        -- it has to straddle the line, and these columns
+                                        -- take their width from their widest content -- so
+                                        -- over there it would push the very edge it sits
+                                        -- on. Here it reaches back into space this cell
+                                        -- already occupies and costs nothing.
+                                        --
+                                        -- It is a real item, not a test against the mouse,
+                                        -- so that ImGui knows the click is taken. Without
+                                        -- that the drag also moves the window.
+                                        local previousName = column > 1 and mappingType[column - 1] or nil
+                                        local previousSetting = previousName and features.widthSetting(previousName)
+                                        if previousSetting then
+                                            local reach = 4
+                                            local cellPadX = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding())
+                                            local lineX = cellStartX - (cellPadX or 0)
+
+                                            reaper.ImGui_SetCursorScreenPos(ctx, lineX - reach, cellStartY)
+                                            reaper.ImGui_InvisibleButton(ctx, "##width" .. previousName,
+                                                reach * 2, reaper.ImGui_GetFrameHeight(ctx))
+
+                                            if reaper.ImGui_IsItemHovered(ctx) or reaper.ImGui_IsItemActive(ctx) then
+                                                reaper.ImGui_SetMouseCursor(ctx, reaper.ImGui_MouseCursor_ResizeEW())
+                                            end
+                                            if reaper.ImGui_IsItemActive(ctx) then
+                                                resizingColumn = previousName
+                                                local dragX = reaper.ImGui_GetMouseDragDelta(ctx, nil, nil, reaper.ImGui_MouseButton_Left(), 0)
+                                                if dragX and math.abs(dragX) >= 1 then
+                                                    -- The setting is unscaled; the column is
+                                                    -- drawn at fontSize per cent of it, so the
+                                                    -- pixels dragged are converted back.
+                                                    local perCent = (appSettings.fontSize and appSettings.fontSize > 0) and appSettings.fontSize or 100
+                                                    local stored = appSettings[previousSetting] or 100
+                                                    appSettings[previousSetting] = math.max(40, math.min(600, stored + dragX * 100 / perCent))
+                                                    reaper.ImGui_ResetMouseDragDelta(ctx, reaper.ImGui_MouseButton_Left())
+                                                end
+                                            end
+
+                                            -- Back to where the heading goes.
+                                            reaper.ImGui_SetCursorScreenPos(ctx, cellStartX, cellStartY)
+                                        end
                                         
                                         visualColumnName = mapping_handling.getVisualColumnName(column_name)
                                         
@@ -3991,53 +4036,6 @@ len > 0 ? (
                                         -- drag writes, where every other column is sized
                                         -- to fit its contents and would have nowhere to
                                         -- keep a dragged width.
-                                        -- Drag the line between this column and the next
-                                        -- to set its width. Group and Title only: their
-                                        -- width is kept in a setting, which is what the
-                                        -- drag writes, where every other column is sized
-                                        -- to fit its contents.
-                                        --
-                                        -- Nothing is placed in the layout for this. An
-                                        -- item sitting on the line would have to extend
-                                        -- past the column, and these columns take their
-                                        -- width from their widest content, so it would
-                                        -- push the very edge it is meant to sit on. The
-                                        -- mouse is tested against the line directly.
-                                        local widthSetting = features.widthSetting(column_name)
-                                        local columnWidth = tableSizes[column_name]
-                                        if widthSetting and columnWidth then
-                                            local cellPadX = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding())
-                                            local lineX = cellStartX + columnWidth + (cellPadX or 0)
-                                            local reach = 4
-                                            local top = cellStartY
-                                            local bottom = top + reaper.ImGui_GetFrameHeight(ctx)
-
-                                            local mouseX, mouseY = reaper.ImGui_GetMousePos(ctx)
-                                            local onLine = mouseX and math.abs(mouseX - lineX) <= reach
-                                                and mouseY >= top and mouseY <= bottom
-
-                                            if onLine or resizingColumn == column_name then
-                                                reaper.ImGui_SetMouseCursor(ctx, reaper.ImGui_MouseCursor_ResizeEW())
-                                            end
-                                            if onLine and reaper.ImGui_IsMouseClicked(ctx, reaper.ImGui_MouseButton_Left()) then
-                                                resizingColumn = column_name
-                                            end
-
-                                            if resizingColumn == column_name then
-                                                if reaper.ImGui_IsMouseDown(ctx, reaper.ImGui_MouseButton_Left()) then
-                                                    local dragX = reaper.ImGui_GetMouseDragDelta(ctx, nil, nil, reaper.ImGui_MouseButton_Left(), 0)
-                                                    if dragX and math.abs(dragX) >= 1 then
-                                                        -- The setting is unscaled; the column is
-                                                        -- drawn at fontSize per cent of it, so the
-                                                        -- pixels dragged are converted back.
-                                                        local perCent = (appSettings.fontSize and appSettings.fontSize > 0) and appSettings.fontSize or 100
-                                                        local stored = appSettings[widthSetting] or 100
-                                                        appSettings[widthSetting] = math.max(40, math.min(600, stored + dragX * 100 / perCent))
-                                                        reaper.ImGui_ResetMouseDragDelta(ctx, reaper.ImGui_MouseButton_Left())
-                                                    end
-                                                end
-                                            end
-                                        end
                                         -- reaper.ImGui_PopID(ctx)
                                                                         
                                         reaper.ImGui_TableSetBgColor(ctx, reaper.ImGui_TableBgTarget_CellBg(), colorDarkGrey)
