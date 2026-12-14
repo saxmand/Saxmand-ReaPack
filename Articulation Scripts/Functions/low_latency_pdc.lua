@@ -1,30 +1,73 @@
 -- @noindex
 -- Keeps an articulation script working while REAPER is in low-latency monitoring.
 --
--- That mode bypasses effects which report latency, and an articulation script using PDC
--- reports plenty -- so the script itself gets switched off and the track stops responding
--- to articulations at all. Nothing needs to be done to the script: it only needs to not
--- be bypassed.
+-- That mode switches off effects which report latency, and an articulation script using
+-- PDC reports plenty -- so the script goes quiet and the track stops responding. Nothing
+-- needs to change in the script. It only needs to not be switched off.
 --
--- ReaLLM is asked to leave it alone, by name, which is what Llm_SetSafed is for. Telling
--- it once is better than switching the effect back on afterwards: there is no cycle of it
--- bypassing and us undoing, and no guessing at who bypassed what.
+-- ReaLLM's own ways of being told to leave an effect alone all mark it by renaming the
+-- effect, which puts a path in its name, so none of them are used. The bypass is simply
+-- undone instead.
 --
--- Without ReaLLM there is nothing to do. It installs through ReaPack, which anyone
--- running these scripts already has.
+-- Telling that apart from a bypass the user wanted is the whole difficulty, and there is
+-- no API that says who did it. So the enabled state is watched while low-latency
+-- monitoring is OFF -- the only time it reflects what the user wants -- and only a script
+-- that was on then, and is off now, is switched back.
 
 local export = {}
 
 local default_settings = require("default_settings")
 
--- Names already given to ReaLLM, so each is given once.
-local safed = {}
+-- track GUID and fx index -> whether the user had it on, seen while low latency was off.
+local userEnabled = {}
+-- How many times each has been switched back on during this spell of low latency, so a
+-- disagreement with ReaLLM cannot turn into an endless flicker.
+local restored = {}
 
-local function reaLlmAvailable()
-    return reaper.Llm_SetSafed ~= nil
+local MAX_RESTORES = 5
+
+-- Whether low-latency monitoring is on. ReaLLM provides the toggle; asking for its state
+-- reads it and changes nothing. Without the extension there is nothing to answer, and
+-- nothing for this file to do.
+local SECTION = "ArticulationScripts"
+local KEY = "lowLatencyCommandId"
+local DEFAULT_COMMAND = "_AK5K_REALLM"
+local resolved, resolvedFrom, resolvedAt = nil, nil, 0
+
+function export.setCommandId(id)
+    reaper.SetExtState(SECTION, KEY, tostring(id or ""), true)
+    resolved, resolvedFrom, resolvedAt = nil, nil, 0
 end
 
--- The options menu writes this; the default is what it is when the menu never has.
+function export.commandId()
+    local want = reaper.GetExtState(SECTION, KEY)
+    if not want or want == "" then want = DEFAULT_COMMAND end
+
+    local now = reaper.time_precise()
+    if resolved and resolvedFrom == want and now - resolvedAt < 5 then return resolved end
+
+    local id
+    if want:sub(1, 1) == "_" then
+        id = reaper.NamedCommandLookup(want)    -- 0 when the extension is not installed
+    else
+        id = tonumber(want)
+    end
+    if not id or id == 0 then id = nil end
+
+    resolved, resolvedFrom, resolvedAt = id, want, now
+    return id
+end
+
+-- nil when there is no such action, so the caller leaves everything alone rather than
+-- behaving as though low latency were simply off.
+function export.lowLatencyOn()
+    local id = export.commandId()
+    if not id then return nil end
+    local state = reaper.GetToggleCommandState(id)
+    if state == -1 then return nil end
+    return state == 1
+end
+
 function export.enabled()
     local defaults = default_settings.app or {}
     local value
@@ -39,53 +82,91 @@ local function namedConfig(track, fx, key)
     return ok and value or nil
 end
 
--- An earlier version asked ReaLLM to move the script's Use PDC parameter instead of
--- bypassing it, and ReaLLM renames an effect it manages that way -- to "llm js: ...".
--- Nothing registers a parameter change any more, so no new ones appear, but a project
--- worked on while that was in place still carries them. A name the user chose themselves
--- is left alone; only one beginning "llm " is treated as ReaLLM's.
+-- Earlier versions asked ReaLLM to manage these effects, and it renames what it manages.
+-- Nothing asks it any more, but a project worked on while that was in place still carries
+-- the names. Only a rename that is clearly its doing is undone: one beginning "llm ", or
+-- one that has turned into a path.
 local function undoReaLlmRename(track, fx)
     local renamed = namedConfig(track, fx, "renamed_name")
     if not renamed or renamed == "" then return end
-    if not renamed:lower():match("^llm%s") then return end
 
-    if reaper.Llm_SetParameterChange then
-        local original = namedConfig(track, fx, "original_name")
-        reaper.Llm_SetParameterChange(renamed, -666, 0, 0)   -- -666 clears every change
-        if original and original ~= "" then
-            reaper.Llm_SetParameterChange(original, -666, 0, 0)
-        end
-    end
+    local looksLikeReaLlm = renamed:lower():match("^llm%s") ~= nil
+        or renamed:find("/", 1, true) ~= nil
+        or renamed:find("\\", 1, true) ~= nil
+    if not looksLikeReaLlm then return end
+
     reaper.TrackFX_SetNamedConfigParm(track, fx, "renamed_name", "")
 end
 
--- Called from the background server's loop. Only the selected tracks are looked at, and a
--- name already given to ReaLLM is not given again.
+-- Anything this script ever marked safe in ReaLLM, unmarked. Done once per session, and
+-- only for our own effects.
+local releasedSafed = false
+local function releaseSafed()
+    if releasedSafed then return end
+    releasedSafed = true
+    if not (reaper.Llm_GetSafed and reaper.Llm_SetSafed) then return end
+
+    local ok, list = pcall(reaper.Llm_GetSafed)
+    if not ok or type(list) ~= "string" then return end
+    for name in list:gmatch("[^|;]+") do
+        if name:find("(Articulation Script)", 1, true) then
+            pcall(reaper.Llm_SetSafed, name, false)
+        end
+    end
+end
+
+local function eachArticulationFx(track, fn)
+    for fx = 0, reaper.TrackFX_GetCount(track) - 1 do
+        local _, fxName = reaper.TrackFX_GetFXName(track, fx)
+        if fxName and fxName:find("(Articulation Script)", 1, true) then
+            fn(fx, fxName)
+        end
+    end
+end
+
+-- Called from the background server's loop. Only the selected tracks are looked at.
 function export.update()
     if not export.enabled() then return end
-    if not reaLlmAvailable() then return end
+
+    local on = export.lowLatencyOn()
+    if on == nil then return end          -- no ReaLLM: nothing to watch, nothing to do
+
+    releaseSafed()
 
     for i = 0, reaper.CountSelectedTracks(0) - 1 do
         local track = reaper.GetSelectedTrack(0, i)
         if track then
-            for fx = 0, reaper.TrackFX_GetCount(track) - 1 do
-                local _, fxName = reaper.TrackFX_GetFXName(track, fx)
-                if fxName and fxName:find("(Articulation Script)", 1, true) then
-                    undoReaLlmRename(track, fx)
+            local guid = reaper.GetTrackGUID(track)
+            eachArticulationFx(track, function(fx)
+                undoReaLlmRename(track, fx)
 
-                    if not safed[fxName] then
-                        reaper.Llm_SetSafed(fxName, true)
-                        safed[fxName] = true
+                local key = guid .. "/" .. fx
+                local isOn = reaper.TrackFX_GetEnabled(track, fx)
 
-                        -- Already switched off before we got here, on a track selected
-                        -- while low latency was running. Safing it stops that happening
-                        -- again, so this is done once and its state left alone after.
-                        if reaper.TrackFX_GetEnabled(track, fx) == false then
-                            reaper.TrackFX_SetEnabled(track, fx, true)
-                        end
+                if not on then
+                    if restored[key] then
+                        -- We had to switch this one back on during low latency. Now the
+                        -- reason for it being off has gone, so it goes on and stays on --
+                        -- taking its current state as the user's wish would record the
+                        -- bypass we were fighting as something they asked for.
+                        if isOn == false then reaper.TrackFX_SetEnabled(track, fx, true) end
+                        userEnabled[key] = true
+                        restored[key] = nil
+                    else
+                        -- Low latency is off, so this is the user's own doing: remember it.
+                        userEnabled[key] = isOn
+                    end
+                elseif isOn == false and userEnabled[key] ~= false then
+                    -- Off, though the user had it on. Switch it back, up to a point: if
+                    -- it keeps going off, something means it to and flicking it on every
+                    -- pass would be worse than leaving it.
+                    local count = (restored[key] or 0)
+                    if count < MAX_RESTORES then
+                        restored[key] = count + 1
+                        reaper.TrackFX_SetEnabled(track, fx, true)
                     end
                 end
-            end
+            end)
         end
     end
 end
