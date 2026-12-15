@@ -397,8 +397,15 @@ function export.importJsonString(jsonString)
                         instrumentSettings[k] = v
                     end
                 end
+                -- Each layer's name, its colour, and which layers its articulations let
+                -- through. All three are written into the script and none of them was read
+                -- back: a map reopened in the Creator came up with its layers unnamed,
+                -- uncoloured and with nothing arranged. Set as a global, which is how
+                -- everything else here reaches the Creator.
+                layerInfo = luaTable.layerInfo or {}
+
                 genTime = luaTable.genTime or nil
-                return true, {genTime = genTime, tableInfo = tableInfo, mapping = mapping, instrumentSettings = instrumentSettings, mapName = mapName, creatorVersion = creatorVersion}
+                return true, {genTime = genTime, tableInfo = tableInfo, mapping = mapping, instrumentSettings = instrumentSettings, mapName = mapName, creatorVersion = creatorVersion, layerInfo = layerInfo}
             end
         end
     end
