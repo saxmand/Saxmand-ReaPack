@@ -2169,7 +2169,9 @@ len > 0 ? (
                     
                     
                     
-                    local filterNames = {"Position", "FilterChannel", "FilterPitch", "FilterVelocity", "FilterSpeed", "FilterInterval", "FilterCount"}
+                    -- The filter band of the table, from the registry: the band decides whether
+                    -- filter lanes are on offer, and it was written out here by hand as well.
+                    local filterNames = features.inGroup("filter")
                     local hasFilterMapping = false
                     for _, filterMappings in ipairs(filterNames) do
                         if mappingType then
@@ -2198,31 +2200,7 @@ len > 0 ? (
                             --reaper.ImGui_Separator(ctx)
                             --if reaper.ImGui_BeginChild(ctx, 'mappingChild', 300, 320, reaper.ImGui_ChildFlags_Border() | reaper.ImGui_ChildFlags_ResizeY()) then
                             mappingX, MappingY = reaper.ImGui_GetCursorPos(ctx)
-                            buttonsData = {{
-                                name = "Note", triggerName = "Note", key = "N", ctrl = true, buttonType = "multi",
-                                tip = "Add a note keyswitch to the articulation.\nIf no velocity is specified, 127 will be used"
-                            },{
-                                name = "Controller", triggerName = "CC", key = "C", ctrl = true, buttonType = "popup",
-                                tip = "Add a CC switch to the articulation."
-                            },{
-                            name = "Program", key = "H", ctrl = true, triggerName = "Program", 
-                            tip = "Send out a program change."
-                            },{
-                            --name = "Note Held", triggerName = "NoteH", key = "H", ctrl = true, buttonType = "multi",
-                            --tip = "Add a held note keyswitch to the articulation."
-                            --},{
-                            name = "Velocity", key = "V", ctrl = true, triggerName = "Velocity", 
-                            tip = "Make note a specific velocity.\nCan also be used to just limit the velocity range."
-                            },{
-                            name = "Channel",key = "X", ctrl = true,triggerName = "Channel", 
-                            tip = "Send articulation and note to sepecific channel."
-                            },{
-                            name = "Pitch", key = "P", ctrl = true, triggerName = "Pitch", 
-                            tip = "Make note a specific pitch or pitch range.\nThis is great for remapping notes to a percussion instrument."
-                            },{
-                            name = "Negative Delay", key = "D", ctrl = true,triggerName = "Delay", 
-                            tip = "Delay articulation and note in miliseconds.\nUsually used together with a negative track delay."
-                            }}
+                            buttonsData = features.buttons("mappings")
                             
                             
                             if not hideMappingsButtons then 
@@ -2251,28 +2229,7 @@ len > 0 ? (
                                 reaper.ImGui_TextColored(ctx, 0x777777FF, "Filter incoming:")  
                             end
                             
-                            local buttonsData = {{
-                            name = "Position (Legato)", triggerName = "Position", key = "P", ctrl = true, shift = true,
-                            tip = "Filter articulation based on position in legato phrase." -- could extend to numbers in phrase maybe
-                            },{
-                            name = "Filter Channel", triggerName = "FilterChannel", key = "C", ctrl = true, shift = true,
-                            tip = "Filter based on incoming channel"
-                            },{
-                            name = "Filter Pitch", triggerName = "FilterPitch", key = "P", ctrl = true, shift = true,
-                            tip = "Filter based on incoming velocity"
-                            },{
-                            name = "Filter Velocity", triggerName = "FilterVelocity", key = "V", ctrl = true, shift = true,
-                            tip = "Filter based on incoming velocity"
-                            },{
-                            name = "Filter Speed", triggerName = "FilterSpeed", key = "S", ctrl = true, shift = true,
-                            tip = "Filter based on speed of notes, from last note to the next"
-                            },{
-                            name = "Filter Interval", triggerName = "FilterInterval", key = "I", ctrl = true, shift = true,
-                            tip = "Filter based on inteval of notes, from last note to the next"
-                            },{
-                            name = "Filter Note Count", triggerName = "FilterCount", key = "N", ctrl = true, shift = true,
-                            tip = "Filter based on note count pressed"
-                            }}
+                            local buttonsData = features.buttons("filters")
 
                             for _, data in ipairs(buttonsData) do
                                 createMappingButton(data, hideMappingsButtons) 
@@ -2309,34 +2266,7 @@ len > 0 ? (
                             --reaper.ImGui_Separator(ctx) 
                                 
                                 
-                            local buttonsData = {{
-                            name = "Group", key = "G", ctrl = true, triggerName = "Group",
-                            tip = "Add a Group name to the front of the articulations.\nCan also be used to group articulations types across a script, like; long, shorts ect."
-                            },{
-                            name = "Layer", key = "L", ctrl = true,triggerName = "Layer", 
-                            tip = "Add Layers to triggers, to have multilayered articulations.\nMultiple layers will be triggered based on articulation name."
-                            },{
-                            name = "Transpose", key = "T", ctrl = true, triggerName = "Transpose",
-                            tip = "Transpose notes when articulation is selected."
-                            },{
-                            name = "Interval Trigger", key = "I", ctrl = true, triggerName = "Interval", -- focusName = "Interval", 
-                            tip = "Add trill note to articulations."
-                            },{
-                            name = "Keyboard Trigger", key = "K", ctrl = true, triggerName = "KT", --focusName = "KeyboardTrigger", 
-                            tip = "Set Computer Keyboard Articulation controller keys how you like."
-                            },{
-                            name = "Streamdeck Index", key = "S", ctrl = true, triggerName = "SD", --focusName = "KeyboardTrigger", 
-                            tip = "Set which Streamdeck index to use."
-                            },{
-                            name = "Live Articulation", key = "Q", ctrl = true,triggerName = "LiveArticulation", 
-                            tip = "Send note keyswitches and CCs when clicking articulation instead of attaching it to a note.\nThis will not use 'Delay' and 'Layer' or mappings who's relate to incoming notes"
-                            },{
-                            name = "Notation", key = "O", ctrl = true,triggerName = "Notation", 
-                            tip = "Use notation articulations for triggering"
-                            },{
-                            name = "UI Text", key = "U", ctrl = true,triggerName = "UIText", 
-                            tip = "Add user defined text on the script UI"
-                            }}
+                            local buttonsData = features.buttons("extras")
                             
                             for _, data in ipairs(buttonsData) do
                                 createMappingButton(data, hideMappingsButtons) 
@@ -2486,6 +2416,60 @@ len > 0 ? (
                             
                             --if focusedColumn then reaper.ShowConsoleMsg(mappingType[focusedColumn]  .. "\n") end
                             reaper.ImGui_BeginGroup(ctx)
+                            -- What the options popup offers for the focused column now comes from
+                            -- the registry, next to that column's heading, width, editor and
+                            -- button. It replaced a chain of 24 branches, the last of which was
+                            -- reached only after every earlier name test had failed -- two of them
+                            -- substring tests, so the order they sat in mattered and nothing said
+                            -- so. Proved branch by branch against a copy of that chain.
+                            local function renderNotesHeldToggle(columnName, modifierCount)
+                                reaper.ImGui_SameLine(ctx)
+                                local isHeld = false
+                                for row, v in ipairs(tableInfo) do
+                                    if tableInfo[row][columnName .. "Held"] then
+                                        isHeld = true
+                                    end
+                                end
+
+                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(), isHeld and 0x22AA2299 or colorTransparent)
+                                local buttenName = "Notes Held: " .. (isHeld and "On" or "Off") .. "##mappingsettings"
+                                if reaper.ImGui_Button(ctx, buttenName) or (cmd and reaper.ImGui_IsKeyReleased(ctx, _G["reaper"]["ImGui_Key_" .. 6]())) then
+                                    for row, v in ipairs(tableInfo) do
+                                        tableInfo[row][columnName .. "Held"] = not isHeld and true or nil
+                                    end
+                                end
+
+                                reaper.ImGui_PopStyleColor(ctx, 1)
+                                reaper.ImGui_SameLine(ctx)
+                                reaper.ImGui_TextColored(ctx, 0x777777FF, "(cmd+" .. modifierCount + 1 .. ")")
+                            end
+
+                            local function renderSelectionOptions(columnName)
+                                local entry = features.find(columnName)
+                                local selection = entry and entry.selection
+                                if not selection then return end
+
+                                if selection.kind == "options" then
+                                    multipleSelectionOptions(columnName, selection.modifiers)
+                                    if entry.heldToggle then
+                                        renderNotesHeldToggle(columnName, #selection.modifiers)
+                                    end
+                                elseif selection.kind == "velocity" then
+                                    multipleSelectionVelocity(columnName, selection.modifiers)
+                                elseif selection.kind == "info" then
+                                    if selection.options == "legato" then
+                                        multipleSelectionOptionsInfo(columnName, legatoSelection, legatoKeys, legatoInfo)
+                                    elseif selection.options == "live" then
+                                        multipleSelectionOptionsInfo(columnName, liveArticulationSelection, liveArticulationKeys, liveArticulationInfo)
+                                    end
+                                elseif selection.kind == "keyboardTriggers" then
+                                    multipleSelectionOptionsInfo(selection.label, keyboardTableKeysOrder, nil, nil, true)
+                                elseif selection.kind == "uniqueNumber" then
+                                    uniqueNumberOption(selection.label, true)
+                                elseif selection.kind == "dropDown" then
+                                    multipleSelectionOptionsDropDown(selection.label, musicxml.articulations)
+                                end
+                            end
                             if focusedColumn and mappingType[focusedColumn] 
                                 --and (mappingType[focusedColumn] ~= "KT") 
                                 --and (mappingType[focusedColumn] ~= "Layer") 
@@ -2499,148 +2483,9 @@ len > 0 ? (
                                 -- if not focusedColumn then focusedColumn = 1 end
                                 mappingTypeName = mappingType[focusedColumn]
                                 --reaper.ImGui_SetCursorPosY(ctx, artY)
-                                if mappingType[focusedColumn] and mappingTypeName == "Title" then
-                                    local modifierNames = {"Same", "Increment"}
-                                    multipleSelectionOptions(mappingTypeName, modifierNames)
-                                elseif mappingType[focusedColumn] and  mappingTypeName == "Group" then
-                                    local modifierNames = {"Same", "Increment"}
-                                    multipleSelectionOptions(mappingTypeName, modifierNames)
-                                elseif mappingType[focusedColumn] and mappingTypeName:match("CC") ~= nil then
-                                    local modifierNames = {"Same", "Increment", "Even Divided"}
-                                    multipleSelectionOptions(mappingTypeName, modifierNames)
-                                elseif mappingType[focusedColumn] and  mappingTypeName:match("Note") ~= nil then
-                                    local modifierNames = { "Same", "Increment", "Chromatic", "White Keys", "Black Keys" }
-                                    multipleSelectionOptions(mappingTypeName, modifierNames)
-                                    
-                                    reaper.ImGui_SameLine(ctx)
-                                    local column_name = mappingType[focusedColumn]
-                                    local isHeld = false
-                                    for row, v in ipairs(tableInfo) do
-                                        if tableInfo[row][column_name .. "Held"] then
-                                            isHeld = true
-                                        end
-                                    end
-                                    
-                                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(),isHeld and 0x22AA2299 or colorTransparent)
-                                    local buttenName = "Notes Held: " .. (isHeld and "On" or "Off") .. "##mappingsettings"
-                                    if reaper.ImGui_Button(ctx, buttenName) or (cmd and reaper.ImGui_IsKeyReleased(ctx, _G["reaper"]["ImGui_Key_" .. 6]())) then 
-                                        for row, v in ipairs(tableInfo) do 
-                                            tableInfo[row][column_name .. "Held"] = not isHeld and true or nil
-                                        end
-                                        
-                                    end
-                                    
-                                    reaper.ImGui_PopStyleColor(ctx, 1)
-                                    reaper.ImGui_SameLine(ctx)
-                                    reaper.ImGui_TextColored(ctx, 0x777777FF, "(cmd+" .. #modifierNames + 1 .. ")")
-                                    
-                                    --[[
-                                    reaper.ImGui_SameLine(ctx)
-                                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(), 0x22AA2299)
-                                    
-                                    local modifierSettingsPopupName = mappingTypeName .. "Velocity"
-                                    local hasVel = tableInfo[modifierSettingsPopupName] and tableInfo[modifierSettingsPopupName][focusedRow]
-                                    local velText = (hasVel and "Remove " or "Set ") .. "velocity"
-                                    if reaper.ImGui_Button(ctx, velText) or (cmd and reaper.ImGui_IsKeyReleased(ctx, _G["reaper"]["ImGui_Key_" .. 6]())) then 
-                                        for rowKey, counter in pairs(selectedArticulations) do
-                                            if hasVel then
-                                                tableInfo[modifierSettingsPopupName][rowKey] = nil
-                                            else
-                                                if not tableInfo[modifierSettingsPopupName] then tableInfo[modifierSettingsPopupName] = {} end
-                                                tableInfo[modifierSettingsPopupName][rowKey] = 127
-                                            end
-                                        end
-                                    end
+                                renderSelectionOptions(mappingTypeName)
                             
-                                    reaper.ImGui_PopStyleColor(ctx, 1)
-                                    reaper.ImGui_SameLine(ctx)
-                                    reaper.ImGui_TextColored(ctx, 0x777777FF, "(cmd+" .. #modifierNames + 1 .. ")")
-                                    ]]
-                                    
-                                elseif mappingType[focusedColumn] and  mappingTypeName == "Channel" then
-                                    local modifierNames = {"Same", "Increment"}
-                                    multipleSelectionOptions(mappingTypeName, modifierNames)
-                                elseif mappingType[focusedColumn] and  mappingTypeName == "Velocity" then
-                                    local modifierNames = {"Fixed", "Minimum", "Maximum", "Within", "Outside"}
-                                    multipleSelectionVelocity(mappingTypeName, modifierNames)
-                                elseif mappingType[focusedColumn] and mappingTypeName == "Program" then
-                                    local modifierNames = {"Same", "Increment"}
-                                    multipleSelectionOptions(mappingTypeName, modifierNames)
-                                elseif mappingType[focusedColumn] and mappingTypeName == "Delay" then
-                                    local modifierNames = {"Same"}
-                                    multipleSelectionOptions(mappingTypeName, modifierNames)
-                                elseif mappingType[focusedColumn] and mappingTypeName == "Pitch" then
-                                    --local modifierNames = { "Same", "Increment", "Chromatic", "White Keys", "Black Keys" }
-                                    --multipleSelectionOptions(mappingTypeName, modifierNames)
-                                    local modifierNames = {"Fixed", "Minimum", "Maximum", "Within", "Outside"}
-                                    multipleSelectionVelocity(mappingTypeName, modifierNames)
-                                elseif mappingType[focusedColumn] and  mappingTypeName == "Layer" then
-                                    local modifierNames = {"Same", "Increment"}
-                                    multipleSelectionOptions(mappingTypeName, modifierNames) 
-                                elseif mappingType[focusedColumn] and  mappingTypeName == "Transpose" then
-                                    local modifierNames = {"Same", "Increment"}
-                                    multipleSelectionOptions(mappingTypeName, modifierNames)
-                                elseif mappingType[focusedColumn] and  mappingTypeName == "Interval" then
-                                    local modifierNames = {"Same", "Increment"}
-                                    multipleSelectionOptions(mappingTypeName, modifierNames)  
-                                elseif mappingType[focusedColumn] and mappingTypeName == "Position" then
-                                    local modifierNames = legatoSelection
-                                    multipleSelectionOptionsInfo(mappingTypeName, modifierNames, legatoKeys, legatoInfo)
-                                elseif mappingType[focusedColumn] and  mappingTypeName == "FilterChannel" then
-                                    local modifierNames = {"Fixed", "Minimum", "Maximum", "Within", "Outside"}
-                                    multipleSelectionVelocity(mappingTypeName, modifierNames)
-                                elseif mappingType[focusedColumn] and  mappingTypeName == "FilterPitch" then
-                                    local modifierNames = {"Fixed", "Minimum", "Maximum", "Within", "Outside"}
-                                    multipleSelectionVelocity(mappingTypeName, modifierNames)
-                                elseif mappingType[focusedColumn] and  mappingTypeName == "FilterVelocity" then
-                                    local modifierNames = {"Fixed", "Minimum", "Maximum", "Within", "Outside"}
-                                    multipleSelectionVelocity(mappingTypeName, modifierNames)
-                                elseif mappingType[focusedColumn] and  mappingTypeName == "FilterSpeed" then
-                                     local modifierNames = {"Fixed", "Minimum", "Maximum", "Within", "Outside"}
-                                     multipleSelectionVelocity(mappingTypeName, modifierNames)
-                                elseif mappingType[focusedColumn] and  mappingTypeName == "FilterInterval" then
-                                     local modifierNames = {"Fixed", "Minimum", "Maximum", "Within", "Outside"}
-                                     multipleSelectionVelocity(mappingTypeName, modifierNames)
-                                elseif mappingType[focusedColumn] and  mappingTypeName == "FilterCount" then
-                                    local modifierNames = {"Fixed", "Minimum", "Maximum", "Within", "Outside"}
-                                    multipleSelectionVelocity(mappingTypeName, modifierNames)
-                                elseif mappingTypeName == "KT" then
-                                    --reaper.ImGui_TextColored(ctx, 0x777777FF, "Options for keyboard triggers:")
-                                    --reaper.ImGui_TextColored(ctx, 0xFFFFFFFF, "0-9 and A-Z")  
-                                    multipleSelectionOptionsInfo("Keyboard Triggers", keyboardTableKeysOrder, nil, nil, true)
-                                elseif mappingTypeName == "SD" then
-                                    --reaper.ImGui_TextColored(ctx, 0x777777FF, "Options for keyboard triggers:")
-                                    --reaper.ImGui_TextColored(ctx, 0xFFFFFFFF, "0-9 and A-Z")  
-                                    uniqueNumberOption("Streamdeck index", true)
-                                elseif mappingTypeName == "Notation" then
-                                    --reaper.ImGui_TextColored(ctx, 0x777777FF, "Options for keyboard triggers:")
-                                    --reaper.ImGui_TextColored(ctx, 0xFFFFFFFF, "0-9 and A-Z")  
-                                    multipleSelectionOptionsDropDown("Notation", musicxml.articulations)
-                                    
-                                    --reaper.ImGui_InvisibleButton(ctx,"dummy",16,2)
-                                elseif mappingType[focusedColumn] and mappingTypeName == "LiveArticulation" then
-                                    local modifierNames = liveArticulationSelection
-                                    multipleSelectionOptionsInfo(mappingTypeName, modifierNames, liveArticulationKeys, liveArticulationInfo)
-                                elseif mappingType[focusedColumn] and mappingTypeName == "UIText" then
-                                    local modifierNames = {"Same"}
-                                    multipleSelectionOptions(mappingTypeName, modifierNames)
-                                end
-                            
-                                if mappingTypeName 
-                                and mappingTypeName:match("Note") == nil 
-                                and mappingTypeName:match("Velocity") == nil 
-                                
-                                and mappingTypeName:match("FilterVelocity") == nil 
-                                and mappingTypeName:match("FilterSpeed") == nil 
-                                and mappingTypeName:match("FilterInterval") == nil 
-                                and mappingTypeName:match("FilterCount") == nil 
-                                and mappingTypeName:match("FilterChannel") == nil 
-                                and mappingTypeName:match("FilterPitch") == nil 
-                                and mappingTypeName:match("Pitch") == nil 
-                                and mappingTypeName:match("KT") == nil 
-                                and mappingTypeName:match("SD") == nil 
-                                --and mappingTypeName:match("Notation") == nil 
-                                then 
+                                if mappingTypeName and features.hasSpacer(mappingTypeName) then
                                     reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(), colorTransparent)
                                     reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonActive(), colorTransparent)
                                     reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonHovered(), colorTransparent)

@@ -41,38 +41,70 @@ export.groups = {
 --   { scale = n }         n, scaled
 export.list = {
     { key = "Group",  group = "identity", order = 110, width = { setting = "tableSizeGroup" },
-      pinned = true, long = "Group the articulation belongs to" },
+      pinned = true,
+      button = { panel = "extras", at = 10, name = "Group", key = "G", ctrl = true,
+        tip = "Add a Group name to the front of the articulations.\nCan also be used to group articulations types across a script, like; long, shorts ect." },
+      selection = { kind = "options",  modifiers = { "Same", "Increment" } },
+    },
     { key = "Title",  group = "identity", order = 120, width = { setting = "tableSizeTitle" },
-      always = true, pinned = true, long = "Name of the articulation" },
+      always = true, pinned = true, long = "Name of the articulation",
+      selection = { kind = "options",  modifiers = { "Same", "Increment" } },
+    },
     { key = "Layer",  group = "identity", order = 130, width = { sample = "Layer  X" },
-      long = "Which layer the articulation belongs to" },
+      button = { panel = "extras", at = 20, name = "Layer", key = "L", ctrl = true,
+        tip = "Add Layers to triggers, to have multilayered articulations.\nMultiple layers will be triggered based on articulation name." },
+      selection = { kind = "options",  modifiers = { "Same", "Increment" } },
+    },
     { key = "Notation", group = "identity", order = 140, width = { sample = "Notation     X" },
-      long = "Notation text this articulation answers to" ,
-      editor = { kind = "exactFromTable", width = "set", options = "notation" } },
+      button = { panel = "extras", at = 80, name = "Notation", key = "O", ctrl = true,
+        tip = "Use notation articulations for triggering" },
+      editor = { kind = "exactFromTable", width = "set", options = "notation" },
+      selection = { kind = "dropDown", label = "Notation", options = "notation" },
+    },
 
     { family = "Note", pattern = "^Note(%d+)$", label = "Note", group = "switch", order = 210,
-      width = { sample = "Note (M)      X" }, lanes = true, long = "Keyswitch note to send" ,
-      editor = { kind = "notes", width = "set" } },
+      width = { sample = "Note (M)      X" }, lanes = true,
+      button = { panel = "mappings", at = 10, name = "Note", key = "N", ctrl = true, buttonType = "multi",
+        tip = "Add a note keyswitch to the articulation.\nIf no velocity is specified, 127 will be used" },
+      editor = { kind = "notes", width = "set" },
+      selection = { kind = "options",  modifiers = { "Same", "Increment", "Chromatic", "White Keys", "Black Keys" } },
+      spacer = false,
+      heldToggle = true,
+    },
     -- The heading carries the number for a CC, because which CC it is matters at a
     -- glance; a Note column's number is only which keyswitch slot it is, so the heading
     -- is just "Note" and the number lives in the row.
     { family = "CC", pattern = "^CC(%d+)$", group = "control", order = 310,
       labelFromKey = true, width = { sample = "CC127 X" }, lanes = true,
-      long = "CC value to send" ,
-      editor = { kind = "increment", width = "set", min = 0, max = 127, evenDivided = true } },
+      button = { panel = "mappings", at = 20, name = "Controller", key = "C", ctrl = true, buttonType = "popup",
+        tip = "Add a CC switch to the articulation." },
+      editor = { kind = "increment", width = "set", min = 0, max = 127, evenDivided = true },
+      selection = { kind = "options",  modifiers = { "Same", "Increment", "Even Divided" } },
+    },
 
     { key = "Program",   group = "note", order = 405, width = { sample = "Program  X" },
-      lanes = true, long = "Program change to send" ,
-      editor = { kind = "increment", width = "set", min = 0, max = 127, default = "" } },
+      lanes = true,
+      button = { panel = "mappings", at = 30, name = "Program", key = "H", ctrl = true,
+        tip = "Send out a program change." },
+      editor = { kind = "increment", width = "set", min = 0, max = 127, default = "" },
+      selection = { kind = "options",  modifiers = { "Same", "Increment" } },
+    },
     { key = "Velocity",  group = "note", order = 410, width = { sameAs = "FilterVelocity" },
-      lanes = true, long = "Velocity to play the note at" ,
+      lanes = true,
+      button = { panel = "mappings", at = 40, name = "Velocity", key = "V", ctrl = true,
+        tip = "Make note a specific velocity.\nCan also be used to just limit the velocity range." },
       editor = { kind = "velocity", width = "arg", min = 0, max = 127 },
       state = { { phase = "afterChannelOutput", at = 30, lines = {
           { "velNumber1 = -1;" },
           { "velNumber2 = -1;", after = 1 },
-      } } } },
+      } } },
+      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" } },
+      spacer = false,
+    },
     { key = "Channel",   group = "note", order = 415, width = { sample = "Channel X" },
-      lanes = true, long = "MIDI channel to send on" ,
+      lanes = true,
+      button = { panel = "mappings", at = 50, name = "Channel", key = "X", ctrl = true,
+        tip = "Send articulation and note to sepecific channel." },
       editor = { kind = "increment", width = "set", min = 1, max = 16, default = 1 },
       state = {
           { phase = "afterNoteArrays", at = 10, lines = {
@@ -81,26 +113,42 @@ export.list = {
               { buffer = "ccTrackingMsg3" },
           } },
           { phase = "clear", at = 10, lines = { { "ccTrackingMsg3[i] = -1;" } } },
-      } },
+      },
+      selection = { kind = "options",  modifiers = { "Same", "Increment" } },
+    },
     { key = "Delay",     label = "N.Delay", group = "note", order = 420,
       width = { sample = "N.Delay  X" }, lanes = true,
-      long = "Negative delay: how far ahead of the beat to trigger" ,
-      editor = { kind = "increment", width = "set", min = 0, max = 4000, sameOnly = true } },
+      button = { panel = "mappings", at = 70, name = "Negative Delay", key = "D", ctrl = true,
+        tip = "Delay articulation and note in miliseconds.\nUsually used together with a negative track delay." },
+      editor = { kind = "increment", width = "set", min = 0, max = 4000, sameOnly = true },
+      selection = { kind = "options",  modifiers = { "Same" } },
+    },
     { key = "Pitch",     group = "note", order = 425, width = { sameAs = "FilterVelocity" },
-      lanes = true, long = "Force the note to a pitch" ,
+      lanes = true,
+      button = { panel = "mappings", at = 60, name = "Pitch", key = "P", ctrl = true,
+        tip = "Make note a specific pitch or pitch range.\nThis is great for remapping notes to a percussion instrument." },
       editor = { kind = "pitchRange", width = "arg", min = 0, max = 127 },
       state = { { phase = "afterChannelOutput", at = 20, lines = {
           { "forcePitch1 = -1;" },
           { "forcePitch2 = -1;", after = 1 },
-      } } } },
+      } } },
+      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" } },
+      spacer = false,
+    },
     { key = "Transpose", group = "note", order = 430, width = { sample = "Traspose   X" },
-      lanes = true, long = "Transpose the note" ,
+      lanes = true,
+      button = { panel = "extras", at = 30, name = "Transpose", key = "T", ctrl = true,
+        tip = "Transpose notes when articulation is selected." },
       editor = { kind = "increment", width = "set", min = -127, max = 127, default = 0 },
       state = { { phase = "afterChannelOutput", at = 10, lines = {
           { "transpose = 0;", after = 1 },
-      } } } },
+      } } },
+      selection = { kind = "options",  modifiers = { "Same", "Increment" } },
+    },
     { key = "Interval",  group = "note", order = 435, width = { sample = "Interval   X" },
-      lanes = true, long = "Add a second note at this interval" ,
+      lanes = true,
+      button = { panel = "extras", at = 40, name = "Interval Trigger", key = "I", ctrl = true,
+        tip = "Add trill note to articulations." },
       editor = { kind = "increment", width = "set", min = -127, max = 127 },
       state = {
           { phase = "afterMsgChangeArrays", at = 20, lines = {
@@ -108,10 +156,14 @@ export.list = {
               { "addInterval = 0;" },
           } },
           { phase = "clear", at = 30, lines = { { "noteTrackingInterval[i] = 0;" } } },
-      } },
+      },
+      selection = { kind = "options",  modifiers = { "Same", "Increment" } },
+    },
 
     { key = "Position",       group = "filter", order = 505, width = { sample = "Position   X" },
-      lanes = true, long = "Where in a phrase the note falls" ,
+      lanes = true,
+      button = { panel = "filters", at = 10, name = "Position (Legato)", key = "P", ctrl = true, shift = true,
+        tip = "Filter articulation based on position in legato phrase." },
       editor = { kind = "exact", width = "set", options = "legato" },
       state = {
           { phase = "afterChannelOutput", at = 40, lines = {
@@ -136,50 +188,95 @@ export.list = {
           -- for a repeat. Putting the clearing line beside the allocation is what made the
           -- omission visible.
           { phase = "clear", at = 40, lines = { { "noteTrackingPositionNote[i] = -1;" } } },
-      } },
+      },
+      selection = { kind = "info", options = "legato" },
+    },
     { key = "FilterChannel",  label = "F.Channel",  group = "filter", order = 510,
-      width = { sample = "F.Channel  X" }, lanes = true, long = "Only on this incoming channel" ,
-      editor = { kind = "velocity", width = "arg", min = 1, max = 16 } },
+      width = { sample = "F.Channel  X" }, lanes = true,
+      button = { panel = "filters", at = 20, name = "Filter Channel", key = "C", ctrl = true, shift = true,
+        tip = "Filter based on incoming channel" },
+      editor = { kind = "velocity", width = "arg", min = 1, max = 16 },
+      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" } },
+      spacer = false,
+    },
     { key = "FilterPitch",    label = "F.Pitch",    group = "filter", order = 515,
-      width = { sameAs = "FilterVelocity" }, lanes = true, long = "Only within this pitch range" ,
-      editor = { kind = "pitchRange", width = "arg", min = 0, max = 127 } },
+      width = { sameAs = "FilterVelocity" }, lanes = true,
+      button = { panel = "filters", at = 30, name = "Filter Pitch", key = "P", ctrl = true, shift = true,
+        tip = "Filter based on incoming velocity" },
+      editor = { kind = "pitchRange", width = "arg", min = 0, max = 127 },
+      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" } },
+      spacer = false,
+    },
     { key = "FilterVelocity", label = "F.Velocity", group = "filter", order = 520,
       width = { sample = "F.Velocity  X", extra = 10 }, lanes = true,
-      long = "Only within this velocity range" ,
-      editor = { kind = "velocity", width = "arg", min = 0, max = 127 } },
+      button = { panel = "filters", at = 40, name = "Filter Velocity", key = "V", ctrl = true, shift = true,
+        tip = "Filter based on incoming velocity" },
+      editor = { kind = "velocity", width = "arg", min = 0, max = 127 },
+      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" } },
+      spacer = false,
+    },
     { key = "FilterSpeed",    label = "F.Speed",    group = "filter", order = 525,
       width = { sample = "F.Speed  X" }, lanes = true,
-      long = "Only when notes are this far apart" ,
+      button = { panel = "filters", at = 50, name = "Filter Speed", key = "S", ctrl = true, shift = true,
+        tip = "Filter based on speed of notes, from last note to the next" },
       editor = { kind = "velocity", width = "arg", min = 0, max = 4000, plain = true },
       state = { { phase = "afterChannelOutput", at = 70, lines = {
           { "lastNoteOnTime = 0;" },
-      } } } },
+      } } },
+      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" } },
+      spacer = false,
+    },
     { key = "FilterInterval", label = "F.Interval", group = "filter", order = 530,
-      width = { sample = "F.Interval  X" }, lanes = true, long = "Only at this interval" ,
+      width = { sample = "F.Interval  X" }, lanes = true,
+      button = { panel = "filters", at = 60, name = "Filter Interval", key = "I", ctrl = true, shift = true,
+        tip = "Filter based on inteval of notes, from last note to the next" },
       editor = { kind = "velocity", width = "arg", min = 0, max = 127, plain = true },
       state = { { phase = "afterChannelOutput", at = 60, lines = {
           { "previousIntervalNote = -1;" },
-      } } } },
+      } } },
+      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" } },
+      spacer = false,
+    },
     { key = "FilterCount",    label = "F.N.Count",  group = "filter", order = 535,
       width = { sample = "F.Note Count  X" }, lanes = true,
-      long = "Only on this many notes into the phrase" ,
+      button = { panel = "filters", at = 70, name = "Filter Note Count", key = "N", ctrl = true, shift = true,
+        tip = "Filter based on note count pressed" },
       editor = { kind = "velocity", width = "arg", min = 0, max = 100, plain = true },
       state = { { phase = "afterChannelOutput", at = 50, lines = {
           { "noteCount = 0;" },
-      } } } },
+      } } },
+      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" } },
+      spacer = false,
+    },
 
     { key = "KT", group = "extra", order = 610, width = { sample = "KT X" },
-      long = "Keyboard trigger position" ,
-      editor = { kind = "keyboardTrigger", width = "set" } },
+      button = { panel = "extras", at = 50, name = "Keyboard Trigger", key = "K", ctrl = true,
+        tip = "Set Computer Keyboard Articulation controller keys how you like." },
+      editor = { kind = "keyboardTrigger", width = "set" },
+      selection = { kind = "keyboardTriggers", label = "Keyboard Triggers" },
+      spacer = false,
+    },
     { key = "SD", group = "extra", order = 620, width = { sample = "SD X" },
-      long = "Stream Deck position" ,
-      editor = { kind = "uniqueNumber", width = "set" } },
+      button = { panel = "extras", at = 60, name = "Streamdeck Index", key = "S", ctrl = true,
+        tip = "Set which Streamdeck index to use." },
+      editor = { kind = "uniqueNumber", width = "set" },
+      selection = { kind = "uniqueNumber", label = "Streamdeck index" },
+      spacer = false,
+    },
     { key = "LiveArticulation", label = "Live", group = "extra", order = 630,
-      width = { sample = "Live X" }, long = "Triggered from a surface, not attached to notes" ,
-      editor = { kind = "exact", width = "set", options = "live" } },
+      width = { sample = "Live X" },
+      button = { panel = "extras", at = 70, name = "Live Articulation", key = "Q", ctrl = true,
+        tip = "Send note keyswitches and CCs when clicking articulation instead of attaching it to a note.\nThis will not use 'Delay' and 'Layer' or mappings who's relate to incoming notes" },
+      editor = { kind = "exact", width = "set", options = "live" },
+      selection = { kind = "info", options = "live" },
+    },
     { key = "UIText", group = "extra", order = 640, width = { sample = "UIText  X" },
-      lanes = true, long = "Text shown on the script's own display" ,
-      editor = { kind = "increment", width = "set", text = true, default = "position" } },
+      lanes = true,
+      button = { panel = "extras", at = 90, name = "UI Text", key = "U", ctrl = true,
+        tip = "Add user defined text on the script UI" },
+      editor = { kind = "increment", width = "set", text = true, default = "position" },
+      selection = { kind = "options",  modifiers = { "Same" } },
+    },
 }
 
 -- What a column has to declare in the generated script, and where.
@@ -339,6 +436,65 @@ function export.order(mapping)
     local ordered = {}
     for _, c in ipairs(columns) do ordered[#ordered + 1] = c.name end
     return ordered
+end
+
+-- Whether a spacer button follows the column's options in the popup.
+--
+-- The Creator decided this with a list of substring tests -- no spacer if the name matched
+-- "Note", "Velocity", "Pitch", "KT" and so on. Which columns that came to was not something
+-- the list said out loud: it depended on which names happened to contain which, so a column
+-- added later could lose its spacer without anyone choosing that. A column the registry
+-- does not know keeps the spacer, which is what an unmatched name got before.
+function export.hasSpacer(columnName)
+    local entry = export.find(columnName)
+    return not (entry and entry.spacer == false)
+end
+
+-- The buttons that add a column, for one panel of the Mappings tab.
+--
+-- Each column named itself three times over: once in the table (heading, width, editor),
+-- once here as a button with its own display name, shortcut and tooltip, and once again in
+-- the chain that decides what a keystroke does to the focused cell. The button is now part
+-- of the same entry, so a new column arrives with its shortcut and its tip attached.
+--
+-- The shape returned is the shape the Creator already passed to createMappingButton, so
+-- nothing downstream of it had to change -- proved field by field against a copy of the
+-- three blocks this replaced.
+function export.buttons(panel)
+    local found = {}
+    for _, entry in ipairs(export.list) do
+        local button = entry.button
+        if button and button.panel == panel then
+            found[#found + 1] = {
+                at          = button.at or 0,
+                name        = button.name,
+                triggerName = entry.key or entry.family,
+                key         = button.key,
+                ctrl        = button.ctrl,
+                shift       = button.shift,
+                alt         = button.alt,
+                cmd         = button.cmd,
+                buttonType  = button.buttonType,
+                tip         = button.tip,
+            }
+        end
+    end
+    table.sort(found, function(a, b)
+        if a.at ~= b.at then return a.at < b.at end
+        return a.triggerName < b.triggerName
+    end)
+    for _, b in ipairs(found) do b.at = nil end
+    return found
+end
+
+-- The columns of one band of the table, in the order the table puts them in. The Creator
+-- had the filter band written out by hand to decide whether to offer filter lanes.
+function export.inGroup(group)
+    local names = {}
+    for _, entry in ipairs(export.list) do
+        if entry.group == group then names[#names + 1] = entry.key or entry.family end
+    end
+    return names
 end
 
 -- The lines one phase of the generated script's @init needs, in the order they go out.
