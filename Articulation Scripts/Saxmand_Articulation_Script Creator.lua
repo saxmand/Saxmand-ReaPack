@@ -2770,7 +2770,14 @@ len > 0 ? (
                                 end 
                             end
                             
-                            function numberWithinMinMax(stringInput,min,max, default) 
+                            -- What a cell is worth once the typing stops.
+                            --
+                            -- cleared is what an emptied cell becomes. Without one it stays the empty string,
+                            -- which is right for a column where empty means "nothing here" and wrong for one
+                            -- that is a number: the value is typed into every selected row and sent as a MIDI
+                            -- byte, so an empty string both blanks the selection and arrives at
+                            -- StuffMIDIMessage as text.
+                            function numberWithinMinMax(stringInput, min, max, cleared)
                                 if stringInput and tonumber(stringInput) ~= nil and min and max then 
                                     local newNumber = tonumber(stringInput)
                                     if newNumber < min then
@@ -2781,7 +2788,12 @@ len > 0 ? (
                                         return newNumber
                                     end
                                 elseif not stringInput or stringInput == "" then 
-                                    return default and default or stringInput
+                                    -- This used to read a global named default, which nothing ever set, so
+                                    -- every column's answer to this was thrown away and an emptied cell always
+                                    -- came back as "". Spelt out rather than folded into an and/or so that a
+                                    -- column could say false and still be heard.
+                                    if cleared ~= nil then return cleared end
+                                    return stringInput
                                 else
                                     return stringInput
                                 end
@@ -2843,7 +2855,11 @@ len > 0 ? (
                                 undo_redo.commit({tableInfo, mapping})
                             end
                         
-                            function modifyIncrement(id, columnName, row, column, same, notNumber, min, max, defaultValue)
+                            -- defaultValue is what an empty cell SHOWS; clearedTo is what it BECOMES when
+                            -- the user empties it. They are the same thing for a plain number column and not
+                            -- for UI Text, whose placeholder is the Position in brackets and must never be
+                            -- stored as the text itself.
+                            function modifyIncrement(id, columnName, row, column, same, notNumber, min, max, defaultValue, clearedTo)
                                 
                                 local title, mainLaneRow = getArticulationTextFromLane(columnName, row, defaultValue) 
                             
@@ -2855,7 +2871,7 @@ len > 0 ? (
                                 if mainLaneRow then reaper.ImGui_PopStyleColor(ctx) end
                                 
                                 if ret and not mainLaneRow then  
-                                    stringFix = numberWithinMinMax(stringInput,min,max, default) 
+                                    stringFix = numberWithinMinMax(stringInput, min, max, clearedTo)
                                     local counter = notNumber and 1 or 0
                                     
                                     for _, rowKey in ipairs(selectedArticulationsCountKeys) do
@@ -3290,7 +3306,10 @@ len > 0 ? (
                                 end
                             end
                             
-                            function evenDivided(id, columnName, row, column)
+                            -- clearedTo is what emptying the field is worth, as in modifyIncrement: the
+                            -- division is a number from 0 up, so an emptied field is the bottom of it
+                            -- rather than nothing at all.
+                            function evenDivided(id, columnName, row, column, clearedTo)
                                 local title = getArticulationTextFromLane(columnName, row, defaultValue) 
                             
                                 -- reaper.ImGui_SetNextItemWidth(ctx,50)
@@ -3300,8 +3319,10 @@ len > 0 ? (
                                 -- reaper.ImGui_SetNextItemWidth(ctx,40)
                                 if #selectedArticulationsCountKeys == 1 then
                                     local ret, stringInput = reaper.ImGui_InputText(ctx, "##" .. id, title, reaper.ImGui_InputTextFlags_CharsDecimal()) -- | reaper.ImGui_InputTextFlags_EnterReturnsTrue())
-                                    if ret and tonumber(stringInput) then
-                                        newNumber = tonumber(stringInput)
+                                    local typed = tonumber(stringInput)
+                                    if typed == nil and stringInput == "" then typed = clearedTo end
+                                    if ret and typed then
+                                        newNumber = typed
                                         if newNumber > 127 then
                                             newNumber = 127
                                         end
@@ -3540,11 +3561,11 @@ len > 0 ? (
                                 if kind == "increment" then
                                     if editor.evenDivided then
                                         if modify == "Increment" then
-                                            modifyIncrement(id, columnName, row, column, false, false, editor.min, editor.max)
+                                            modifyIncrement(id, columnName, row, column, false, false, editor.min, editor.max, nil, editor.default)
                                         elseif modify == "Even Divided" then
-                                            evenDivided(id, columnName, row, column)
+                                            evenDivided(id, columnName, row, column, editor.default)
                                         else -- same or default
-                                            modifyIncrement(id, columnName, row, column, true, false, editor.min, editor.max)
+                                            modifyIncrement(id, columnName, row, column, true, false, editor.min, editor.max, nil, editor.default)
                                         end
                                     elseif editor.text then
                                         local position = tableInfo[row].Position
@@ -3557,9 +3578,9 @@ len > 0 ? (
                                         end
                                     else
                                         if modify == "Same" then
-                                            modifyIncrement(id, columnName, row, column, true, false, editor.min, editor.max, editor.default)
+                                            modifyIncrement(id, columnName, row, column, true, false, editor.min, editor.max, editor.default, editor.default)
                                         elseif modify == "Increment" then
-                                            modifyIncrement(id, columnName, row, column, false, false, editor.min, editor.max, editor.default)
+                                            modifyIncrement(id, columnName, row, column, false, false, editor.min, editor.max, editor.default, editor.default)
                                         end
                                     end
                             
@@ -4018,10 +4039,12 @@ len > 0 ? (
                                         for column = 1, columnAmount do 
                                             columnName = mappingType[column]
                                             if mapping_handling.getNoteNumber(columnName) then  
-                                                local msg2 = tableInfo[row][columnName]
+                                                -- Asked of the value rather than of the cell: a cell emptied before
+                                                -- this was fixed holds "", which is true in Lua and is not a byte.
+                                                local msg2 = tonumber(tableInfo[row][columnName])
                                                 local heldNote = tableInfo[row][columnName .. "Held"]
                                                 if msg2 then 
-                                                    local msg3 = (tableInfo[row] and tableInfo[row][columnName.. "Velocity"]) and tableInfo[row][columnName.. "Velocity"] or 127
+                                                    local msg3 = tonumber(tableInfo[row] and tableInfo[row][columnName.. "Velocity"]) or 127
                                                     reaper.StuffMIDIMessage(0, 0x90 + channelOffset, msg2, msg3)
                                                     if not heldNote then 
                                                         reaper.StuffMIDIMessage(0, 0x80 + channelOffset, msg2, msg3)
@@ -4029,7 +4052,7 @@ len > 0 ? (
                                                 end
                                             elseif mapping_handling.getCCNumber(columnName) then 
                                                 local msg2 = mapping_handling.getCCNumber(columnName)
-                                                local msg3 = tableInfo[row][columnName]
+                                                local msg3 = tonumber(tableInfo[row][columnName])
                                                 if msg2 and msg3 then 
                                                     reaper.StuffMIDIMessage(0, 0xB0 + channelOffset, msg2, msg3)
                                                 end
@@ -4041,7 +4064,7 @@ len > 0 ? (
                                         for column = 1, columnAmount do 
                                             columnName = mappingType[column]
                                             if mapping_handling.getNoteNumber(columnName) then  
-                                                local msg2 = tableInfo[row][columnName]
+                                                local msg2 = tonumber(tableInfo[row][columnName])
                                                 if msg2 then 
                                                     reaper.StuffMIDIMessage(0, 0x80 + channelOffset, msg2, 64) 
                                                 end
@@ -4139,9 +4162,9 @@ len > 0 ? (
                                                     local layerName = layerInfo[layerNumber].name or layerNumber
                                                     
                                                     if modify == "Increment" then
-                                                        modifyIncrement(id, columnName, row, column, false, false, 1, 99, 1)
+                                                        modifyIncrement(id, columnName, row, column, false, false, 1, 99, 1, 1)
                                                     else -- modify == "Increment" 
-                                                        modifyIncrement(id, columnName, row, column, true, false, 1, 99, 1)
+                                                        modifyIncrement(id, columnName, row, column, true, false, 1, 99, 1, 1)
                                                     end
                                                         
                                                     local w, h = reaper.ImGui_GetItemRectSize(ctx)

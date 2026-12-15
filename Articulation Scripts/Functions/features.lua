@@ -78,7 +78,8 @@ export.list = {
       labelFromKey = true, width = { sample = "CC127 X" }, lanes = true,
       button = { panel = "mappings", at = 20, name = "Controller", key = "C", ctrl = true, buttonType = "popup",
         tip = "Add a CC switch to the articulation." },
-      editor = { kind = "increment", width = "set", min = 0, max = 127, evenDivided = true },
+      editor = { kind = "increment", width = "set", min = 0, max = 127, evenDivided = true,
+        default = 0 },
       selection = { kind = "options",  modifiers = { "Same", "Increment", "Even Divided" }, default = "Same" },
     },
 
