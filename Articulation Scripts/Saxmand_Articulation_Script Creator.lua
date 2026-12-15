@@ -1054,6 +1054,17 @@ local keyNameTranslation = {
 ["plus"] = reaper.ImGui_Key_KeypadAdd(),
 }
 
+-- How much room the row of buttons along the bottom of the window needs.
+--
+-- It used to be two rows and the figure was written out at each of the five places that
+-- leave space for it. It is one row now, so the row sits at the bottom and the tables have
+-- the rest -- and everything that reserves space asks here, or they drift apart again.
+--
+-- Measured from the frame height rather than the font size, so it follows the style.
+function bottomRowSpace()
+    return math.ceil(reaper.ImGui_GetFrameHeight(ctx)) + 10
+end
+
 function createMappingButton(data, dontCreateButtons)   
     local disable = (not devMode and inDevMappings[data.name]) or data.disabled
     if disable then 
@@ -3720,7 +3731,7 @@ len > 0 ? (
                             
                             --if not windowW then windowW = 200; windowH = 1 end
                             local childSizeW = windowW - 20 < tableWidth and windowW - 20 or tableWidth
-                            tableHeight = windowH - tableY  - (math.ceil(appSettings.fontSize / 100 * 40) + 30)
+                            tableHeight = windowH - tableY - (bottomRowSpace() + 10)
                             if reaper.ImGui_BeginChild(ctx, "tablechild2", childSizeW, tableHeight) then
 
                                 tableFlags =
@@ -4435,8 +4446,7 @@ len > 0 ? (
                             -- Stop short of the row of buttons at the bottom of the window,
                             -- the way the mappings table does, so they are never pushed off.
                             local dynamicLayersHeight = math.max(60,
-                                (windowH or 0) - reaper.ImGui_GetCursorPosY(ctx)
-                                - (math.ceil(appSettings.fontSize / 100 * 40) + 30))
+                                (windowH or 0) - reaper.ImGui_GetCursorPosY(ctx) - (bottomRowSpace() + 10))
                             if reaper.ImGui_BeginTable(ctx, 'dynamicLayersTable', #columns + 1, flags,
                                     0, dynamicLayersHeight) then
                                 reaper.ImGui_TableSetupScrollFreeze(ctx, 1, 1)
@@ -4579,7 +4589,7 @@ len > 0 ? (
                         scriptShared = false
 
                         local childSizeW = windowW - 16
-                        if reaper.ImGui_BeginChild(ctx, "instrument settings", childSizeW, windowH - reaper.ImGui_GetCursorPosY(ctx) - (math.ceil(appSettings.fontSize / 100 * 40) + 28)) then 
+                        if reaper.ImGui_BeginChild(ctx, "instrument settings", childSizeW, windowH - reaper.ImGui_GetCursorPosY(ctx) - (bottomRowSpace() + 8)) then 
                             local width = 200
                             
 
@@ -5036,7 +5046,7 @@ len > 0 ? (
                     if reaper.ImGui_BeginTabItem(ctx, 'Sharing',openSharingTab, settingsTabFlag) then
                         setToolTipFunc("Use cmd+alt+4 to select tab")
                         local childSizeW = windowW - 16
-                        if reaper.ImGui_BeginChild(ctx, "instrument settings", childSizeW, windowH - reaper.ImGui_GetCursorPosY(ctx) - (math.ceil(appSettings.fontSize / 100 * 40) + 28)) then 
+                        if reaper.ImGui_BeginChild(ctx, "instrument settings", childSizeW, windowH - reaper.ImGui_GetCursorPosY(ctx) - (bottomRowSpace() + 8)) then 
                             reaper.ImGui_NewLine(ctx) 
                             reaper.ImGui_NewLine(ctx) 
                             reaper.ImGui_SameLine(ctx, infoTextOffset)
@@ -5120,7 +5130,7 @@ len > 0 ? (
                 
                 local hasTrackSelection = reaper.CountSelectedTracks(0) > 0
             
-                reaper.ImGui_SetCursorPosY(ctx, windowH - (math.ceil(appSettings.fontSize / 100 * 40) + 20))
+                reaper.ImGui_SetCursorPosY(ctx, windowH - bottomRowSpace())
                 buttonsData = {{
                 name = "Add script to selected tracks", key = "P", cmd = true, func = function() addmapToSelectedTracks() end,
                 disabled = not hasTrackSelection,
