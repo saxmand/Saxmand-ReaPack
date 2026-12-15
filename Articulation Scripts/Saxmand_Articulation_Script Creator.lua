@@ -51,6 +51,7 @@ local export = require("export")
 local file_handling = require("file_handling")
 local mapping_handling = require("mapping_handling")
 local features = require("features")
+local dynamic_layers = require("dynamic_layers")
 local musicxml = require("musicxml")
 local addMap = require("add_script_to_instrument")
 local buttons = require("special_buttons")
@@ -4352,6 +4353,121 @@ len > 0 ? (
                     else
                         setToolTipFunc("Use cmd+alt+1 to select tab")
                     end
+
+                    -----------------------------------------------------------------
+                    -------------------------NEW TAB---------------------------------
+                    -----------------------------------------------------------------
+
+                    -- Which layers each articulation lets through.
+                    --
+                    -- Layers are a chain: layer 1 is always there, and every layer after it
+                    -- can be switched off by an articulation in a layer before it, never by
+                    -- one after. So a row only needs a column for the layers that follow it,
+                    -- and the lower left of the table is empty on purpose.
+                    --
+                    -- Everything starts on, which is what every script already does, so a map
+                    -- that never comes here behaves exactly as before.
+                    openDynamicLayersTab = checkShortCut("5", true, false, false, true)
+                    settingsTabFlag = openDynamicLayersTab and reaper.ImGui_TabItemFlags_SetSelected() or nil
+                    if reaper.ImGui_BeginTabItem(ctx, 'Dynamic Layers', openDynamicLayersTab, settingsTabFlag) then
+                        setToolTipFunc("Use cmd+alt+5 to select tab")
+                        scriptShared = false
+
+                        local layers = dynamic_layers.layersFrom(tableInfo)
+                        if #layers < 2 then
+                            reaper.ImGui_TextColored(ctx, colorGrey,
+                                "Add a Layer column and give articulations more than one layer to use this.")
+                        else
+                            reaper.ImGui_TextColored(ctx, colorGrey,
+                                "Tick a layer to let an articulation show it. Everything starts ticked.")
+                            reaper.ImGui_NewLine(ctx)
+
+                            -- One column per layer that can be spoken about, which is every
+                            -- layer but the first: nothing can hide layer 1.
+                            local columns = {}
+                            for i = 2, #layers do columns[#columns + 1] = layers[i] end
+
+                            local flags = reaper.ImGui_TableFlags_RowBg() |
+                                          reaper.ImGui_TableFlags_Borders() |
+                                          reaper.ImGui_TableFlags_ScrollX() |
+                                          reaper.ImGui_TableFlags_ScrollY() |
+                                          reaper.ImGui_TableFlags_NoHostExtendX()
+                            if reaper.ImGui_BeginTable(ctx, 'dynamicLayersTable', #columns + 1, flags) then
+                                reaper.ImGui_TableSetupScrollFreeze(ctx, 1, 1)
+                                reaper.ImGui_TableSetupColumn(ctx, "Articulation",
+                                    reaper.ImGui_TableColumnFlags_WidthFixed(), 220)
+                                for _, layer in ipairs(columns) do
+                                    local info = layerInfo and (layerInfo[layer.number] or layerInfo[tostring(layer.number)])
+                                    local heading = (info and info.name) or ("Layer " .. layer.number)
+                                    reaper.ImGui_TableSetupColumn(ctx, heading,
+                                        reaper.ImGui_TableColumnFlags_WidthFixed(), 90)
+                                end
+                                reaper.ImGui_TableHeadersRow(ctx)
+
+                                for _, layer in ipairs(layers) do
+                                    -- The last layer has nothing after it to speak about, so
+                                    -- it is listed for completeness with no cells to tick.
+                                    local info = layerInfo and (layerInfo[layer.number] or layerInfo[tostring(layer.number)])
+                                    local layerName = (info and info.name) or ("Layer " .. layer.number)
+
+                                    reaper.ImGui_TableNextRow(ctx)
+                                    reaper.ImGui_TableSetColumnIndex(ctx, 0)
+                                    reaper.ImGui_TextColored(ctx, colorGrey, layerName)
+
+                                    for articulation, art in ipairs(layer.articulations) do
+                                        reaper.ImGui_TableNextRow(ctx)
+                                        reaper.ImGui_TableSetColumnIndex(ctx, 0)
+                                        reaper.ImGui_Text(ctx, "    " ..
+                                            (art.title ~= "" and art.title or ("(row " .. art.row .. ")")))
+
+                                        for column, target in ipairs(columns) do
+                                            reaper.ImGui_TableSetColumnIndex(ctx, column)
+                                            if target.number > layer.number then
+                                                local shown = not dynamic_layers.hides(
+                                                    layerInfo, layer.number, articulation, target.number)
+                                                local id = string.format("##dl_%d_%d_%d",
+                                                    layer.number, articulation, target.number)
+                                                local changed, value = reaper.ImGui_Checkbox(ctx, id, shown)
+                                                if changed then
+                                                    layerInfo = dynamic_layers.setHides(layerInfo,
+                                                        layer.number, articulation, target.number, not value)
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                                reaper.ImGui_EndTable(ctx)
+                            end
+
+                            -- A layer that every articulation of layer 1 hides can never be
+                            -- reached, because layer 1 is always on screen. Deeper dead ends
+                            -- are not worked out here.
+                            local unreachable = {}
+                            for i = 2, #layers do
+                                local target = layers[i]
+                                local everyOne = #layers[1].articulations > 0
+                                for articulation in ipairs(layers[1].articulations) do
+                                    if not dynamic_layers.hides(layerInfo, layers[1].number,
+                                            articulation, target.number) then
+                                        everyOne = false
+                                        break
+                                    end
+                                end
+                                if everyOne then unreachable[#unreachable + 1] = target.number end
+                            end
+                            if #unreachable > 0 then
+                                reaper.ImGui_NewLine(ctx)
+                                reaper.ImGui_TextColored(ctx, colorRed,
+                                    "Never shown, because every articulation in the first layer hides it: layer "
+                                    .. table.concat(unreachable, ", "))
+                            end
+                        end
+
+                        reaper.ImGui_EndTabItem(ctx)
+                    else
+                        setToolTipFunc("Use cmd+alt+5 to select tab")
+                    end
+
                     ----------------------------------------------------------------------
                     ----------------------------------------------------------------------
                     ----------------------------------------------------------------------
