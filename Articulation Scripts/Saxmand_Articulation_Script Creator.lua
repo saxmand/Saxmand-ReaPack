@@ -4513,6 +4513,9 @@ len > 0 ? (
                             -- has moved a note's arrival, so neither means anything with
                             -- PDC switched off.
                             local pdcOff = instrumentSettings.usePDC == false
+                            -- Indented, because they belong to the checkbox above and mean
+                            -- nothing without it.
+                            reaper.ImGui_Indent(ctx)
                             if pdcOff then reaper.ImGui_BeginDisabled(ctx, true) end
                             local markerOn = instrumentSettings.useLiveMidiMarker == true
                             if markerOn then reaper.ImGui_BeginDisabled(ctx, true) end
@@ -4531,12 +4534,34 @@ len > 0 ? (
                                 instrumentSettings.pdcOffWithoutArticulation = false
                             end
                             if pdcOff then reaper.ImGui_EndDisabled(ctx) end
+                            reaper.ImGui_Unindent(ctx)
 
                             if instrumentSettings.usePDC == nil then instrumentSettings.usePDC = true end                             
                             _, instrumentSettings.triggerArticulationOnEveryNote = reaper.ImGui_Checkbox(ctx, "Trigger articulation on every note", instrumentSettings.triggerArticulationOnEveryNote)
                             setToolTipFunc("Send out mapped articulation trigger on every note played")
                             
                             
+                            -- Which position a generated script's own display starts on.
+                            -- A negative delay is the attack, so a note is only really heard
+                            -- once it reaches the position it was written at. The script
+                            -- carries a slider of its own; this sets where that starts.
+                            reaper.ImGui_NewLine(ctx)
+                            reaper.ImGui_TextColored(ctx, 0x777777FF, "Show articulation on the script's display at")
+                            if instrumentSettings.showArticulationAt == nil then
+                                instrumentSettings.showArticulationAt = default_settings.InstrumentSettings.showArticulationAt
+                            end
+                            local displayPositions = { "Original position", "Play position" }
+                            for i, position in ipairs(displayPositions) do
+                                if reaper.ImGui_RadioButton(ctx, position .. "##showArticulationAt",
+                                        instrumentSettings.showArticulationAt == position) then
+                                    instrumentSettings.showArticulationAt = position
+                                end
+                                setToolTipFunc(position == "Original position"
+                                    and "Where the note is written. A negative delay is the attack, so the note is only really heard once it reaches that position."
+                                    or "The moment the note leaves the script. An articulation asking for less delay than the track carries is held back, so its text would change before the note is heard.")
+                                if i < #displayPositions then reaper.ImGui_SameLine(ctx) end
+                            end
+
                             -- Hidden for now: the full negative delay is always used. Left
                             -- here commented so it can come back, and the generator writes
                             -- its slider out commented too, so no slider is renumbered.

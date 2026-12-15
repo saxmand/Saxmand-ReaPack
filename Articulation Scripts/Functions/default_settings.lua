@@ -35,6 +35,11 @@ export.InstrumentSettings = {
     -- Know rather than guess: an input-FX effect notes what was really played, so the
     -- script can tell a live note from one off the timeline. Replaces the setting above.
     useLiveMidiMarker = false,
+    -- Where a generated script's own display starts: "Original position", where the note is
+    -- written, or "Play position", the moment it leaves. A negative delay is the attack, so
+    -- the note is only really heard at the written position. The script keeps a slider of
+    -- its own; this is only what that slider starts on.
+    showArticulationAt = "Original position",
 }
 
 
