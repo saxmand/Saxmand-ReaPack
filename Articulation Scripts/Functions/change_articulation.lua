@@ -4,6 +4,8 @@ local export = {}
 
 -- For noteText, which picks the quote character REAPER wraps a note's text in.
 local file_handling = require("file_handling")
+-- For visible(), which says which layers the dynamic-layer rules leave on show.
+local dynamic_layers = require("dynamic_layers")
 
 local takeClickState = { name = nil, time = 0, count = 0 }
 
@@ -113,21 +115,48 @@ function split_exact(str, sep)
     return t
 end
 
-local function getArtNameFromSliders(track, artSliders)
-    local newName = ""
-    for i, slider in ipairs(artSliders) do
-        local selectedArticulationIdx, min, max = reaper.TrackFX_GetParam(track, slider.fxNumber, slider.param) -- 0 is the parameter index, 0 is the parameter value
-        if selectedArticulationIdx > -1 and selectedArticulationIdx <= max and not slider.live then
-            local artNameFromSlider = triggerTableLayers[i][selectedArticulationIdx + 1].articulation
-            newName = newName .. (i > 1 and " / " or "") .. artNameFromSlider
+-- Which layers the script is showing, as its sliders stand right now.
+--
+-- A layer the dynamic-layer rules have switched off is not part of what the instrument
+-- is set to. Its slider keeps whatever it last held, so naming it in a note would claim
+-- an articulation the player is not on -- and reading that text back would select it.
+--
+-- Layers a map says nothing about are shown, which is every map written before the
+-- Dynamic Layers tab existed, so this answers "all of them" unless a map says otherwise.
+local function shownLayers(track, artSliders, layerInfo)
+    local layers, selected = {}, {}
+    for i, slider in ipairs(artSliders or {}) do
+        local number = slider.layer or i
+        layers[#layers + 1] = { number = number }
+        if slider.fxNumber then
+            -- The slider counts from zero and a layer's articulations from one.
+            local idx = reaper.TrackFX_GetParam(track, slider.fxNumber, slider.param)
+            selected[number] = math.floor(idx) + 1
         end
     end
-    return newName
+    return dynamic_layers.visible(layers, selected, layerInfo)
+end
+
+local function getArtNameFromSliders(track, artSliders, layerInfo)
+    local shown = shownLayers(track, artSliders, layerInfo)
+    -- Built as a list rather than joined as it goes: a skipped layer used to leave the
+    -- separator behind it, which with layers being switched off is no longer a corner case.
+    local parts = {}
+    for i, slider in ipairs(artSliders) do
+        local selectedArticulationIdx, min, max = reaper.TrackFX_GetParam(track, slider.fxNumber, slider.param) -- 0 is the parameter index, 0 is the parameter value
+        if selectedArticulationIdx > -1 and selectedArticulationIdx <= max and not slider.live
+            and shown[slider.layer or i] ~= false then
+            local artNameFromSlider = triggerTableLayers[i][selectedArticulationIdx + 1].articulation
+            parts[#parts + 1] = artNameFromSlider
+        end
+    end
+    return table.concat(parts, " / ")
 end
 
 
 local function updateSliderFromArticulation(track, articulation)
-    local triggerTables, triggerTableLayers, triggerTableKeys, artSliders, articulationNotFoundParam = readArticulationScript(track, name)
+    local triggerTables, triggerTableLayers, triggerTableKeys, artSliders, articulationNotFoundParam,
+        _, layerInfo = readArticulationScript(track, name)
 
 
     if articulation then
@@ -153,9 +182,9 @@ local function updateSliderFromArticulation(track, articulation)
                 break;
             end
         end
-        return existsInScript, triggerTableLayers, artSliders, isAToggle, isToggleOn
+        return existsInScript, triggerTableLayers, artSliders, isAToggle, isToggleOn, layerInfo
     else
-        return {}, triggerTableLayers, artSliders
+        return {}, triggerTableLayers, artSliders, false, false, layerInfo
     end
 end
 
@@ -169,7 +198,10 @@ end
 -- Function to set notation text for selected notes
 local function setNotationText(take, articulation, allNotes, forceInsert)
     local takeTrack = reaper.GetMediaItemTake_Track(take)
-    local existsInScript, triggerTableLayers, artSliders, isAToggle, isToggleOn = updateSliderFromArticulation(takeTrack, articulation)
+    local existsInScript, triggerTableLayers, artSliders, isAToggle, isToggleOn, layerInfo =
+        updateSliderFromArticulation(takeTrack, articulation)
+    -- After the sliders have been set, so this is the state the note is being named for.
+    local shown = shownLayers(takeTrack, artSliders, layerInfo)
     
     local noArticaultionProvided = articulation == nil 
     if (existsInScript and existsInScript.articulation) or noArticaultionProvided then
@@ -201,33 +233,37 @@ local function setNotationText(take, articulation, allNotes, forceInsert)
                         end ]]
                         local newArtsTbl = {}
                         for layerIndex, layer in ipairs(triggerTableLayers) do
-                            local found = false
-                            if existsInScript and existsInScript.layer == layerIndex then
-                                if not isAToggle or not isToggleOn and not existsInScript.live then
-                                    table.insert(newArtsTbl, articulation)
-                                end
-                                --newArtsTbl[layerIndex] = (not isAToggle or not isToggleOn) and articulation or ""
-                            else
-                                for artIndexInLayer, art in ipairs(layer) do
-                                    for i, a in ipairs(arts) do
-                                        if art.articulation == a and not art.live then
-                                            table.insert(newArtsTbl, a)
-                                            --newArtsTbl[layerIndex] = a
-                                            found = true
-                                            break
+                            -- A layer the rules have switched off is left out of the name
+                            -- altogether, rather than named with whatever its slider still holds.
+                            if shown[layerIndex] ~= false then
+                                local found = false
+                                if existsInScript and existsInScript.layer == layerIndex then
+                                    if not isAToggle or not isToggleOn and not existsInScript.live then
+                                        table.insert(newArtsTbl, articulation)
+                                    end
+                                    --newArtsTbl[layerIndex] = (not isAToggle or not isToggleOn) and articulation or ""
+                                else
+                                    for artIndexInLayer, art in ipairs(layer) do
+                                        for i, a in ipairs(arts) do
+                                            if art.articulation == a and not art.live then
+                                                table.insert(newArtsTbl, a)
+                                                --newArtsTbl[layerIndex] = a
+                                                found = true
+                                                break
+                                            end
                                         end
                                     end
-                                end
-                                if not found then
-                                    if #layer > 1 then
-                                        if not layer[1].live then                                         
-                                            table.insert(newArtsTbl, layer[1].articulation)
-                                        end
-                                        --newArtsTbl[layerIndex] = layer[1].articulation
-                                    else
-                                        if #triggerTableLayers == layerIndex and not layer[1].live then
-                                            table.insert(newArtsTbl, "")
-                                            --newArtsTbl[layerIndex] = ""
+                                    if not found then
+                                        if #layer > 1 then
+                                            if not layer[1].live then                                         
+                                                table.insert(newArtsTbl, layer[1].articulation)
+                                            end
+                                            --newArtsTbl[layerIndex] = layer[1].articulation
+                                        else
+                                            if #triggerTableLayers == layerIndex and not layer[1].live then
+                                                table.insert(newArtsTbl, "")
+                                                --newArtsTbl[layerIndex] = ""
+                                            end
                                         end
                                     end
                                 end
@@ -246,14 +282,14 @@ local function setNotationText(take, articulation, allNotes, forceInsert)
 
                         newName = table.concat(newArtsTbl, " / ")
                     else
-                        newName = getArtNameFromSliders(takeTrack, artSliders)
+                        newName = getArtNameFromSliders(takeTrack, artSliders, layerInfo)
                     end
                 else
                     -- incase we force an articulation on a new note, we do not do it if it already has a note on it.
                     if forceInsert and currentText then
                         newName = nil
                     else
-                        newName = getArtNameFromSliders(takeTrack, artSliders)
+                        newName = getArtNameFromSliders(takeTrack, artSliders, layerInfo)
                     end
                 end
                 if newName then
@@ -606,8 +642,9 @@ function export.addCurrentArticulationToNotesWithoutArticulations(take)
     local takeTrack = reaper.GetMediaItemTake_Track(take)
     if not takeTrack then return end
 
-    local _, triggerTableLayers, _, artSliders = readArticulationScript(takeTrack)
+    local _, triggerTableLayers, _, artSliders, _, _, layerInfo = readArticulationScript(takeTrack)
     if not artSliders or #artSliders == 0 then return end
+    local shown = shownLayers(takeTrack, artSliders, layerInfo)
 
     local _, noteCount = reaper.MIDI_CountEvts(take)
     local addedAny = false
@@ -615,14 +652,15 @@ function export.addCurrentArticulationToNotesWithoutArticulations(take)
         local retval, selected, muted, notePpqpos, _, noteChannel, notePitch = reaper.MIDI_GetNote(take, noteidx)
         if retval and not getNoteText(take, noteChannel, notePpqpos, notePitch) then
             local parts = {}
-            for _, slider in ipairs(artSliders) do
+            for i, slider in ipairs(artSliders) do
                 local idx = math.floor(reaper.TrackFX_GetParam(takeTrack, slider.fxNumber, slider.param))
                 local layerList = triggerTableLayers[slider.layer]
                 local art = layerList and layerList[idx + 1]
                 -- art is nil when the slider points past the end of the layer, so it is
                 -- asked about before it is indexed. A live articulation is left out of the
                 -- name entirely; a missing one still contributes its empty slot, as before.
-                if not (art and art.live) then
+                -- So is a layer the dynamic-layer rules are not showing.
+                if not (art and art.live) and shown[slider.layer or i] ~= false then
                     table.insert(parts, art and art.articulation or "")
                 end
             end

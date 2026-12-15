@@ -16,6 +16,9 @@
 -- the first captured change in a take, even though that earlier state was never announced
 -- when it actually began (it may have been selected long before recording/buffering started).
 
+-- For visible(), which says which layers the dynamic-layer rules leave on show.
+local dynamic_layers = require("dynamic_layers")
+
 local export = {}
 
 -- (1) Build a lookup table of {channel, bank, program} for every articulation in every layer
@@ -108,7 +111,7 @@ function export.convertProgramChangesToArticulations(take)
     local track = reaper.GetMediaItemTake_Track(take)
     if not track then return end
 
-    local _, triggerTableLayers, _, artSliders = readArticulationScript(track)
+    local _, triggerTableLayers, _, artSliders, _, _, layerInfo = readArticulationScript(track)
     if not triggerTableLayers or not next(triggerTableLayers) then return end
 
     local midiMap = export.buildArticulationMidiMap(triggerTableLayers)
@@ -184,10 +187,22 @@ function export.convertProgramChangesToArticulations(take)
     end
     table.sort(layerNumbers)
 
+    -- Where each articulation sits in its layer, so a name read out of the take can be
+    -- turned back into the number the dynamic-layer rules are written in terms of.
+    local positionInLayer = {}
+    local layerList = {}
+    for _, layer in ipairs(layerNumbers) do
+        positionInLayer[layer] = {}
+        for i, art in ipairs(triggerTableLayers[layer]) do
+            positionInLayer[layer][art.articulation] = i
+        end
+        layerList[#layerList + 1] = { number = layer }
+    end
+
     for n = 0, noteCount - 1 do
         local retval, selected, muted, notePpqpos, _, noteChannel, notePitch = reaper.MIDI_GetNote(take, n)
         if retval then
-            local arts = {}
+            local arts, chosen = {}, {}
             for _, layer in ipairs(layerNumbers) do
                 local changes = changesByLayer[layer]
                 local articulation
@@ -201,8 +216,17 @@ function export.convertProgramChangesToArticulations(take)
                     articulation = fallbackArticulation(layer)
                 end
                 table.insert(arts, articulation or "")
+                chosen[layer] = positionInLayer[layer][articulation]
             end
-            local newName = table.concat(arts, " / ")
+
+            -- Worked out per note, because each note can sit after a different set of
+            -- program changes and so have a different layer switched off.
+            local shown = dynamic_layers.visible(layerList, chosen, layerInfo)
+            local parts = {}
+            for i, layer in ipairs(layerNumbers) do
+                if shown[layer] ~= false then parts[#parts + 1] = arts[i] end
+            end
+            local newName = table.concat(parts, " / ")
             if newName ~= "" then
                 local text = "NOTE " .. noteChannel .. " " .. notePitch .. " text " .. '"' .. newName .. '"'
                 reaper.MIDI_InsertTextSysexEvt(take, selected, muted, notePpqpos, 15, text, true)
