@@ -1065,6 +1065,29 @@ function bottomRowSpace()
     return math.ceil(reaper.ImGui_GetFrameHeight(ctx)) + 10
 end
 
+-- What the columns that size themselves to their contents are holding right now.
+--
+-- The Layer column shows a layer's name rather than its number, so it has to be wide
+-- enough for the longest name in the map; UI Text is free text and does the same. Every
+-- other column keeps the fixed width it has always had, and so do these two whenever
+-- nothing in them is longer than that.
+function longestColumnValues()
+    local layerNames = {}
+    for _, info in pairs(layerInfo or {}) do
+        if type(info) == "table" and type(info.name) == "string" and info.name ~= "" then
+            layerNames[#layerNames + 1] = info.name
+        end
+    end
+    local uiTexts = {}
+    for row = 1, #(tableInfo or {}) do
+        local text = tableInfo[row] and tableInfo[row].UIText
+        if type(text) == "string" and text ~= "" then
+            uiTexts[#uiTexts + 1] = text
+        end
+    end
+    return { Layer = layerNames, UIText = uiTexts }
+end
+
 function createMappingButton(data, dontCreateButtons)   
     local disable = (not devMode and inDevMappings[data.name]) or data.disabled
     if disable then 
@@ -3742,7 +3765,9 @@ len > 0 ? (
                             ------------------------------------------------------------------------------------------
                             ------------------------------------------------------------------------------------------
                             
-                            tableWidth, tableSizes = mapping_handling.getTableSizes(appSettings.fontSize, appSettings.tableSizeTitle, appSettings.tableSizeGroup)
+                            tableWidth, tableSizes = mapping_handling.getTableSizes(appSettings.fontSize,
+                                appSettings.tableSizeTitle, appSettings.tableSizeGroup,
+                                longestColumnValues())
                             
                     
                             tableWidth = tableWidth + ((#mappingType - 1) * 13) + (tableSizes.Play + 9) +20--+ 10 --+ 26-- + 24 + 24

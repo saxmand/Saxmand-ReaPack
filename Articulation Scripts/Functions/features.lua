@@ -39,6 +39,10 @@ export.groups = {
 --   { sameAs = "Key" }    exactly another column's width
 --   { setting = "name" }  from an app setting, scaled
 --   { scale = n }         n, scaled
+--   { longest = n }       at least as wide as the widest value the column holds, plus
+--                         n for whatever is drawn beside the field, and never narrower
+--                         than sample. The values are handed to widthOf, because this
+--                         file knows what a column is and not what is in it.
 export.list = {
     { key = "Group",  group = "identity", order = 110, width = { setting = "tableSizeGroup" },
       pinned = true,
@@ -50,7 +54,8 @@ export.list = {
       always = true, pinned = true, long = "Name of the articulation",
       selection = { kind = "options",  modifiers = { "Same", "Increment" }, default = "Same" },
     },
-    { key = "Layer",  group = "identity", order = 130, width = { sample = "Layer  X" },
+    { key = "Layer",  group = "identity", order = 130,
+      width = { sample = "Layer  X", longest = 20 },
       button = { panel = "extras", at = 20, name = "Layer", key = "L", ctrl = true,
         tip = "Add Layers to triggers, to have multilayered articulations.\nMultiple layers will be triggered based on articulation name." },
       selection = { kind = "options",  modifiers = { "Same", "Increment" }, default = "Same" },
@@ -271,7 +276,8 @@ export.list = {
       editor = { kind = "exact", width = "set", options = "live" },
       selection = { kind = "info", options = "live" },
     },
-    { key = "UIText", group = "extra", order = 640, width = { sample = "UIText  X" },
+    { key = "UIText", group = "extra", order = 640,
+      width = { sample = "UIText  X", longest = 0 },
       lanes = true,
       button = { panel = "extras", at = 90, name = "UI Text", key = "U", ctrl = true,
         tip = "Add user defined text on the script UI" },
@@ -580,6 +586,15 @@ function export.widthOf(columnName, measure, scale, settings)
     if width.sample then size = measure(width.sample) end
     if width.setting then size = scale((settings or {})[width.setting] or 0) end
     if width.scale then size = scale(width.scale) end
+    if width.longest then
+        -- A floor, not a replacement: a column with nothing in it stays the width it
+        -- has always been, and one value longer than that is what widens it.
+        local held = (settings or {}).longestValues
+        for _, value in ipairs(held and held[columnName] or {}) do
+            local measured = measure(value) + width.longest
+            if measured > size then size = measured end
+        end
+    end
     if width.extra then size = size + scale(width.extra) end
     return size
 end

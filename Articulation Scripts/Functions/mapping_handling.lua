@@ -51,14 +51,18 @@ end
 -- The returned table is indexed by column name, with the two numbered families under
 -- their family name -- tableSizes.Note and tableSizes.CC -- because that is how the rest
 -- of the Creator reads it.
-function export.getTableSizes(fontSize, tableSizeTitle, tableSizeGroup)
+--
+-- longestValues is { ColumnName = { "value", ... } } for the columns that size themselves
+-- to what they hold. Leaving it out gives every column the width it had before.
+function export.getTableSizes(fontSize, tableSizeTitle, tableSizeGroup, longestValues)
     local function measure(text)
         return (reaper.ImGui_CalcTextSize(ctx, text, 0, 0))
     end
     local function scale(n)
         return math.ceil(fontSize / 100 * n)
     end
-    local settings = { tableSizeTitle = tableSizeTitle, tableSizeGroup = tableSizeGroup }
+    local settings = { tableSizeTitle = tableSizeTitle, tableSizeGroup = tableSizeGroup,
+                       longestValues = longestValues }
 
     local tableSizes = {}
     for _, entry in ipairs(features.list) do
