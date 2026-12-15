@@ -149,6 +149,10 @@ function export.others()
         if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end                                
     end 
 
+    -- Hidden for now: the full negative delay is always used, and the generator writes
+    -- the slider out commented, so there is nothing here to set. Left commented so it can
+    -- come back with it.
+    --[[
     local sliderName = "enough time" --"Negative delay when not enough time"
     local firstSelectedTrackValue = change_articulation.findParamWithNameValue(track, fxNumber, sliderName)
     reaper.ImGui_TextColored(ctx, 0x777777FF, "Negative delay when start playing too close to note")
@@ -159,7 +163,8 @@ function export.others()
         end
         setToolTipFunc("If your articulation is using Negative Delay, and you play closer to the note than the negative delay, choose what amount should delay.\nThis option is only relevant if you script contains Delay. This also affects rendering if there's no 'pre-roll' before notes with negative delay.\nThis will set all Articulation scripts")
         if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end                                
-    end 
+    end
+    ]]
 
     reaper.ImGui_NewLine(ctx)
     if sd_installed then 

@@ -49,6 +49,37 @@ function export.saveSettings(key, tbl)
     reaper.SetExtState(stateName,key, tblStr, true) 
 end
 
+-- Changing a stored default is not enough on its own.
+--
+-- getSettings fills in a key only where the saved settings do not have one, so a default
+-- that has already been written -- and it is written the first time the Creator runs --
+-- keeps the value it was given then. Changing the default in this file reaches nobody who
+-- has opened the Creator before.
+--
+-- So each change of a stored default gets a number here, and the settings it affects are
+-- dropped once from the saved copy, which lets the new default take. Dropped once: after
+-- that the saved value wins again, so someone who sets it back keeps it.
+export.settingsVersion = 1
+export.settingsMigrations = {
+    -- 1: "Drop PDC when a note has no articulation" became off by default. Where
+    --    articulated and bare notes are mixed it changes PDC once per note and always a
+    --    note late, so it is not something an instrument should start with.
+    [1] = { InstrumentSettings = { "pdcOffWithoutArticulation" } },
+}
+
+local function applyMigrations(key, tbl)
+    local versionKey = "settingsVersion_" .. key
+    local saved = tonumber(reaper.GetExtState(stateName, versionKey)) or 0
+    if saved >= export.settingsVersion then return end
+    for version = saved + 1, export.settingsVersion do
+        local drops = export.settingsMigrations[version]
+        for _, name in ipairs(drops and drops[key] or {}) do
+            tbl[name] = nil
+        end
+    end
+    reaper.SetExtState(stateName, versionKey, tostring(export.settingsVersion), true)
+end
+
 function export.getSettings(key, default) 
     if not default then 
         default = export[key]
@@ -59,6 +90,7 @@ function export.getSettings(key, default)
     else    
         tbl = {}
     end
+    applyMigrations(key, tbl)
     -- BACKWARDS COMPATABILITY
     for key, value in pairs(default) do
         if type(value) == "table" then 

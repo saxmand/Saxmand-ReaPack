@@ -4509,6 +4509,11 @@ len > 0 ? (
                             -- than played back and sends it straight out, but PDC has
                             -- already pulled its arrival earlier, so it lands early.
                             if instrumentSettings.pdcOffWithoutArticulation == nil then instrumentSettings.pdcOffWithoutArticulation = false end
+                            -- Both of these answer a question that only arises because PDC
+                            -- has moved a note's arrival, so neither means anything with
+                            -- PDC switched off.
+                            local pdcOff = instrumentSettings.usePDC == false
+                            if pdcOff then reaper.ImGui_BeginDisabled(ctx, true) end
                             local markerOn = instrumentSettings.useLiveMidiMarker == true
                             if markerOn then reaper.ImGui_BeginDisabled(ctx, true) end
                             _, instrumentSettings.pdcOffWithoutArticulation = reaper.ImGui_Checkbox(ctx, "Drop PDC when a note has no articulation", instrumentSettings.pdcOffWithoutArticulation)
@@ -4525,12 +4530,17 @@ len > 0 ? (
                                 -- They answer the same question; the marker answers it properly.
                                 instrumentSettings.pdcOffWithoutArticulation = false
                             end
+                            if pdcOff then reaper.ImGui_EndDisabled(ctx) end
 
                             if instrumentSettings.usePDC == nil then instrumentSettings.usePDC = true end                             
                             _, instrumentSettings.triggerArticulationOnEveryNote = reaper.ImGui_Checkbox(ctx, "Trigger articulation on every note", instrumentSettings.triggerArticulationOnEveryNote)
                             setToolTipFunc("Send out mapped articulation trigger on every note played")
                             
                             
+                            -- Hidden for now: the full negative delay is always used. Left
+                            -- here commented so it can come back, and the generator writes
+                            -- its slider out commented too, so no slider is renumbered.
+                            --[[
                             reaper.ImGui_NewLine(ctx)
                             reaper.ImGui_TextColored(ctx, 0x777777FF, "Negative delay when start playing too close to note with delay")
                             if instrumentSettings.onlyDelayPrePlayAmount == nil then instrumentSettings.onlyDelayPrePlayAmount = "Off" end 
@@ -4541,7 +4551,8 @@ len > 0 ? (
                                 end
                                 setToolTipFunc("If your articulation is using Negative Delay, and you play closer to the note than the negative delay, choose what amount should delay.\nThis option is only relevant if you script contains Delay. This also affects rendering if there's no 'pre-roll' before notes with negative delay")
                                 if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end                                
-                            end 
+                            end
+                            ]]
                             
                             
                             reaper.ImGui_NewLine(ctx)
