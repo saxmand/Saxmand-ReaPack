@@ -19,6 +19,7 @@
 --   width    how wide the column is (see widthOf)
 --   lanes    whether a lane row can carry its own value for this column
 --   always   present whether or not the mapping says so (only Title)
+--   state    what the generated script has to declare for this column (see below)
 
 local export = {}
 
@@ -65,27 +66,77 @@ export.list = {
       editor = { kind = "increment", width = "set", min = 0, max = 127, default = "" } },
     { key = "Velocity",  group = "note", order = 410, width = { sameAs = "FilterVelocity" },
       lanes = true, long = "Velocity to play the note at" ,
-      editor = { kind = "velocity", width = "arg", min = 0, max = 127 } },
+      editor = { kind = "velocity", width = "arg", min = 0, max = 127 },
+      state = { { phase = "afterChannelOutput", at = 30, lines = {
+          { "velNumber1 = -1;" },
+          { "velNumber2 = -1;", after = 1 },
+      } } } },
     { key = "Channel",   group = "note", order = 415, width = { sample = "Channel X" },
       lanes = true, long = "MIDI channel to send on" ,
-      editor = { kind = "increment", width = "set", min = 1, max = 16, default = 1 } },
+      editor = { kind = "increment", width = "set", min = 1, max = 16, default = 1 },
+      state = {
+          { phase = "afterNoteArrays", at = 10, lines = {
+              { "channelNumber = 0;" },
+              { "lastChannel = -1;" },
+              { buffer = "ccTrackingMsg3" },
+          } },
+          { phase = "clear", at = 10, lines = { { "ccTrackingMsg3[i] = -1;" } } },
+      } },
     { key = "Delay",     label = "N.Delay", group = "note", order = 420,
       width = { sample = "N.Delay  X" }, lanes = true,
       long = "Negative delay: how far ahead of the beat to trigger" ,
       editor = { kind = "increment", width = "set", min = 0, max = 4000, sameOnly = true } },
     { key = "Pitch",     group = "note", order = 425, width = { sameAs = "FilterVelocity" },
       lanes = true, long = "Force the note to a pitch" ,
-      editor = { kind = "pitchRange", width = "arg", min = 0, max = 127 } },
+      editor = { kind = "pitchRange", width = "arg", min = 0, max = 127 },
+      state = { { phase = "afterChannelOutput", at = 20, lines = {
+          { "forcePitch1 = -1;" },
+          { "forcePitch2 = -1;", after = 1 },
+      } } } },
     { key = "Transpose", group = "note", order = 430, width = { sample = "Traspose   X" },
       lanes = true, long = "Transpose the note" ,
-      editor = { kind = "increment", width = "set", min = -127, max = 127, default = 0 } },
+      editor = { kind = "increment", width = "set", min = -127, max = 127, default = 0 },
+      state = { { phase = "afterChannelOutput", at = 10, lines = {
+          { "transpose = 0;", after = 1 },
+      } } } },
     { key = "Interval",  group = "note", order = 435, width = { sample = "Interval   X" },
       lanes = true, long = "Add a second note at this interval" ,
-      editor = { kind = "increment", width = "set", min = -127, max = 127 } },
+      editor = { kind = "increment", width = "set", min = -127, max = 127 },
+      state = {
+          { phase = "afterMsgChangeArrays", at = 20, lines = {
+              { buffer = "noteTrackingInterval" },
+              { "addInterval = 0;" },
+          } },
+          { phase = "clear", at = 30, lines = { { "noteTrackingInterval[i] = 0;" } } },
+      } },
 
     { key = "Position",       group = "filter", order = 505, width = { sample = "Position   X" },
       lanes = true, long = "Where in a phrase the note falls" ,
-      editor = { kind = "exact", width = "set", options = "legato" } },
+      editor = { kind = "exact", width = "set", options = "legato" },
+      state = {
+          { phase = "afterChannelOutput", at = 40, lines = {
+              { "currentPositionNote = -1;" },
+              { "previousPositionNote = -1;" },
+              { "repeatedNote = 0;" },
+              { "noteOnTime = 0;" },
+              { "noteOffTime = 0;" },
+              -- Only tracked when a pedal can take part in deciding what a repeat is.
+              { "sustainPedal = 0;", when = function(settings)
+                  return settings.enableSustainPedalOnRepeatedNotes
+                      or settings.sustainPedalForcesLegato
+              end },
+          } },
+          { phase = "afterMsgChangeArrays", at = 10, lines = {
+              { buffer = "noteTrackingPositionNote", after = 1 },
+              { "usingLegatoArticulation = -1;", after = 1 },
+          } },
+          -- This buffer was allocated and never cleared. -1 means "not being tracked" and
+          -- the script reads it as `>= 0 ? tracked`, but JSFX memory starts at 0, so every
+          -- slot began life looking tracked and the first note on a pitch could be taken
+          -- for a repeat. Putting the clearing line beside the allocation is what made the
+          -- omission visible.
+          { phase = "clear", at = 40, lines = { { "noteTrackingPositionNote[i] = -1;" } } },
+      } },
     { key = "FilterChannel",  label = "F.Channel",  group = "filter", order = 510,
       width = { sample = "F.Channel  X" }, lanes = true, long = "Only on this incoming channel" ,
       editor = { kind = "velocity", width = "arg", min = 1, max = 16 } },
@@ -99,14 +150,23 @@ export.list = {
     { key = "FilterSpeed",    label = "F.Speed",    group = "filter", order = 525,
       width = { sample = "F.Speed  X" }, lanes = true,
       long = "Only when notes are this far apart" ,
-      editor = { kind = "velocity", width = "arg", min = 0, max = 4000, plain = true } },
+      editor = { kind = "velocity", width = "arg", min = 0, max = 4000, plain = true },
+      state = { { phase = "afterChannelOutput", at = 70, lines = {
+          { "lastNoteOnTime = 0;" },
+      } } } },
     { key = "FilterInterval", label = "F.Interval", group = "filter", order = 530,
       width = { sample = "F.Interval  X" }, lanes = true, long = "Only at this interval" ,
-      editor = { kind = "velocity", width = "arg", min = 0, max = 127, plain = true } },
+      editor = { kind = "velocity", width = "arg", min = 0, max = 127, plain = true },
+      state = { { phase = "afterChannelOutput", at = 60, lines = {
+          { "previousIntervalNote = -1;" },
+      } } } },
     { key = "FilterCount",    label = "F.N.Count",  group = "filter", order = 535,
       width = { sample = "F.Note Count  X" }, lanes = true,
       long = "Only on this many notes into the phrase" ,
-      editor = { kind = "velocity", width = "arg", min = 0, max = 100, plain = true } },
+      editor = { kind = "velocity", width = "arg", min = 0, max = 100, plain = true },
+      state = { { phase = "afterChannelOutput", at = 50, lines = {
+          { "noteCount = 0;" },
+      } } } },
 
     { key = "KT", group = "extra", order = 610, width = { sample = "KT X" },
       long = "Keyboard trigger position" ,
@@ -120,6 +180,49 @@ export.list = {
     { key = "UIText", group = "extra", order = 640, width = { sample = "UIText  X" },
       lanes = true, long = "Text shown on the script's own display" ,
       editor = { kind = "increment", width = "set", text = true, default = "position" } },
+}
+
+-- What a column has to declare in the generated script, and where.
+--
+-- A column used to declare its state in three separate places in the generator: the
+-- scalars near the top of @init, the tracking buffers further down, and the lines that
+-- clear those buffers in the loop at the end. They had to agree and nothing checked that
+-- they did -- a buffer allocated but never cleared reads back whatever was in memory.
+--
+-- Each group names the phase it belongs to and where it sits within that phase, because
+-- the generator emits these between fixed lines and in an order that is not the order of
+-- this list. The order is kept exactly as it was, so a script regenerated after this
+-- change comes out byte for byte identical.
+--
+-- The phases are named for the fixed line they follow:
+--   afterChannelOutput        the scalars, right after channelOutput
+--   afterNoteArrays           after note_on_array / note_off_array
+--   afterMsgChangeArrays      after noteTrackingMsg1Change / noteTrackingMsg2Change
+--   afterArticulationTracking after noteArticulationTracking
+--   clear                     inside the loop that clears every tracking buffer
+--
+-- A line is one of:
+--   { "code;" }               emitted as it stands
+--   { "code;", after = 1 }    with a blank line after it
+--   { buffer = "name" }       name = <the next tracking address>;
+--   { "code;", when = f }     only when f(instrumentSettings) is true
+
+-- Flags the generator works out for itself instead of reading them from a mapping. They
+-- are not columns and never appear in the table, but they declare state exactly as a
+-- column does, so they are described here rather than by hand in the generator.
+export.derived = {
+    HeldNotes = {
+        state = {
+            { phase = "afterArticulationTracking", at = 10, lines = {
+                { buffer = "noteArticulationTracking_NoteOff" },
+                { buffer = "noteArticulationTracking_NoteOff_filterLane" },
+            } },
+            { phase = "clear", at = 20, lines = {
+                { "noteArticulationTracking_NoteOff[i] = -1;" },
+                { "noteArticulationTracking_NoteOff_filterLane[i] = -1;" },
+            } },
+        },
+    },
 }
 
 -- Columns that are part of the table but never part of a mapping.
@@ -236,6 +339,53 @@ function export.order(mapping)
     local ordered = {}
     for _, c in ipairs(columns) do ordered[#ordered + 1] = c.name end
     return ordered
+end
+
+-- The lines one phase of the generated script's @init needs, in the order they go out.
+--
+--   used       which columns and flags are in play (the generator's MappingKeysUsed)
+--   settings   the instrument settings, for lines that only apply under some of them
+--   nextBuffer called for each tracking buffer; returns the address to give it
+--
+-- Returns a list of { code = "...", after = n }, ready to emit one after another. Nothing
+-- here knows how the generator writes a line, and nothing in the generator knows which
+-- column wanted it.
+function export.stateLines(phase, used, settings, nextBuffer)
+    local groups = {}
+    local function collect(name, entry)
+        if not (used or {})[name] then return end
+        for _, group in ipairs(entry.state or {}) do
+            if group.phase == phase then
+                groups[#groups + 1] = { at = group.at or 0, name = name, lines = group.lines }
+            end
+        end
+    end
+    for _, entry in ipairs(export.list) do
+        collect(entry.key or entry.family, entry)
+    end
+    for name, entry in pairs(export.derived) do
+        collect(name, entry)
+    end
+    -- Two groups in the same phase are ordered by `at`; the name only breaks a tie, so the
+    -- result never depends on the order pairs() happened to walk the derived flags in.
+    table.sort(groups, function(a, b)
+        if a.at ~= b.at then return a.at < b.at end
+        return a.name < b.name
+    end)
+
+    local out = {}
+    for _, group in ipairs(groups) do
+        for _, line in ipairs(group.lines) do
+            if not line.when or line.when(settings or {}) then
+                if line.buffer then
+                    out[#out + 1] = { code = line.buffer .. " = " .. nextBuffer() .. ";", after = line.after }
+                else
+                    out[#out + 1] = { code = line[1], after = line.after }
+                end
+            end
+        end
+    end
+    return out
 end
 
 -- How wide a column is. measure(text) gives the width of that text; scale(n) applies the

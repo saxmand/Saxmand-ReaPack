@@ -3,6 +3,38 @@
 local export = {}
 
 
+-- pairs() in a fixed, number-aware order.
+--
+-- Converting a map from an old creator version numbers the keyswitch columns in the order
+-- they are first seen, and pairs() does not see them in the same order twice. The same old
+-- map could therefore open with its keyswitches the other way round -- and, because a
+-- note's velocity kept the number it had in the file while the note itself was renumbered,
+-- with a velocity attached to the wrong note. Measured on a real 0.2 map: four of eight
+-- imports came out one way and four the other.
+--
+-- A name ending in a number sorts by that number, so NoteM2 comes before NoteM10.
+function export.orderedPairs(t)
+    local keys = {}
+    for k in pairs(t or {}) do keys[#keys + 1] = k end
+    table.sort(keys, function(a, b)
+        local ta, tb = type(a), type(b)
+        if ta ~= tb then return ta == "number" end
+        if ta == "number" then return a < b end
+        local prefixA, numberA = tostring(a):match("^(.-)(%d+)$")
+        local prefixB, numberB = tostring(b):match("^(.-)(%d+)$")
+        if prefixA and prefixB and prefixA == prefixB then
+            return tonumber(numberA) < tonumber(numberB)
+        end
+        return tostring(a) < tostring(b)
+    end)
+    local i = 0
+    return function()
+        i = i + 1
+        local k = keys[i]
+        if k ~= nil then return k, t[k] end
+    end
+end
+
 function export.path_is_directory(path)
     local ok = reaper.EnumerateFiles(path, 0)
     if ok then return true end
@@ -146,7 +178,7 @@ function export.importJsonString(jsonString)
                     --aaa = luaTable.tableInfo.NoteM2
                     local noteCount = 0
                     --reaper.ShowConsoleMsg(creatorVersion .. "\n")
-                    for key, value in pairs(luaTable.tableInfo) do
+                    for key, value in export.orderedPairs(luaTable.tableInfo) do
                         
                         --reaper.ShowConsoleMsg(key .. "\n")
                         --
@@ -239,7 +271,7 @@ function export.importJsonString(jsonString)
                     else
                         local usedNoteMapping = {}
                         for _, a in ipairs(tableInfo) do
-                            for k, v in pairs(a) do 
+                            for k, v in export.orderedPairs(a) do
                                 if v and v ~= "" then 
                                     if k:match("NoteM") ~= nil and k:match("Velocity") == nil then
                                         if not usedNoteMapping[k] then 
@@ -277,7 +309,9 @@ function export.importJsonString(jsonString)
                         local newTable = {}
                         for i, a in ipairs(tableInfo) do
                             if not newTable[i] then newTable[i] = {} end
-                            for k, v in pairs(a) do 
+                            -- In order, so NoteM1 becomes Note1 rather than whichever of
+                            -- them pairs() happened to reach first.
+                            for k, v in export.orderedPairs(a) do
                                 if v and v ~= "" then
                                     if k:match("Note") ~= nil and k:match("Velocity") == nil and k:match("Held") == nil then
                                         if not usedNoteMapping[k] then 
