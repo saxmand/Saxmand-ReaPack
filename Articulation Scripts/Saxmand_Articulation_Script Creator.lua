@@ -4508,7 +4508,7 @@ len > 0 ? (
                             -- articulation. The script treats such a note as played rather
                             -- than played back and sends it straight out, but PDC has
                             -- already pulled its arrival earlier, so it lands early.
-                            if instrumentSettings.pdcOffWithoutArticulation == nil then instrumentSettings.pdcOffWithoutArticulation = true end
+                            if instrumentSettings.pdcOffWithoutArticulation == nil then instrumentSettings.pdcOffWithoutArticulation = false end
                             local markerOn = instrumentSettings.useLiveMidiMarker == true
                             if markerOn then reaper.ImGui_BeginDisabled(ctx, true) end
                             _, instrumentSettings.pdcOffWithoutArticulation = reaper.ImGui_Checkbox(ctx, "Drop PDC when a note has no articulation", instrumentSettings.pdcOffWithoutArticulation)

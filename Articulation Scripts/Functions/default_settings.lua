@@ -28,10 +28,10 @@ export.InstrumentSettings = {
     triggerArticulationOnEveryNote = true,
     -- A note with no articulation is treated as played rather than played back, and sent
     -- straight out -- but PDC has already pulled its arrival earlier, so it lands early.
-    -- Dropping PDC in that state puts the arrival back. On by default; it is only wrong
-    -- where articulated and unarticulated notes are mixed, and the marker below is the
-    -- complete answer when they are.
-    pdcOffWithoutArticulation = true,
+    -- Dropping PDC in that state puts the arrival back. Off by default: where articulated
+    -- and unarticulated notes are mixed it changes PDC once per note and always a note
+    -- late, and the marker below is the complete answer in that case.
+    pdcOffWithoutArticulation = false,
     -- Know rather than guess: an input-FX effect notes what was really played, so the
     -- script can tell a live note from one off the timeline. Replaces the setting above.
     useLiveMidiMarker = false,
