@@ -26,14 +26,11 @@ export.InstrumentSettings = {
     addKeyswitchNamesOverwriteAllCC = false, 
     recognizeArticulationsKeyswitches = true,
     triggerArticulationOnEveryNote = true,
-    -- A note with no articulation is treated as played rather than played back, and sent
-    -- straight out -- but PDC has already pulled its arrival earlier, so it lands early.
-    -- Dropping PDC in that state puts the arrival back. Off by default: where articulated
-    -- and unarticulated notes are mixed it changes PDC once per note and always a note
-    -- late, and the marker below is the complete answer in that case.
-    pdcOffWithoutArticulation = false,
     -- Know rather than guess: an input-FX effect notes what was really played, so the
-    -- script can tell a live note from one off the timeline. Replaces the setting above.
+    -- script can tell a live note from one off the timeline. A note that was played goes
+    -- straight out; one off the timeline is held until the position it was written at.
+    -- This is the only answer to that question now -- dropping PDC for a bare note was
+    -- the other, and it could not be made to work.
     useLiveMidiMarker = false,
     -- Where a generated script's own display starts: "Original position", where the note is
     -- written, or "Play position", the moment it leaves. A negative delay is the attack, so
@@ -66,9 +63,9 @@ end
 -- that the saved value wins again, so someone who sets it back keeps it.
 export.settingsVersion = 1
 export.settingsMigrations = {
-    -- 1: "Drop PDC when a note has no articulation" became off by default. Where
-    --    articulated and bare notes are mixed it changes PDC once per note and always a
-    --    note late, so it is not something an instrument should start with.
+    -- 1: "Drop PDC when a note has no articulation" was withdrawn. It is no longer a
+    --    setting, so the saved copy is cleared of it rather than carrying a value nothing
+    --    reads. A migration can therefore name a setting this file no longer defines.
     [1] = { InstrumentSettings = { "pdcOffWithoutArticulation" } },
 }
 
