@@ -1,7 +1,7 @@
 -- @description Articulation Scripts
 -- @author Saxmand
 -- @package Articulation Scripts
--- @version 1.7.0
+-- @version 1.7.1
 -- @about
 --   A complete system for the MOST advanced articulation system
 -- @provides
@@ -21,52 +21,34 @@
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Converter.lua
 -- @changelog
 --   Scripts need regenerating for the fixes below to take effect.
---   Low latency
---   + New option: "Keep articulation scripts working in low latency mode" (on by
---     default). Low-latency monitoring switches off effects that report latency, which
---     includes an articulation script using PDC -- the track then stopped responding to
---     articulations at all. The script is switched back on instead. One you switched off
---     yourself is left alone. Needs ReaLLM, which comes with ReaPack.
---   Creator
---   + Group and Title both stay in place now when the table is scrolled sideways. With a
---     Group column the name used to scroll out of sight.
---   + The Group and Title columns can be made wider or narrower by dragging the right-hand
---     end of their heading.
---   Timing
---   + Notes without an articulation now play where they were written. They used to take
---     the delay of whichever articulation was last used, so they played early and came
---     out longer than they were played, which showed up as overlaps and legato that was
---     never performed.
---   + An articulation with no Delay of its own no longer inherits one from the note before.
---   + New option: "Drop PDC when a note has no articulation" (on by default).
---   + New option: "Use JSFX on input FX to register MIDI input". Adds a small effect to the
---     track's input FX chain so the script knows whether a note was played live or came off
---     the timeline, instead of guessing. Live notes go out with nothing added; timeline
---     notes are placed where they were written.
---   + New option: "Adaptive PDC in low latency mode" (on by default). Low-latency
---     monitoring bypasses effects that report latency, which silenced an articulation
---     script completely. Its own PDC is turned off for the selected track instead, with the
---     track's media playback offset standing in so the timing stays right.
---   Names
---   + Names containing " or / or >> << no longer crash on save. Only the file name is
---     changed; the script keeps its real name everywhere it is shown.
---   + An articulation called Cymbal 20" keeps its inch mark, and its articulation text is
---     recognised on notes.
---   + A backtick is no longer allowed in a name; REAPER needs it for note text.
---   Scripts that would not compile
---   + A realtime trigger with a value on only one side.
---   + A map with no mappings at all, or a row with no title.
---   + The Creator now says which line is wrong instead of writing the script out silently,
---     and a batch update reports every script it could not build.
+--   Changed
+--   + The articulation shown on a script's own display now follows the note instead of its
+--     arrival. A negative delay is the attack, so a note is only really heard once it
+--     reaches the position it was written at, and that is where the articulation appears.
+--     A new slider, "Show articulation at", chooses between that and the play position,
+--     and a new instrument setting says which it starts on.
+--   + "Max time to reset legato" is shown last, after the PDC options.
+--   + "Negative delay when start playing too close to note" is withdrawn for now and the
+--     full negative delay is always used. It had never been doing what it said: every map
+--     that had ever set it was left on "Do not delay".
+--   + "Drop PDC when a note has no articulation" is withdrawn. It dropped PDC a block too
+--     late to help: the note sounded early anyway, and REAPER delivered it a second time
+--     at its real position. "Use JSFX on input FX to register MIDI input" is the answer to
+--     that now -- it knows what was played and what came off the timeline, so a note with
+--     no articulation plays where it is written and a note you play goes straight out.
+--   + The two options under "Use PDC" are disabled while it is off.
 --   Fixed
---   + Hanging notes when the transport stopped. The guard meant to stop them was looking at
---     the wrong note on every MIDI channel but the first, and never reached the last
---     sixteen notes at all.
---   + Windows: generating many scripts at once opened a terminal window per script and
---     could bury the machine. Nothing is run as a process any more.
---   + Windows: console windows no longer flash when opening the scripts folder, the Stream
---     Deck plugin, or a link.
---   + macOS on Intel: the Buy and Support buttons did nothing.
---   + A crash when adding the current articulation to notes on a layer with a live
---     articulation.
---   + changed order of desc, so BIG articulation scripts are recognized correctly by reaper.  
+--   + Windows: blank lines across the top of the articulation popup. The menu began with
+--     an empty entry, which Windows draws as a line and macOS does not show at all.
+--   + Legato: after loading a project, the first note on a pitch could be taken for a
+--     continuation instead of the start of a phrase. The script tracks which notes a
+--     Position articulation claimed, and that tracking was never cleared, so every note
+--     looked claimed until something had written to it.
+--   + Keyswitches and CC switches now go out in a settled order -- CCs by controller
+--     number, keyswitches by slot. Regenerating a script could change the order they were
+--     sent in, and two CCs on the same controller meant the last one won.
+--   + Maps saved by creator version 0.2 and earlier now open the same way every time.
+--     Which keyswitch became Note 1 was left to chance, and a note's velocity could end
+--     up on a different note than the one it was written for.
+--   + A CC whose value is not a number is no longer written into the script. One converted
+--     map had a lane's title sitting in a CC column, and REAPER refused the whole script.
