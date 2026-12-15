@@ -1416,7 +1416,9 @@ end
 
 
 local function loop()
-    local minimumsWidth = math.ceil(appSettings.fontSize/100 * 704)
+    -- The row of buttons along the bottom is on one line, so the window can never be
+    -- narrower than that row; bottomRowWidth is measured as it is drawn.
+    local minimumsWidth = math.max(math.ceil(appSettings.fontSize/100 * 704), bottomRowWidth or 0)
     reaper.ImGui_SetNextWindowBgAlpha(ctx, 1) -- Transparent background
     
     modern_ui.apply(ctx)
@@ -4430,7 +4432,13 @@ len > 0 ? (
                                           reaper.ImGui_TableFlags_ScrollX() |
                                           reaper.ImGui_TableFlags_ScrollY() |
                                           reaper.ImGui_TableFlags_NoHostExtendX()
-                            if reaper.ImGui_BeginTable(ctx, 'dynamicLayersTable', #columns + 1, flags) then
+                            -- Stop short of the row of buttons at the bottom of the window,
+                            -- the way the mappings table does, so they are never pushed off.
+                            local dynamicLayersHeight = math.max(60,
+                                (windowH or 0) - reaper.ImGui_GetCursorPosY(ctx)
+                                - (math.ceil(appSettings.fontSize / 100 * 40) + 30))
+                            if reaper.ImGui_BeginTable(ctx, 'dynamicLayersTable', #columns + 1, flags,
+                                    0, dynamicLayersHeight) then
                                 reaper.ImGui_TableSetupScrollFreeze(ctx, 1, 1)
                                 reaper.ImGui_TableSetupColumn(ctx, "Articulation",
                                     reaper.ImGui_TableColumnFlags_WidthFixed(), 220)
@@ -5117,24 +5125,34 @@ len > 0 ? (
                 name = "Add script to selected tracks", key = "P", cmd = true, func = function() addmapToSelectedTracks() end,
                 disabled = not hasTrackSelection,
                 },{
-                name = "Update script", key = "U", cmd = true, func = function() updateMapOnTracks() end, tip = "Update script on all tracks that already have the script", sameLine = true,
+                name = "Update script", key = "U", cmd = true, sameLine = true, func = function() updateMapOnTracks() end, tip = "Update script on all tracks that already have the script", sameLine = true,
                 },{
                 name = "Embed UI in TCP", triggerName = "Position", key = "T", cmd = true,
-                tip = "UI from articulation script can be shown next to the track name.", sameLine = false,
+                tip = "UI from articulation script can be shown next to the track name.", sameLine = true,
                 func = function() embed_ui.on_selected_tracks() end, -- FX: Show next single FX embedded UI in TCP (selected tracks)
                 disabled = not hasTrackSelection,
                 },{
-                name = "-", triggerName = "EmbedUISize", key = "minus", key2 = "keypadMinus" ,cmd = true, doNotshowShortCut = true,
+                name = "-", triggerName = "EmbedUISize", key = "minus", key2 = "keypadMinus" ,cmd = true, doNotshowShortCut = true, sameLine = true,
                 tip = "Make embedded UI text smaller.\nHold shift to make all the same size.\nUse 'cmd+minus' or 'cmd+keypad minus' to change with keyboard shortcut", sameLine = true,
                 func = function() changeArticulationScriptEmbedUiTextSize(false) end, 
                 },{
-                name = "+", triggerName = "EmbedUISize", key = "plus", cmd = true, doNotshowShortCut = true,
+                name = "+", triggerName = "EmbedUISize", key = "plus", cmd = true, doNotshowShortCut = true, sameLine = true,
                 tip = "Make embedded UI text bigger.\nHold shift to make all the same size.\nUse ''cmd+keypad plus' to change with keyboard shortcut", sameLine = true,
                 func = function() changeArticulationScriptEmbedUiTextSize(true) end, 
                 }}
                 
                 for _, data in ipairs(buttonsData) do
                     createMappingButton(data) 
+                end
+
+                -- The row is on one line now, so it is the widest thing the window always
+                -- has to hold: its end decides the smallest the window may be. Measured
+                -- after drawing, so it takes effect on the next frame, which is when the
+                -- window is sized anyway.
+                local rowEndX = reaper.ImGui_GetItemRectMax(ctx)
+                local windowX = reaper.ImGui_GetWindowPos(ctx)
+                if rowEndX and windowX then
+                    bottomRowWidth = math.ceil(rowEndX - windowX)
                 end
                 
                 
