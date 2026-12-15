@@ -5,9 +5,17 @@
 -- PDC reports plenty -- so the script goes quiet and the track stops responding. Nothing
 -- needs to change in the script. It only needs to not be switched off.
 --
--- ReaLLM's own ways of being told to leave an effect alone all mark it by renaming the
--- effect, which puts a path in its name, so none of them are used. The bypass is simply
--- undone instead.
+-- ReaLLM can be told to leave an effect alone by name -- Llm_SetSafed takes a name rather
+-- than a track and an index, and measured in REAPER it renames nothing. It is still not
+-- used, for two reasons found by testing it:
+--
+--   * the list does not survive closing and reopening the project, so something would
+--     have to re-register it on every load -- which is the background script, the very
+--     thing being registered by name was meant to avoid depending on;
+--   * with a name registered, switching low-latency monitoring on after reopening a
+--     project crashed REAPER more often than not.
+--
+-- So nothing here writes to ReaLLM's state. The bypass is simply undone instead.
 --
 -- Telling that apart from a bypass the user wanted is the whole difficulty, and there is
 -- no API that says who did it. So the enabled state is watched while low-latency
