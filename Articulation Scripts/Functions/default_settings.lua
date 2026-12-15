@@ -39,19 +39,10 @@ export.InstrumentSettings = {
 
 
 
-export.column_modifiers = {
-    ["Title"] = "Same",
-    ["Group"] = "Same",
-    ["Channel"] = "Increment",
-    ["Layer"] = "Same",
-    ["Delay"] = "Same",
-    ["Pitch"] = "Fixed",
-    ["Velocity"] = "Fixed",
-    ["FilterVelocity"] = "Fixed",
-    ["Note"] = "Same",
-    ["CC"] = "Same", 
-    ["Program"] = "Increment",
-}
+-- Which modifier each column starts on. It comes from the registry, where it sits beside
+-- the modifiers that column actually offers, so a default that is not one of them is now
+-- something a test can catch. A column with no default starts on nothing, as before.
+export.column_modifiers = require("features").defaultModifiers()
 
 function export.saveSettings(key, tbl)
     local tblStr = json.encodeToJson(tbl)

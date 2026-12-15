@@ -44,16 +44,16 @@ export.list = {
       pinned = true,
       button = { panel = "extras", at = 10, name = "Group", key = "G", ctrl = true,
         tip = "Add a Group name to the front of the articulations.\nCan also be used to group articulations types across a script, like; long, shorts ect." },
-      selection = { kind = "options",  modifiers = { "Same", "Increment" } },
+      selection = { kind = "options",  modifiers = { "Same", "Increment" }, default = "Same" },
     },
     { key = "Title",  group = "identity", order = 120, width = { setting = "tableSizeTitle" },
       always = true, pinned = true, long = "Name of the articulation",
-      selection = { kind = "options",  modifiers = { "Same", "Increment" } },
+      selection = { kind = "options",  modifiers = { "Same", "Increment" }, default = "Same" },
     },
     { key = "Layer",  group = "identity", order = 130, width = { sample = "Layer  X" },
       button = { panel = "extras", at = 20, name = "Layer", key = "L", ctrl = true,
         tip = "Add Layers to triggers, to have multilayered articulations.\nMultiple layers will be triggered based on articulation name." },
-      selection = { kind = "options",  modifiers = { "Same", "Increment" } },
+      selection = { kind = "options",  modifiers = { "Same", "Increment" }, default = "Same" },
     },
     { key = "Notation", group = "identity", order = 140, width = { sample = "Notation     X" },
       button = { panel = "extras", at = 80, name = "Notation", key = "O", ctrl = true,
@@ -67,7 +67,7 @@ export.list = {
       button = { panel = "mappings", at = 10, name = "Note", key = "N", ctrl = true, buttonType = "multi",
         tip = "Add a note keyswitch to the articulation.\nIf no velocity is specified, 127 will be used" },
       editor = { kind = "notes", width = "set" },
-      selection = { kind = "options",  modifiers = { "Same", "Increment", "Chromatic", "White Keys", "Black Keys" } },
+      selection = { kind = "options",  modifiers = { "Same", "Increment", "Chromatic", "White Keys", "Black Keys" }, default = "Same" },
       spacer = false,
       heldToggle = true,
     },
@@ -79,7 +79,7 @@ export.list = {
       button = { panel = "mappings", at = 20, name = "Controller", key = "C", ctrl = true, buttonType = "popup",
         tip = "Add a CC switch to the articulation." },
       editor = { kind = "increment", width = "set", min = 0, max = 127, evenDivided = true },
-      selection = { kind = "options",  modifiers = { "Same", "Increment", "Even Divided" } },
+      selection = { kind = "options",  modifiers = { "Same", "Increment", "Even Divided" }, default = "Same" },
     },
 
     { key = "Program",   group = "note", order = 405, width = { sample = "Program  X" },
@@ -87,7 +87,7 @@ export.list = {
       button = { panel = "mappings", at = 30, name = "Program", key = "H", ctrl = true,
         tip = "Send out a program change." },
       editor = { kind = "increment", width = "set", min = 0, max = 127, default = "" },
-      selection = { kind = "options",  modifiers = { "Same", "Increment" } },
+      selection = { kind = "options",  modifiers = { "Same", "Increment" }, default = "Increment" },
     },
     { key = "Velocity",  group = "note", order = 410, width = { sameAs = "FilterVelocity" },
       lanes = true,
@@ -98,7 +98,7 @@ export.list = {
           { "velNumber1 = -1;" },
           { "velNumber2 = -1;", after = 1 },
       } } },
-      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" } },
+      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" }, default = "Fixed" },
       spacer = false,
     },
     { key = "Channel",   group = "note", order = 415, width = { sample = "Channel X" },
@@ -114,14 +114,14 @@ export.list = {
           } },
           { phase = "clear", at = 10, lines = { { "ccTrackingMsg3[i] = -1;" } } },
       },
-      selection = { kind = "options",  modifiers = { "Same", "Increment" } },
+      selection = { kind = "options",  modifiers = { "Same", "Increment" }, default = "Increment" },
     },
     { key = "Delay",     label = "N.Delay", group = "note", order = 420,
       width = { sample = "N.Delay  X" }, lanes = true,
       button = { panel = "mappings", at = 70, name = "Negative Delay", key = "D", ctrl = true,
         tip = "Delay articulation and note in miliseconds.\nUsually used together with a negative track delay." },
       editor = { kind = "increment", width = "set", min = 0, max = 4000, sameOnly = true },
-      selection = { kind = "options",  modifiers = { "Same" } },
+      selection = { kind = "options",  modifiers = { "Same" }, default = "Same" },
     },
     { key = "Pitch",     group = "note", order = 425, width = { sameAs = "FilterVelocity" },
       lanes = true,
@@ -132,7 +132,7 @@ export.list = {
           { "forcePitch1 = -1;" },
           { "forcePitch2 = -1;", after = 1 },
       } } },
-      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" } },
+      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" }, default = "Fixed" },
       spacer = false,
     },
     { key = "Transpose", group = "note", order = 430, width = { sample = "Traspose   X" },
@@ -212,7 +212,7 @@ export.list = {
       button = { panel = "filters", at = 40, name = "Filter Velocity", key = "V", ctrl = true, shift = true,
         tip = "Filter based on incoming velocity" },
       editor = { kind = "velocity", width = "arg", min = 0, max = 127 },
-      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" } },
+      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" }, default = "Fixed" },
       spacer = false,
     },
     { key = "FilterSpeed",    label = "F.Speed",    group = "filter", order = 525,
@@ -436,6 +436,23 @@ function export.order(mapping)
     local ordered = {}
     for _, c in ipairs(columns) do ordered[#ordered + 1] = c.name end
     return ordered
+end
+
+-- Which of a column's modifiers it starts on.
+--
+-- These were a separate table in default_settings, listing eleven of the columns by name
+-- with no way to tell whether a default was even one of the modifiers that column offers.
+-- Beside the modifiers themselves, that is now something a test can check. A column with
+-- no default here had none before either, and starts on nothing.
+function export.defaultModifiers()
+    local defaults = {}
+    for _, entry in ipairs(export.list) do
+        local selection = entry.selection
+        if selection and selection.default then
+            defaults[entry.key or entry.family] = selection.default
+        end
+    end
+    return defaults
 end
 
 -- Whether a spacer button follows the column's options in the popup.
