@@ -455,7 +455,7 @@ local function loop()
             reaper.SetExtState("articulationMapConverter", "browserMode", "", false)
         end
 
-        triggerTables, triggerTableLayers, triggerTableKeys, artSliders, articulationNotFoundParam, delay_map = readArticulationScript(track, fxName)
+        triggerTables, triggerTableLayers, triggerTableKeys, artSliders, articulationNotFoundParam, delay_map, articulationLayerInfo = readArticulationScript(track, fxName)
 
         lastTrack = track
         last_fxNumber = fxNumber

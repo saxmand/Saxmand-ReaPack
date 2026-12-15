@@ -53,6 +53,8 @@ function EnsureValidContext(ctx)
   end
 end
  ]]
+local dynamic_layers = require("dynamic_layers")
+
 local export = {}
 
 function getScriptId(scriptName)
@@ -402,134 +404,150 @@ function export.listOverviewSurface(focusIsOn, popup)
 
         local colorText = true
         local layerColor
+
+        -- Which layers the arrangement in the Creator lets through, for what is selected
+        -- right now. Nothing stored means everything shows, which is what every script
+        -- without the setting already does.
+        local dynamicLayersList, dynamicLayersSelected = {}, {}
+        for number, articulations in ipairs(triggerTableLayers) do
+            dynamicLayersList[#dynamicLayersList + 1] = { number = number, articulations = articulations }
+            -- artSelected counts from zero, as the slider does
+            dynamicLayersSelected[number] = (artSelected and artSelected[number] or 0) + 1
+        end
+        local dynamicLayersVisible = dynamic_layers.visible(
+            dynamicLayersList, dynamicLayersSelected, articulationLayerInfo)
+
         for layerNumber, layer in ipairs(triggerTableLayers) do 
-            local layerX, layerY, layerX2, layerY2
-            local isLayerCollabsed = #layer > 1 and layerCollabsed[layerNumber]
-            local isLive = layer[1].live
-            if #triggerTableLayers > 1 then
-                layerColor = layer[1].layerColor and tonumber(layer[1].layerColor) or  0x000000FF
+            -- A layer an earlier articulation hides is not drawn at all.
+            if dynamicLayersVisible[layerNumber] then
+                local layerX, layerY, layerX2, layerY2
+                local isLayerCollabsed = #layer > 1 and layerCollabsed[layerNumber]
+                local isLive = layer[1].live
+                if #triggerTableLayers > 1 then
+                    layerColor = layer[1].layerColor and tonumber(layer[1].layerColor) or  0x000000FF
                 
-                if (isLayerCollabsed) or (settings.listOverview_showLayerText and (#layer > 1 or settings.listOverview_showLayerTextWithSingleArticulation))  then 
-                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), 0xAAAAAAFF)
-                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderHovered(), 0x222222FF )
-                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Header(), 0x000000FF)
-                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderActive(), 0x000000FF)
+                    if (isLayerCollabsed) or (settings.listOverview_showLayerText and (#layer > 1 or settings.listOverview_showLayerTextWithSingleArticulation))  then 
+                        reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), 0xAAAAAAFF)
+                        reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderHovered(), 0x222222FF )
+                        reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Header(), 0x000000FF)
+                        reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderActive(), 0x000000FF)
                     
-                    reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_SelectableTextAlign(), isLayerCollabsed and 0 or 0.5, 0) 
-                    local layerName = "Layer " .. layerNumber .. (isLayerCollabsed and (": " .. ((artSelected and artSelected[layerNumber] and layer[artSelected[layerNumber] + 1]) and layer[artSelected[layerNumber] + 1].articulation or "")) or "")
-                    if isLive then layerName = "Live triggers" end
-                    if reaper.ImGui_Selectable(ctx,layerName, true, selectflag) then 
-                        reaper.TrackFX_SetParam(track, fxNumber, artSliders[layerNumber].param + 1, layerCollabsed[layerNumber] and 0 or 1)                         
-                    end
-                    reaper.ImGui_PopStyleColor(ctx,4)
-                    reaper.ImGui_PopStyleVar(ctx)
-                    layerX, layerY = reaper.ImGui_GetItemRectMin(ctx) 
-
-                    if isLayerCollabsed then
-                        reaper.ImGui_Separator(ctx)
-                    end
-                end             
-            end
-
-            if not isLayerCollabsed or #triggerTableLayers == 1 then
-
-                local sortedGroups = {}
-                local groupFound = {}
-                local groupIndexCount = 1
-                local layerOrganized = {}
-                if settings.listOverview_organizeButtonsInGroupNames then 
-                    for artNum, key in ipairs(layer) do  
-                        local group = (key.group and key.group ~= "") and key.group or "NOGROUPTAG"
-                        if not groupFound[group] then 
-                            groupFound[group] = groupIndexCount
-                            sortedGroups[groupFound[group]] = {}
-                            groupIndexCount = groupIndexCount + 1
+                        reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_SelectableTextAlign(), isLayerCollabsed and 0 or 0.5, 0) 
+                        local layerName = "Layer " .. layerNumber .. (isLayerCollabsed and (": " .. ((artSelected and artSelected[layerNumber] and layer[artSelected[layerNumber] + 1]) and layer[artSelected[layerNumber] + 1].articulation or "")) or "")
+                        if isLive then layerName = "Live triggers" end
+                        if reaper.ImGui_Selectable(ctx,layerName, true, selectflag) then 
+                            reaper.TrackFX_SetParam(track, fxNumber, artSliders[layerNumber].param + 1, layerCollabsed[layerNumber] and 0 or 1)                         
                         end
-                        table.insert(sortedGroups[groupFound[group]], key)
-                    end         
-                    for artNum, gr in ipairs(sortedGroups) do
-                        for _, art in ipairs(gr) do
-                            table.insert(layerOrganized, art)
+                        reaper.ImGui_PopStyleColor(ctx,4)
+                        reaper.ImGui_PopStyleVar(ctx)
+                        layerX, layerY = reaper.ImGui_GetItemRectMin(ctx) 
+
+                        if isLayerCollabsed then
+                            reaper.ImGui_Separator(ctx)
                         end
-                    end   
-                else
-                    layerOrganized = layer
+                    end             
                 end
+
+                if not isLayerCollabsed or #triggerTableLayers == 1 then
+
+                    local sortedGroups = {}
+                    local groupFound = {}
+                    local groupIndexCount = 1
+                    local layerOrganized = {}
+                    if settings.listOverview_organizeButtonsInGroupNames then 
+                        for artNum, key in ipairs(layer) do  
+                            local group = (key.group and key.group ~= "") and key.group or "NOGROUPTAG"
+                            if not groupFound[group] then 
+                                groupFound[group] = groupIndexCount
+                                sortedGroups[groupFound[group]] = {}
+                                groupIndexCount = groupIndexCount + 1
+                            end
+                            table.insert(sortedGroups[groupFound[group]], key)
+                        end         
+                        for artNum, gr in ipairs(sortedGroups) do
+                            for _, art in ipairs(gr) do
+                                table.insert(layerOrganized, art)
+                            end
+                        end   
+                    else
+                        layerOrganized = layer
+                    end
               
 
-                local groupHeaderShown = {}
-                local groupAmountTbl = {}
-                local groupAmount = 0
-                for artNum, key in ipairs(layerOrganized) do        
-                    if key.group and not groupAmountTbl[key.group] then
-                        groupAmountTbl[key.group] = true
-                        groupAmount = groupAmount + 1
-                    end                
-                end
-                for artNum, key in ipairs(layerOrganized) do        
-                    if settings.listOverview_showGroupNameAsHeader then --#triggerTableLayers > 1 then
-                        if key.group and not groupHeaderShown[key.group] and groupAmount > 1 then
-                            groupHeaderShown[key.group] = true
-                            groupColor = key.groupColor and tonumber(key.groupColor) or  0x000000FF
+                    local groupHeaderShown = {}
+                    local groupAmountTbl = {}
+                    local groupAmount = 0
+                    for artNum, key in ipairs(layerOrganized) do        
+                        if key.group and not groupAmountTbl[key.group] then
+                            groupAmountTbl[key.group] = true
+                            groupAmount = groupAmount + 1
+                        end                
+                    end
+                    for artNum, key in ipairs(layerOrganized) do        
+                        if settings.listOverview_showGroupNameAsHeader then --#triggerTableLayers > 1 then
+                            if key.group and not groupHeaderShown[key.group] and groupAmount > 1 then
+                                groupHeaderShown[key.group] = true
+                                groupColor = key.groupColor and tonumber(key.groupColor) or  0x000000FF
                         
-                        --if (layerCollabsed[layerNumber]) or (settings.listOverview_showLayerText and (#layer > 1 or settings.listOverview_showLayerTextWithSingleArticulation))  then 
-                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), 0xAAAAAAFF)
-                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderHovered(), 0x00000000 )
-                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Header(), 0x00000000)
-                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderActive(), 0x00000000)
+                            --if (layerCollabsed[layerNumber]) or (settings.listOverview_showLayerText and (#layer > 1 or settings.listOverview_showLayerTextWithSingleArticulation))  then 
+                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), 0xAAAAAAFF)
+                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderHovered(), 0x00000000 )
+                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Header(), 0x00000000)
+                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderActive(), 0x00000000)
                             
-                            reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_SeparatorTextAlign(), 0.5, 0.5) 
-                            local layerName = key.group
+                                reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_SeparatorTextAlign(), 0.5, 0.5) 
+                                local layerName = key.group
                             
-                            reaper.ImGui_SeparatorText(ctx, key.group)
-                            --if reaper.ImGui_Selectable(ctx,layerName, true) then 
-                                --reaper.TrackFX_SetParam(track, fxNumber, artSliders[layerNumber].param + 1, layerCollabsed[layerNumber] and 0 or 1) 
-                            --end
-                            reaper.ImGui_PopStyleColor(ctx,4)
-                            reaper.ImGui_PopStyleVar(ctx)
-                            groupX, groupY = reaper.ImGui_GetItemRectMin(ctx) 
+                                reaper.ImGui_SeparatorText(ctx, key.group)
+                                --if reaper.ImGui_Selectable(ctx,layerName, true) then 
+                                    --reaper.TrackFX_SetParam(track, fxNumber, artSliders[layerNumber].param + 1, layerCollabsed[layerNumber] and 0 or 1) 
+                                --end
+                                reaper.ImGui_PopStyleColor(ctx,4)
+                                reaper.ImGui_PopStyleVar(ctx)
+                                groupX, groupY = reaper.ImGui_GetItemRectMin(ctx) 
 
-                            if not groupCollabsed[layerNumber] then
-                                --reaper.ImGui_Separator(ctx)
-                            end
-                        end             
-                    end      
+                                if not groupCollabsed[layerNumber] then
+                                    --reaper.ImGui_Separator(ctx)
+                                end
+                            end             
+                        end      
                     
-                    isSelected = not key.live and key.artInLayer == artSelected[layerNumber]
-                    local buttonTitle
-                    --if #key.group > 0 then
-                        buttonTitle = ((not settings.listOverview_showGroupNameAsHeader and key.group and key.group ~= "") and (key.group .. ": " ) or "") 
-                        .. key.title--:gsub("+ ", "+")--:gsub(" ", "\n")                                                    -- .. " " .. colorGradient
-                    --else
-                    ----    buttonTitle = key.title:gsub("+ ", "+")--:gsub(" ", "\n")                                      -- .. " " .. colorGradient
-                    --end
-                    if key.live and not settings.listOverview_showLayerText then 
-                        buttonTitle = buttonTitle .. " [L]"
-                    end
+                        isSelected = not key.live and key.artInLayer == artSelected[layerNumber]
+                        local buttonTitle
+                        --if #key.group > 0 then
+                            buttonTitle = ((not settings.listOverview_showGroupNameAsHeader and key.group and key.group ~= "") and (key.group .. ": " ) or "") 
+                            .. key.title--:gsub("+ ", "+")--:gsub(" ", "\n")                                                    -- .. " " .. colorGradient
+                        --else
+                        ----    buttonTitle = key.title:gsub("+ ", "+")--:gsub(" ", "\n")                                      -- .. " " .. colorGradient
+                        --end
+                        if key.live and not settings.listOverview_showLayerText then 
+                            buttonTitle = buttonTitle .. " [L]"
+                        end
 
-                    if reaper.ImGui_Selectable(ctx, buttonTitle .. "##" .. layerNumber .. ":".. artNum, isSelected) then 
-                        articulationChange = true                        
-                        changeArticulation(key, key.articulation, focusIsOn, nil, true)
-                    end
-                    --liveArticulationOff
-                    if reaper.ImGui_IsItemHovered(ctx) then
-                        local edited = reaper.ImGui_IsItemActivated( ctx )
-                        if edited then 
-                            changeArticulation(key, key.articulation, focusIsOn)
+                        if reaper.ImGui_Selectable(ctx, buttonTitle .. "##" .. layerNumber .. ":".. artNum, isSelected) then 
+                            articulationChange = true                        
+                            changeArticulation(key, key.articulation, focusIsOn, nil, true)
+                        end
+                        --liveArticulationOff
+                        if reaper.ImGui_IsItemHovered(ctx) then
+                            local edited = reaper.ImGui_IsItemActivated( ctx )
+                            if edited then 
+                                changeArticulation(key, key.articulation, focusIsOn)
+                            end
+                        end
+                        notation_events.buttons_tooltip()
+                        if not layerX then 
+                            layerX, layerY = reaper.ImGui_GetItemRectMin(ctx) 
                         end
                     end
-                    notation_events.buttons_tooltip()
-                    if not layerX then 
-                        layerX, layerY = reaper.ImGui_GetItemRectMin(ctx) 
-                    end
-                end
                 
-            end
+                end
             
-            if layerColor and layerX then 
-                layerX2, layerY2 = reaper.ImGui_GetItemRectMax(ctx)
-                reaper.ImGui_DrawList_AddRect(draw_list, layerX, layerY, layerX2, layerY2, layerColor, 6)
-                reaper.ImGui_Spacing(ctx)
+                if layerColor and layerX then 
+                    layerX2, layerY2 = reaper.ImGui_GetItemRectMax(ctx)
+                    reaper.ImGui_DrawList_AddRect(draw_list, layerX, layerY, layerX2, layerY2, layerColor, 6)
+                    reaper.ImGui_Spacing(ctx)
+                end
             end
         end 
         

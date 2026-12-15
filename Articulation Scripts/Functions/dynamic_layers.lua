@@ -113,6 +113,47 @@ function export.setHides(layerInfo, layer, articulation, later, hidden)
 end
 
 --------------------------------------------------------------------------------
+-- Setting several at once
+--------------------------------------------------------------------------------
+--
+-- The table is mostly filled in sweeps -- a whole row, or a whole column of a layer -- so
+-- those are here rather than in the tab, where they could not be checked.
+
+-- Every later layer, for one articulation.
+function export.setRow(layerInfo, layer, articulation, laterLayers, hidden)
+    for _, later in ipairs(laterLayers) do
+        layerInfo = export.setHides(layerInfo, layer, articulation, later.number or later, hidden)
+    end
+    return layerInfo
+end
+
+-- Show exactly one of the later layers and hide the rest.
+function export.only(layerInfo, layer, articulation, laterLayers, keep)
+    for _, later in ipairs(laterLayers) do
+        local number = later.number or later
+        layerInfo = export.setHides(layerInfo, layer, articulation, number, number ~= keep)
+    end
+    return layerInfo
+end
+
+-- Whether any articulation in a layer shows a given later layer. This is what the layer's
+-- own box reads: one way through is enough for it to read as on.
+function export.anyShows(layerInfo, layer, articulationCount, later)
+    for articulation = 1, articulationCount do
+        if not export.hides(layerInfo, layer, articulation, later) then return true end
+    end
+    return false
+end
+
+-- One later layer, for every articulation in a layer. What the layer's box writes.
+function export.setLayer(layerInfo, layer, articulationCount, later, hidden)
+    for articulation = 1, articulationCount do
+        layerInfo = export.setHides(layerInfo, layer, articulation, later, hidden)
+    end
+    return layerInfo
+end
+
+--------------------------------------------------------------------------------
 -- Resolving
 --------------------------------------------------------------------------------
 

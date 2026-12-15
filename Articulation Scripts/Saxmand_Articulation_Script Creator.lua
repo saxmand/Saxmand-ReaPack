@@ -4373,6 +4373,13 @@ len > 0 ? (
                         setToolTipFunc("Use cmd+alt+5 to select tab")
                         scriptShared = false
 
+                        -- A tick can be dragged across the boxes that follow it. The value
+                        -- being applied is the one the first box was set to, and it lasts
+                        -- until the button is let go, wherever that happens.
+                        if dynamicLayersPainting and not reaper.ImGui_IsMouseDown(ctx, reaper.ImGui_MouseButton_Left()) then
+                            dynamicLayersPainting = false
+                        end
+
                         local layers = dynamic_layers.layersFrom(tableInfo)
                         if #layers < 2 then
                             reaper.ImGui_TextColored(ctx, colorGrey,
@@ -4409,10 +4416,36 @@ len > 0 ? (
                                     -- it is listed for completeness with no cells to tick.
                                     local info = layerInfo and (layerInfo[layer.number] or layerInfo[tostring(layer.number)])
                                     local layerName = (info and info.name) or ("Layer " .. layer.number)
+                                    local articulationCount = #layer.articulations
 
                                     reaper.ImGui_TableNextRow(ctx)
                                     reaper.ImGui_TableSetColumnIndex(ctx, 0)
                                     reaper.ImGui_TextColored(ctx, colorGrey, layerName)
+
+                                    -- The layer's own box, for the whole column at once. It
+                                    -- reads as on while any one articulation shows the layer,
+                                    -- so it says "something here gets through" rather than
+                                    -- "all of them do". Drawn grey to keep it apart from the
+                                    -- articulation boxes under it.
+                                    for column, target in ipairs(columns) do
+                                        reaper.ImGui_TableSetColumnIndex(ctx, column)
+                                        if target.number > layer.number and articulationCount > 0 then
+                                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBg(), colorDarkGrey)
+                                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_CheckMark(), colorGrey)
+                                            local anyShows = dynamic_layers.anyShows(
+                                                layerInfo, layer.number, articulationCount, target.number)
+                                            local changedAll, valueAll = reaper.ImGui_Checkbox(ctx,
+                                                string.format("##dlall_%d_%d", layer.number, target.number), anyShows)
+                                            reaper.ImGui_PopStyleColor(ctx, 2)
+                                            if changedAll then
+                                                layerInfo = dynamic_layers.setLayer(layerInfo,
+                                                    layer.number, articulationCount, target.number, not valueAll)
+                                            end
+                                            setToolTipFunc(valueAll
+                                                and "Every articulation in this layer shows " .. (target.name or ("layer " .. target.number))
+                                                or "No articulation in this layer shows it")
+                                        end
+                                    end
 
                                     for articulation, art in ipairs(layer.articulations) do
                                         reaper.ImGui_TableNextRow(ctx)
@@ -4423,14 +4456,30 @@ len > 0 ? (
                                         for column, target in ipairs(columns) do
                                             reaper.ImGui_TableSetColumnIndex(ctx, column)
                                             if target.number > layer.number then
+                                                local later = dynamic_layers.laterThan(layers, layer.number)
                                                 local shown = not dynamic_layers.hides(
                                                     layerInfo, layer.number, articulation, target.number)
                                                 local id = string.format("##dl_%d_%d_%d",
                                                     layer.number, articulation, target.number)
                                                 local changed, value = reaper.ImGui_Checkbox(ctx, id, shown)
                                                 if changed then
+                                                    if cmd then
+                                                        -- cmd+click: this one and nothing else
+                                                        layerInfo = dynamic_layers.only(layerInfo,
+                                                            layer.number, articulation, later, target.number)
+                                                    else
+                                                        layerInfo = dynamic_layers.setHides(layerInfo,
+                                                            layer.number, articulation, target.number, not value)
+                                                        -- and the same value follows the mouse from here
+                                                        dynamicLayersPainting = true
+                                                        dynamicLayersPaintTo = not value
+                                                    end
+                                                elseif dynamicLayersPainting and reaper.ImGui_IsItemHovered(ctx)
+                                                        and dynamic_layers.hides(layerInfo, layer.number,
+                                                            articulation, target.number) ~= dynamicLayersPaintTo then
+                                                    -- dragged across: take the value the drag started with
                                                     layerInfo = dynamic_layers.setHides(layerInfo,
-                                                        layer.number, articulation, target.number, not value)
+                                                        layer.number, articulation, target.number, dynamicLayersPaintTo)
                                                 end
                                             end
                                         end
