@@ -4392,8 +4392,10 @@ len > 0 ? (
                                 reaper.ImGui_HoveredFlags_AllowWhenBlockedByActiveItem())
                             local frame = hovered and colorDarkGrey or colorBlack
                             reaper.ImGui_DrawList_AddRectFilled(draw_list, x, y, x + size, y + size, frame, 3)
+                            -- The layer's own box is drawn dimmer throughout, so it reads as
+                            -- a summary of the column rather than another thing to set.
                             reaper.ImGui_DrawList_AddRect(draw_list, x, y, x + size, y + size,
-                                grey and colorGrey or colorLightGrey, 3)
+                                grey and colorDarkGrey or colorLightGrey, 3)
                             if ticked then
                                 local mark = grey and colorGrey or colorWhite
                                 reaper.ImGui_DrawList_AddRectFilled(draw_list,
@@ -4498,10 +4500,10 @@ len > 0 ? (
                                                             dynamic_layers.laterThan(layers, layer.number),
                                                             target.number)
                                                     elseif cmd then
-                                                        -- every articulation in this layer, for this
-                                                        -- column, takes what this box was set to
-                                                        layerInfo = dynamic_layers.setLayer(layerInfo,
-                                                            layer.number, articulationCount, target.number, not hidden)
+                                                        -- the only articulation in this layer that
+                                                        -- shows this column
+                                                        layerInfo = dynamic_layers.onlyArticulation(layerInfo,
+                                                            layer.number, articulationCount, articulation, target.number)
                                                     else
                                                         layerInfo = dynamic_layers.setHides(layerInfo,
                                                             layer.number, articulation, target.number, not hidden)

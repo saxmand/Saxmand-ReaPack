@@ -145,6 +145,15 @@ function export.anyShows(layerInfo, layer, articulationCount, later)
     return false
 end
 
+-- One later layer shown by a single articulation of a layer and by none of the others:
+-- the column's answer to only(), which does the same along a row.
+function export.onlyArticulation(layerInfo, layer, articulationCount, keep, later)
+    for articulation = 1, articulationCount do
+        layerInfo = export.setHides(layerInfo, layer, articulation, later, articulation ~= keep)
+    end
+    return layerInfo
+end
+
 -- One later layer, for every articulation in a layer. What the layer's box writes.
 function export.setLayer(layerInfo, layer, articulationCount, later, hidden)
     for articulation = 1, articulationCount do
