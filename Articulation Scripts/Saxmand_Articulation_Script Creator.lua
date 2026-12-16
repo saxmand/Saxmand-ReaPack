@@ -4843,7 +4843,11 @@ len > 0 ? (
                                     -- articulation boxes under it.
                                     for column, target in ipairs(columns) do
                                         reaper.ImGui_TableSetColumnIndex(ctx, column)
-                                        if target.number > layer.number and articulationCount > 0 then
+                                        -- Nothing to offer between two faces of one thing.
+                                        local speaksAbout = target.number > layer.number
+                                            and not dynamic_layers.joined(
+                                                nameOf(layer.number), nameOf(target.number))
+                                        if speaksAbout and articulationCount > 0 then
                                             local anyShows = dynamic_layers.anyShows(
                                                 layerInfo, layer.number, articulationCount, target.number)
                                             local allShow = dynamic_layers.allShow(
@@ -4895,7 +4899,9 @@ len > 0 ? (
 
                                         for column, target in ipairs(columns) do
                                             reaper.ImGui_TableSetColumnIndex(ctx, column)
-                                            if target.number > layer.number then
+                                            if target.number > layer.number
+                                                and not dynamic_layers.joined(
+                                                    nameOf(layer.number), nameOf(target.number)) then
                                                 local hidden = dynamic_layers.hides(
                                                     layerInfo, layer.number, articulation, target.number)
                                                 local hovered = dynamicLayerBox(

@@ -255,6 +255,15 @@ function export.connected(layers, layerNumber, nameOf)
     return out
 end
 
+-- Whether two layers are two faces of the same thing.
+--
+-- One of a joined set has no say over the others: which of them is on show is settled by a
+-- layer before them, never by each other, so there is nothing to offer between them.
+function export.joined(nameA, nameB)
+    local a = export.baseName(nameA)
+    return a ~= nil and a == export.baseName(nameB)
+end
+
 -- Showing one of a joined set hides the others.
 --
 -- "Type:1" and "Type:2" are two faces of one thing, so an articulation can be on one of
