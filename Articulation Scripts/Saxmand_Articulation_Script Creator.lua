@@ -4876,39 +4876,17 @@ len > 0 ? (
                             -- Worked out once, not per cell: every cell asks about them.
                             local groups = dynamic_layers.groups(layers, nameOf)
 
-                            local articulationCountOf = {}
-                            for _, entry in ipairs(layers) do
-                                articulationCountOf[entry.number] = #entry.articulations
-                            end
-
-                            -- Whether a layer between this one and the column still lets the
-                            -- column through, which makes an untick here count for nothing:
-                            -- a tick wins over an untick.
-                            --
-                            -- Ticking Type:1 for Short notes in the Articulation layer means
-                            -- Type:1 is reached, and the velocity range above it cannot take
-                            -- that back by sitting there unticked. Its boxes in that column
-                            -- are shaded to say so.
-                            local function overriddenBetween(fromLayer, articulation, target)
-                                for _, between in ipairs(layers) do
-                                    local middle = between.number
-                                    if middle > fromLayer and middle < target
-                                        and not dynamic_layers.joined(nameOf(middle), nameOf(target))
-                                        and not dynamic_layers.hides(layerInfo, fromLayer, articulation, middle)
-                                        and dynamic_layers.anyShows(layerInfo, middle,
-                                            articulationCountOf[middle] or 0, target) then
-                                        return true
-                                    end
-                                end
-                                return false
-                            end
 
                             -- Which layers a given layer is allowed to speak about at all.
                             --
                             -- Two rules always: only the layers after it, and never another
                             -- face of its own set. One-dimensional adds a third -- no further
                             -- than the end of the step that follows its own.
+                            -- Asked once per layer per frame and then remembered: the walk
+                            -- below asks for the same layers again and again.
+                            local targetsCache = {}
                             local function targetsFor(layerNumber)
+                                if targetsCache[layerNumber] then return targetsCache[layerNumber] end
                                 local reach
                                 if appSettings.dynamicLayersOneDimensional then
                                     reach = {}
@@ -4925,7 +4903,59 @@ len > 0 ? (
                                         allowed[target.number] = true
                                     end
                                 end
+                                targetsCache[layerNumber] = allowed
                                 return allowed
+                            end
+
+                            local articulationCountOf = {}
+                            for _, entry in ipairs(layers) do
+                                articulationCountOf[entry.number] = #entry.articulations
+                            end
+
+                            -- Whether the column can still be got at from this articulation
+                            -- along some path of ticks, which makes an untick here count for
+                            -- nothing: a tick wins over an untick.
+                            --
+                            -- The whole way down, not one layer at a time. Vel. range lets the
+                            -- Articulation layer through, whose Long notes lets Type:2 through,
+                            -- whose Cantabile lets Vibrato:1 through, whose XF vibrato lets XF
+                            -- vibrato:2 through -- so Vel. range unticking XF vibrato:2 settles
+                            -- nothing at all, four layers up the chain, and its boxes in that
+                            -- column are shaded to say so.
+                            --
+                            -- The first step is this articulation's own ticks. After that it is
+                            -- any articulation of the layer reached, since which one will be
+                            -- picked is not a thing the table knows.
+                            local function overriddenBetween(fromLayer, articulation, target)
+                                local reached, queue = {}, {}
+                                local fromHere = targetsFor(fromLayer)
+                                for _, candidate in ipairs(layers) do
+                                    local step = candidate.number
+                                    if step ~= target and fromHere[step]
+                                        and not dynamic_layers.hides(layerInfo, fromLayer,
+                                            articulation, step) then
+                                        reached[step] = true
+                                        queue[#queue + 1] = step
+                                    end
+                                end
+
+                                local at = 1
+                                while at <= #queue do
+                                    local step = queue[at]
+                                    at = at + 1
+                                    local onward = targetsFor(step)
+                                    for _, candidate in ipairs(layers) do
+                                        local next_ = candidate.number
+                                        if onward[next_] and not reached[next_]
+                                            and dynamic_layers.anyShows(layerInfo, step,
+                                                articulationCountOf[step] or 0, next_) then
+                                            if next_ == target then return true end
+                                            reached[next_] = true
+                                            queue[#queue + 1] = next_
+                                        end
+                                    end
+                                end
+                                return false
                             end
 
                             -- What each layer holds, for the tooltips. A box says whether a
