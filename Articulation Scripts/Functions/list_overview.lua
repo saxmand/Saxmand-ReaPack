@@ -425,7 +425,11 @@ function export.listOverviewSurface(focusIsOn, popup)
             local info = articulationLayerInfo
                 and (articulationLayerInfo[number] or articulationLayerInfo[tostring(number)])
             local name = info and info.name
-            if type(name) == "string" and name ~= "" then return name end
+            -- Without the part that joins it to the layers called the same: only one of
+            -- those is ever on show, so they all read as the one thing.
+            if type(name) == "string" and name ~= "" then
+                return dynamic_layers.shownName(name)
+            end
             return "Layer " .. number
         end
 

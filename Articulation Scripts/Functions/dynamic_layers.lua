@@ -218,6 +218,73 @@ function export.visible(layers, selected, stored)
 end
 
 --------------------------------------------------------------------------------
+-- Layers joined by their names
+--------------------------------------------------------------------------------
+
+-- A name of the form "Type:2" joins a layer to the others called "Type:N".
+--
+-- Returns the part before the colon and the number after it, or nothing when the name is
+-- not of that form. A layer with no name of its own falls here too, since what it is shown
+-- by is its number.
+function export.baseName(name)
+    if type(name) ~= "string" then return nil end
+    local base, index = name:match("^(.-):%s*(%d+)%s*$")
+    if base and base:match("%S") then
+        return (base:gsub("%s+$", "")), tonumber(index)
+    end
+    return nil
+end
+
+-- What a surface calls the layer: the name without the part that joins it to the others.
+-- Only one of a joined set is ever on show, so they all read as the same thing.
+function export.shownName(name)
+    return export.baseName(name) or name
+end
+
+-- The layers joined to this one, this one included, in the order they appear. A layer
+-- that is not joined to anything answers with just itself.
+function export.connected(layers, layerNumber, nameOf)
+    local base = export.baseName(nameOf and nameOf(layerNumber))
+    if not base then return { layerNumber } end
+    local out = {}
+    for _, layer in ipairs(layers or {}) do
+        if export.baseName(nameOf(layer.number)) == base then
+            out[#out + 1] = layer.number
+        end
+    end
+    return out
+end
+
+-- Showing one of a joined set hides the others.
+--
+-- "Type:1" and "Type:2" are two faces of one thing, so an articulation can be on one of
+-- them or on none of them, never on two. Hiding one says nothing about the rest.
+function export.setHidesExclusive(layerInfo, layer, articulation, later, hidden, connected)
+    layerInfo = export.setHides(layerInfo, layer, articulation, later, hidden)
+    if not hidden then
+        for _, sibling in ipairs(connected or {}) do
+            if sibling ~= later and sibling > layer then
+                layerInfo = export.setHides(layerInfo, layer, articulation, sibling, true)
+            end
+        end
+    end
+    return layerInfo
+end
+
+-- The same, for a whole layer's worth of articulations at once.
+function export.setLayerExclusive(layerInfo, layer, articulationCount, later, hidden, connected)
+    layerInfo = export.setLayer(layerInfo, layer, articulationCount, later, hidden)
+    if not hidden then
+        for _, sibling in ipairs(connected or {}) do
+            if sibling ~= later and sibling > layer then
+                layerInfo = export.setLayer(layerInfo, layer, articulationCount, sibling, true)
+            end
+        end
+    end
+    return layerInfo
+end
+
+--------------------------------------------------------------------------------
 -- Numbering
 --------------------------------------------------------------------------------
 

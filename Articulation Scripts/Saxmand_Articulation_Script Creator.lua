@@ -4745,10 +4745,10 @@ len > 0 ? (
                                     and ("\n" .. table.concat(names, "\n")) or ""
                             end
 
-                            local firstWidth = textW("Articulation")
+                            local firstWidth = textW("Layers")
                             for _, layer in ipairs(layers) do
                                 -- the colour button, the caret and the name
-                                firstWidth = math.max(firstWidth, 22 + textW("v  " .. nameOf(layer.number)))
+                                firstWidth = math.max(firstWidth, 22 + textW(nameOf(layer.number)))
                                 if not dynamicLayersCollapsed[layer.number] then
                                     for _, art in ipairs(layer.articulations) do
                                         local title = art.title ~= "" and art.title or ("(row " .. art.row .. ")")
@@ -4760,7 +4760,7 @@ len > 0 ? (
                             if reaper.ImGui_BeginTable(ctx, 'dynamicLayersTable', #columns + 1, flags,
                                     0, dynamicLayersHeight) then
                                 reaper.ImGui_TableSetupScrollFreeze(ctx, 1, 1)
-                                reaper.ImGui_TableSetupColumn(ctx, "Articulation",
+                                reaper.ImGui_TableSetupColumn(ctx, "Layers",
                                     reaper.ImGui_TableColumnFlags_WidthFixed(), firstWidth + pad)
                                 for _, layer in ipairs(columns) do
                                     local heading = nameOf(layer.number)
@@ -4769,7 +4769,29 @@ len > 0 ? (
                                         reaper.ImGui_TableColumnFlags_WidthFixed(),
                                         math.max(textW(heading), 16) + pad)
                                 end
-                                reaper.ImGui_TableHeadersRow(ctx)
+                                -- Drawn a column at a time rather than with TableHeadersRow,
+                                -- so the first header can be clicked: it folds every layer
+                                -- away, or opens every one of them if any is folded.
+                                reaper.ImGui_TableNextRow(ctx, reaper.ImGui_TableRowFlags_Headers())
+                                for column = 0, #columns do
+                                    reaper.ImGui_TableSetColumnIndex(ctx, column)
+                                    reaper.ImGui_TableHeader(ctx,
+                                        reaper.ImGui_TableGetColumnName(ctx, column))
+                                    if column == 0 and reaper.ImGui_IsItemHovered(ctx) then
+                                        local anyFolded = false
+                                        for _, layer in ipairs(layers) do
+                                            if dynamicLayersCollapsed[layer.number] then anyFolded = true end
+                                        end
+                                        setToolTipFunc(anyFolded
+                                            and "Click to open every layer"
+                                            or "Click to fold every layer away")
+                                        if mouseRelease then
+                                            for _, layer in ipairs(layers) do
+                                                dynamicLayersCollapsed[layer.number] = not anyFolded
+                                            end
+                                        end
+                                    end
+                                end
 
                                 for _, layer in ipairs(layers) do
                                     -- The last layer has nothing after it to speak about, so
@@ -4788,8 +4810,7 @@ len > 0 ? (
                                     -- Clicking the name folds the layer's articulations away.
                                     -- A layer with a lot of them is mostly in the way once it
                                     -- has been set up.
-                                    reaper.ImGui_TextColored(ctx, colorGrey,
-                                        (collapsed and "> " or "v ") .. layerName)
+                                    reaper.ImGui_TextColored(ctx, colorGrey, layerName)
                                     if reaper.ImGui_IsItemHovered(ctx) then
                                         setToolTipFunc(collapsed
                                             and "Click to show this layer's articulations"
@@ -4815,9 +4836,12 @@ len > 0 ? (
                                             local hoveredAll = dynamicLayerBox(
                                                 string.format("##dlall_%d_%d", layer.number, target.number),
                                                 anyShows, true, layerColor, anyShows and not allShow)
+                                            local joined = dynamic_layers.connected(
+                                                columns, target.number, nameOf)
                                             if hoveredAll and mouseDown then
-                                                layerInfo = dynamic_layers.setLayer(layerInfo,
-                                                    layer.number, articulationCount, target.number, anyShows)
+                                                layerInfo = dynamic_layers.setLayerExclusive(layerInfo,
+                                                    layer.number, articulationCount, target.number, anyShows,
+                                                    joined)
                                                 -- and that value follows the mouse from here,
                                                 -- the same as it does from an articulation box
                                                 dynamicLayersPainting = true
@@ -4833,9 +4857,9 @@ len > 0 ? (
                                                     already = allShow
                                                 end
                                                 if not already then
-                                                    layerInfo = dynamic_layers.setLayer(layerInfo,
+                                                    layerInfo = dynamic_layers.setLayerExclusive(layerInfo,
                                                         layer.number, articulationCount, target.number,
-                                                        dynamicLayersPaintTo)
+                                                        dynamicLayersPaintTo, joined)
                                                 end
                                             end
                                             local targetName = nameOf(target.number)
@@ -4885,8 +4909,9 @@ len > 0 ? (
                                                         layerInfo = dynamic_layers.onlyArticulation(layerInfo,
                                                             layer.number, articulationCount, articulation, target.number)
                                                     else
-                                                        layerInfo = dynamic_layers.setHides(layerInfo,
-                                                            layer.number, articulation, target.number, not hidden)
+                                                        layerInfo = dynamic_layers.setHidesExclusive(layerInfo,
+                                                            layer.number, articulation, target.number, not hidden,
+                                                            dynamic_layers.connected(columns, target.number, nameOf))
                                                         -- and that value follows the mouse from here
                                                         dynamicLayersPainting = true
                                                         dynamicLayersPaintTo = not hidden
@@ -4894,9 +4919,10 @@ len > 0 ? (
                                                 elseif dynamicLayersPainting and hovered
                                                         and hidden ~= dynamicLayersPaintTo then
                                                     -- dragged across: take the value the drag began with
-                                                    layerInfo = dynamic_layers.setHides(layerInfo,
+                                                    layerInfo = dynamic_layers.setHidesExclusive(layerInfo,
                                                         layer.number, articulation, target.number,
-                                                        dynamicLayersPaintTo)
+                                                        dynamicLayersPaintTo,
+                                                        dynamic_layers.connected(columns, target.number, nameOf))
                                                 end
                                             end
                                         end
