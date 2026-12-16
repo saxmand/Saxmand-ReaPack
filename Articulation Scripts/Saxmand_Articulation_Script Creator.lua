@@ -1061,6 +1061,16 @@ local keyNameTranslation = {
 -- the rest -- and everything that reserves space asks here, or they drift apart again.
 --
 -- Measured from the frame height rather than the font size, so it follows the style.
+-- The room kept beside the Layer field, for the colour box drawn there.
+--
+-- The box is 16 wide with a little air after it, and the cell pads both sides of whatever
+-- is in it, so the field has to stop short of all of that: a field given the whole column
+-- puts the box past the column's right edge.
+function layerSwatchSpace()
+    local cellPadX = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding())
+    return 20 + math.ceil((cellPadX or 4) * 2)
+end
+
 function bottomRowSpace()
     return math.ceil(reaper.ImGui_GetFrameHeight(ctx)) + 10
 end
@@ -3935,11 +3945,14 @@ len > 0 ? (
                             ------------------------------------------------------------------------------------------
                             ------------------------------------------------------------------------------------------
                             
-                            -- Both sides of the text, since the field pads each of them.
+                            -- Both sides of the text, twice over: the field pads it, and so
+                            -- does the cell the field sits in.
                             local framePadX = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding())
+                            local cellPadX = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding())
                             tableWidth, tableSizes = mapping_handling.getTableSizes(appSettings.fontSize,
                                 appSettings.tableSizeTitle, appSettings.tableSizeGroup,
-                                longestColumnValues(), math.ceil((framePadX or 0) * 2))
+                                longestColumnValues(),
+                                math.ceil((framePadX or 0) * 2) + math.ceil((cellPadX or 4) * 2))
                             
                     
                             tableWidth = tableWidth + ((#mappingType - 1) * 13) + (tableSizes.Play + 9) +20--+ 10 --+ 26-- + 24 + 24
@@ -4346,7 +4359,7 @@ len > 0 ? (
                                                 --if not tableInfo[row][columnName] then tableInfo[row][columnName] = 1 end
                                                 
                                                 --reaper.ShowConsoleMsg(tableSizes.Layer .. "\n")
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Layer -20)
+                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Layer - layerSwatchSpace())
                                                 --if isNotALane(columnName, row, 1) then 
                                                     
                                                     if not tableInfo[row] then tableInfo[row] = {} end
