@@ -15,6 +15,12 @@ export.app = {
     -- Low-latency monitoring bypasses effects that report latency, which switches an
     -- articulation script off entirely. ReaLLM is asked to leave them alone instead.
     keepScriptsInLowLatency = true,
+    -- Most of the Synchron libraries are built in steps -- a velocity range, then an
+    -- articulation, then a type -- where a layer settles only the step after it. Off, a
+    -- layer speaks about everything that follows it.
+    dynamicLayersOneDimensional = false,
+    -- The last step has nothing after it to speak about, so its rows hold no boxes.
+    dynamicLayersHideLastLayer = true,
 }
 
 export.InstrumentSettings = {

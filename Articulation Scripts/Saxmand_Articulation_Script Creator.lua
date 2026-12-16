@@ -4692,6 +4692,33 @@ len > 0 ? (
                             return color
                         end
 
+                        -- What a box says when the mouse is over it: the layer it lets
+                        -- through, by its colour and its name, and then what is in it.
+                        local function dynamicLayerTip(layerNumber, name, colour, articulations)
+                            if reaper.ImGui_BeginTooltip(ctx) then
+                                local size = 12
+                                local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
+                                reaper.ImGui_Dummy(ctx, size, size)
+                                reaper.ImGui_DrawList_AddRectFilled(draw_list,
+                                    x, y + 2, x + size, y + size + 2, colour, 3)
+                                reaper.ImGui_SameLine(ctx)
+                                reaper.ImGui_TextColored(ctx, colorGrey, name)
+                                for _, title in ipairs(articulations) do
+                                    reaper.ImGui_Text(ctx, title)
+                                end
+                                reaper.ImGui_EndTooltip(ctx)
+                            end
+                        end
+
+                        -- The box at the right of the first column, for a whole row at once.
+                        local function dynamicLayerRowBox(id, any, all)
+                            reaper.ImGui_SameLine(ctx)
+                            -- a little air, so it reads as its own thing
+                            reaper.ImGui_Dummy(ctx, 10, 1)
+                            reaper.ImGui_SameLine(ctx)
+                            return dynamicLayerBox(id, any, true, nil, any and not all)
+                        end
+
                         if not dynamicLayersCollapsed then dynamicLayersCollapsed = {} end
 
                         -- A tick can be dragged across the boxes that follow it. The value
@@ -4708,6 +4735,26 @@ len > 0 ? (
                         else
                             reaper.ImGui_TextColored(ctx, colorGrey,
                                 "Tick a layer to let an articulation show it. Everything starts ticked.")
+
+                            if reaper.ImGui_Checkbox(ctx, "One dimensioned layers",
+                                    appSettings.dynamicLayersOneDimensional) then
+                                appSettings.dynamicLayersOneDimensional =
+                                    not appSettings.dynamicLayersOneDimensional
+                                saveAppSettings()
+                            end
+                            setToolTipFunc("A layer settles only the step after it, the way most of the\n" ..
+                                "Synchron libraries are built. Off, it speaks about everything that follows it.")
+
+                            reaper.ImGui_SameLine(ctx)
+                            if reaper.ImGui_Checkbox(ctx, "Hide last layer from table",
+                                    appSettings.dynamicLayersHideLastLayer) then
+                                appSettings.dynamicLayersHideLastLayer =
+                                    not appSettings.dynamicLayersHideLastLayer
+                                saveAppSettings()
+                            end
+                            setToolTipFunc("The last step has nothing after it to speak about, so its rows\n" ..
+                                "hold no boxes at all.")
+
                             reaper.ImGui_NewLine(ctx)
 
                             -- One column per layer that can be spoken about, which is every
@@ -4738,6 +4785,34 @@ len > 0 ? (
                                 return (info and info.name) or ("Layer " .. number)
                             end
 
+                            -- Worked out once, not per cell: every cell asks about them.
+                            local groups = dynamic_layers.groups(layers, nameOf)
+
+                            -- Which layers a given layer is allowed to speak about at all.
+                            --
+                            -- Two rules always: only the layers after it, and never another
+                            -- face of its own set. One-dimensional adds a third -- no further
+                            -- than the end of the step that follows its own.
+                            local function targetsFor(layerNumber)
+                                local reach
+                                if appSettings.dynamicLayersOneDimensional then
+                                    reach = {}
+                                    for _, number in ipairs(dynamic_layers.oneDimensionalTargets(
+                                            layers, groups, layerNumber)) do
+                                        reach[number] = true
+                                    end
+                                end
+                                local allowed = {}
+                                for _, target in ipairs(columns) do
+                                    if target.number > layerNumber
+                                        and not dynamic_layers.joined(nameOf(layerNumber), nameOf(target.number))
+                                        and (reach == nil or reach[target.number]) then
+                                        allowed[target.number] = true
+                                    end
+                                end
+                                return allowed
+                            end
+
                             -- What each layer holds, for the tooltips. A box says whether a
                             -- layer gets through; this says what that layer is, which is the
                             -- one thing the table never shows -- the column heading gives the
@@ -4754,8 +4829,7 @@ len > 0 ? (
                                     names[#names + 1] = art.title ~= "" and art.title
                                         or ("(row " .. art.row .. ")")
                                 end
-                                articulationsIn[layer.number] = #names > 0
-                                    and ("\n" .. table.concat(names, "\n")) or ""
+                                articulationsIn[layer.number] = names
                             end
 
                             local firstWidth = textW("Layers")
@@ -4809,13 +4883,25 @@ len > 0 ? (
                                 end
 
                                 for _, layer in ipairs(layers) do
-                                    -- The last layer has nothing after it to speak about, so
-                                    -- it is listed for completeness with no cells to tick.
                                     local info = layerInfo and (layerInfo[layer.number] or layerInfo[tostring(layer.number)])
                                     local layerName = (info and info.name) or ("Layer " .. layer.number)
                                     local articulationCount = #layer.articulations
 
                                     local collapsed = dynamicLayersCollapsed[layer.number]
+                                    local allowed = targetsFor(layer.number)
+                                    local allowedList = {}
+                                    for _, target in ipairs(columns) do
+                                        if allowed[target.number] then
+                                            allowedList[#allowedList + 1] = target.number
+                                        end
+                                    end
+
+                                  -- A layer that reaches nothing has a row of empty cells: the
+                                  -- last step, and with one-dimensional layers on, any step
+                                  -- whose own next step has run out. That is what "the last
+                                  -- layer" amounts to, so that is what is left out.
+                                  if not (appSettings.dynamicLayersHideLastLayer
+                                      and #allowedList == 0) then
 
                                     reaper.ImGui_TableNextRow(ctx)
                                     reaper.ImGui_TableSetColumnIndex(ctx, 0)
@@ -4835,6 +4921,22 @@ len > 0 ? (
                                         end
                                     end
 
+                                    if #allowedList > 0 and articulationCount > 0 then
+                                        local rowAny, rowAll = dynamic_layers.layerRowState(
+                                            layerInfo, layer.number, articulationCount, allowedList)
+                                        local hoveredRow = dynamicLayerRowBox(
+                                            "##dlrow_" .. layer.number, rowAny, rowAll)
+                                        if hoveredRow and mouseDown then
+                                            layerInfo = dynamic_layers.setLayerRow(layerInfo,
+                                                layer.number, articulationCount, allowedList, rowAny)
+                                        end
+                                        if hoveredRow then
+                                            setToolTipFunc(rowAny
+                                                and "Click to hide every layer this one can reach"
+                                                or "Click to show every layer this one can reach")
+                                        end
+                                    end
+
                                     -- The layer's own box, for the whole column at once. It
                                     -- is on while any one articulation shows the layer, and
                                     -- half filled while only some of them do, so the three
@@ -4843,10 +4945,7 @@ len > 0 ? (
                                     -- articulation boxes under it.
                                     for column, target in ipairs(columns) do
                                         reaper.ImGui_TableSetColumnIndex(ctx, column)
-                                        -- Nothing to offer between two faces of one thing.
-                                        local speaksAbout = target.number > layer.number
-                                            and not dynamic_layers.joined(
-                                                nameOf(layer.number), nameOf(target.number))
+                                        local speaksAbout = allowed[target.number] == true
                                         if speaksAbout and articulationCount > 0 then
                                             local anyShows = dynamic_layers.anyShows(
                                                 layerInfo, layer.number, articulationCount, target.number)
@@ -4881,13 +4980,11 @@ len > 0 ? (
                                                         dynamicLayersPaintTo, joined)
                                                 end
                                             end
-                                            local targetName = nameOf(target.number)
-                                            setToolTipFunc((not anyShows
-                                                and ("Nothing in this layer shows " .. targetName .. " -- click to show it for all of them")
-                                                or (allShow
-                                                    and ("Everything in this layer shows " .. targetName .. " -- click to hide it for all of them")
-                                                    or ("Some of this layer shows " .. targetName .. " -- click to hide it for all of them")))
-                                                .. articulationsIn[target.number])
+                                            if hoveredAll then
+                                                dynamicLayerTip(target.number, nameOf(target.number),
+                                                    layerColorFor(target.number),
+                                                    articulationsIn[target.number])
+                                            end
                                         end
                                     end
 
@@ -4897,11 +4994,26 @@ len > 0 ? (
                                         reaper.ImGui_Text(ctx, "    " ..
                                             (art.title ~= "" and art.title or ("(row " .. art.row .. ")")))
 
+                                        if #allowedList > 0 then
+                                            local rowAny, rowAll = dynamic_layers.rowState(
+                                                layerInfo, layer.number, articulation, allowedList)
+                                            local hoveredRow = dynamicLayerRowBox(
+                                                string.format("##dlrow_%d_%d", layer.number, articulation),
+                                                rowAny, rowAll)
+                                            if hoveredRow and mouseDown then
+                                                layerInfo = dynamic_layers.setRow(layerInfo,
+                                                    layer.number, articulation, allowedList, rowAny)
+                                            end
+                                            if hoveredRow then
+                                                setToolTipFunc(rowAny
+                                                    and "Click to hide every layer this articulation can reach"
+                                                    or "Click to show every layer this articulation can reach")
+                                            end
+                                        end
+
                                         for column, target in ipairs(columns) do
                                             reaper.ImGui_TableSetColumnIndex(ctx, column)
-                                            if target.number > layer.number
-                                                and not dynamic_layers.joined(
-                                                    nameOf(layer.number), nameOf(target.number)) then
+                                            if allowed[target.number] then
                                                 local hidden = dynamic_layers.hides(
                                                     layerInfo, layer.number, articulation, target.number)
                                                 local hovered = dynamicLayerBox(
@@ -4909,13 +5021,11 @@ len > 0 ? (
                                                         layer.number, articulation, target.number),
                                                     not hidden, false, layerColor)
 
-                                                -- Not gated on hovered: SetItemTooltip shows
-                                                -- it only for the item the mouse is over, the
-                                                -- same as the layer box above does it.
-                                                setToolTipFunc((hidden
-                                                    and (art.title .. " hides " .. nameOf(target.number))
-                                                    or (art.title .. " shows " .. nameOf(target.number)))
-                                                    .. articulationsIn[target.number])
+                                                if hovered then
+                                                    dynamicLayerTip(target.number, nameOf(target.number),
+                                                        layerColorFor(target.number),
+                                                        articulationsIn[target.number])
+                                                end
 
                                                 if hovered and mouseDown then
                                                     if cmd and shift then
@@ -4948,6 +5058,7 @@ len > 0 ? (
                                             end
                                         end
                                     end
+                                  end
                                 end
 
                                 -- Running into the edge of the table while dragging scrolls

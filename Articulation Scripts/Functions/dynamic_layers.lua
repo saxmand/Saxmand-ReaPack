@@ -16,6 +16,13 @@
 
 local export = {}
 
+-- A later layer, given either as the layer itself or as just its number. Indexing a number
+-- is an error in Lua rather than nil, so this cannot be written as `later.number or later`.
+local function numberOf(later)
+    if type(later) == "table" then return later.number end
+    return later
+end
+
 -- A row with no title is not an articulation. The generator reserves no layer for one,
 -- so neither does this: otherwise the Creator counts a layer the script does not have,
 -- and every layer after it is numbered one too high -- which would point the whole
@@ -135,7 +142,7 @@ end
 -- Every later layer, for one articulation.
 function export.setRow(layerInfo, layer, articulation, laterLayers, hidden)
     for _, later in ipairs(laterLayers) do
-        layerInfo = export.setHides(layerInfo, layer, articulation, later.number or later, hidden)
+        layerInfo = export.setHides(layerInfo, layer, articulation, numberOf(later), hidden)
     end
     return layerInfo
 end
@@ -143,7 +150,7 @@ end
 -- Show exactly one of the later layers and hide the rest.
 function export.only(layerInfo, layer, articulation, laterLayers, keep)
     for _, later in ipairs(laterLayers) do
-        local number = later.number or later
+        local number = numberOf(later)
         layerInfo = export.setHides(layerInfo, layer, articulation, number, number ~= keep)
     end
     return layerInfo
@@ -289,6 +296,135 @@ function export.setLayerExclusive(layerInfo, layer, articulationCount, later, hi
                 layerInfo = export.setLayer(layerInfo, layer, articulationCount, sibling, true)
             end
         end
+    end
+    return layerInfo
+end
+
+--------------------------------------------------------------------------------
+-- Steps
+--------------------------------------------------------------------------------
+
+-- The layers in order, gathered into steps: a joined set is one step, and a layer joined
+-- to nothing is a step of its own.
+--
+-- Most of the Synchron libraries are built this way -- a velocity range, then an
+-- articulation, then a type -- where each layer settles only the one after it. A step is
+-- what "the one after it" means once a set of layers counts as one thing.
+function export.groups(layers, nameOf)
+    local groups, seen = {}, {}
+    for _, layer in ipairs(layers or {}) do
+        local base = export.baseName(nameOf and nameOf(layer.number))
+        local key = base and ("base\0" .. base) or ("layer\0" .. layer.number)
+        local group = seen[key]
+        if not group then
+            group = { base = base, numbers = {} }
+            seen[key] = group
+            groups[#groups + 1] = group
+        end
+        group.numbers[#group.numbers + 1] = layer.number
+    end
+    return groups
+end
+
+-- Which step a layer is in, counting from one.
+function export.groupIndexOf(groups, layerNumber)
+    for i, group in ipairs(groups or {}) do
+        for _, number in ipairs(group.numbers) do
+            if number == layerNumber then return i end
+        end
+    end
+    return nil
+end
+
+-- What a layer settles when layers are one-dimensional: everything after it, but no
+-- further than the end of the step that follows its own.
+--
+-- Not simply "the next step", because a step can run through the middle of an earlier one.
+-- Take Type:1, Type:2, XF vibrato:1, Type:3, Vibrato:1, Vibrato:2, XF vibrato:2 -- XF
+-- vibrato is threaded through Type. Type as a step ends at Type:3, and the step after that
+-- is Vibrato, so Type:3 reaches Vibrato and no XF vibrato at all. Type:1 and Type:2 still
+-- reach the XF vibrato:1 sitting between them and Type:3, because it is simply one of the
+-- layers between them and the end of the next step.
+--
+-- The layers of a layer's own step are in the range too; the caller drops them, since one
+-- face of a set never speaks about another whatever this says.
+function export.oneDimensionalTargets(layers, groups, layerNumber)
+    local positionOf, atPosition = {}, {}
+    for i, layer in ipairs(layers or {}) do
+        positionOf[layer.number] = i
+        atPosition[i] = layer.number
+    end
+    local mine = positionOf[layerNumber]
+    local index = export.groupIndexOf(groups, layerNumber)
+    if not mine or not index then return {} end
+
+    -- where each step begins and ends
+    local spans = {}
+    for i, group in ipairs(groups or {}) do
+        local first, last
+        for _, number in ipairs(group.numbers) do
+            local at = positionOf[number]
+            if at then
+                if not first or at < first then first = at end
+                if not last or at > last then last = at end
+            end
+        end
+        spans[i] = { first = first, last = last }
+    end
+
+    local mySpan = spans[index]
+    if not mySpan or not mySpan.last then return {} end
+
+    -- the first step that begins after this one ends; nothing after it is reached
+    local limit
+    for _, span in ipairs(spans) do
+        if span.first and span.first > mySpan.last then
+            limit = span.last
+            break
+        end
+    end
+    if not limit then return {} end
+
+    local out = {}
+    for at = mine + 1, limit do
+        if atPosition[at] then out[#out + 1] = atPosition[at] end
+    end
+    return out
+end
+
+--------------------------------------------------------------------------------
+-- A row at a time
+--------------------------------------------------------------------------------
+
+-- Whether an articulation shows any of the layers it speaks about, and whether it shows
+-- all of them. The two together are what tells a full box from a half-filled one.
+function export.rowState(layerInfo, layer, articulation, targets)
+    local any, all = false, #(targets or {}) > 0
+    for _, later in ipairs(targets or {}) do
+        if export.hides(layerInfo, layer, articulation, numberOf(later)) then
+            all = false
+        else
+            any = true
+        end
+    end
+    return any, all
+end
+
+-- The same across every articulation of a layer.
+function export.layerRowState(layerInfo, layer, articulationCount, targets)
+    local any, all = false, (articulationCount > 0 and #(targets or {}) > 0)
+    for articulation = 1, articulationCount do
+        local rowAny, rowAll = export.rowState(layerInfo, layer, articulation, targets)
+        if rowAny then any = true end
+        if not rowAll then all = false end
+    end
+    return any, all
+end
+
+-- And setting every articulation of a layer at once.
+function export.setLayerRow(layerInfo, layer, articulationCount, targets, hidden)
+    for articulation = 1, articulationCount do
+        layerInfo = export.setRow(layerInfo, layer, articulation, targets, hidden)
     end
     return layerInfo
 end
