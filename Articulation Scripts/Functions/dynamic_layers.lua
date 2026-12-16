@@ -16,6 +16,15 @@
 
 local export = {}
 
+-- A row with no title is not an articulation. The generator reserves no layer for one,
+-- so neither does this: otherwise the Creator counts a layer the script does not have,
+-- and every layer after it is numbered one too high -- which would point the whole
+-- arrangement at the wrong layers.
+local function isArticulation(info)
+    return type(info) == "table" and not info.isLane
+        and info.Title ~= nil and tostring(info.Title):match("%S") ~= nil
+end
+
 --------------------------------------------------------------------------------
 -- Reading the map
 --------------------------------------------------------------------------------
@@ -28,7 +37,7 @@ function export.layersFrom(tableInfo)
     local seen, order = {}, {}
     for row = 1, #(tableInfo or {}) do
         local info = tableInfo[row]
-        if type(info) == "table" and not info.isLane then
+        if isArticulation(info) then
             local layer = tonumber(info.Layer) or 1
             if not seen[layer] then
                 seen[layer] = { number = layer, articulations = {} }
@@ -208,7 +217,7 @@ function export.renumbering(tableInfo)
     local seen, order = {}, {}
     for row = 1, #(tableInfo or {}) do
         local info = tableInfo[row]
-        if type(info) == "table" and not info.isLane then
+        if isArticulation(info) then
             local layer = tonumber(info.Layer) or 1
             if not seen[layer] then
                 seen[layer] = true
@@ -241,7 +250,7 @@ function export.renumber(tableInfo, layerInfo)
 
     for row = 1, #(tableInfo or {}) do
         local info = tableInfo[row]
-        if type(info) == "table" and not info.isLane then
+        if isArticulation(info) then
             local layer = tonumber(info.Layer) or 1
             if map[layer] then info.Layer = map[layer] end
         end

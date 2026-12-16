@@ -1481,6 +1481,12 @@ local function loop()
         importArticulationSet(true, openJson)
     end
 
+    -- A layer's number is where it appears, counting from the top, so it is worked out
+    -- here rather than typed: adding a row, deleting one, or naming a layer all change it
+    -- at once. After the first pass there is nothing to move and this does nothing, so it
+    -- costs one walk of the rows.
+    layerInfo = dynamic_layers.renumber(tableInfo, layerInfo)
+
     saveScript = reaper.GetExtState("articulationMap", "saveScript")
     if saveScript and saveScript ~= "" then 
         reaper.DeleteExtState("articulationMap", "saveScript", true)
@@ -2919,6 +2925,47 @@ len > 0 ? (
                                 end
                             end
                             
+                            -- A layer's colour follows its number, unless someone has picked one.
+                            --
+                            -- Stored rather than worked out where it is drawn, because the generated script
+                            -- carries layerInfo as it stands and the surfaces read the colour back out of it.
+                            -- autoColor marks the ones assigned here, so they keep following the numbering
+                            -- while a colour picked in the popup stays where it was put. A colour already
+                            -- stored without that mark is left alone: a map written before this cannot say
+                            -- which of the two it was, and leaving it is the answer that changes nothing.
+                            function layerColorFor(layerNumber)
+                                if not layerInfo then layerInfo = {} end
+                                local info = layerInfo[layerNumber]
+                                if not info then info = {}; layerInfo[layerNumber] = info end
+                                if info.color == nil or info.autoColor then
+                                    info.color = colors[(layerNumber - 1) % 10 + 1]
+                                    info.autoColor = true
+                                end
+                                return info.color
+                            end
+
+                            -- Whether the selection is the whole of one layer and nothing else.
+                            --
+                            -- That is the case where there is nothing to move: the layer itself is what is
+                            -- being renamed, so it can be renamed as it is typed.
+                            function layerIsWhollySelected(layerNumber, rows)
+                                local any = false
+                                for r = 1, #(tableInfo or {}) do
+                                    local info = tableInfo[r]
+                                    if type(info) == "table" and not info.isLane
+                                        and info.Title ~= nil and tostring(info.Title):match("%S") then
+                                        local number = tonumber(info.Layer) or 1
+                                        if number == layerNumber then
+                                            any = true
+                                            if not rows[r] then return false end
+                                        elseif rows[r] then
+                                            return false
+                                        end
+                                    end
+                                end
+                                return any
+                            end
+
                             -- What a layer answers to in the Mappings table.
                             --
                             -- A layer with no name of its own is shown, and matched, by its number. So a map
@@ -2955,9 +3002,10 @@ len > 0 ? (
                                 if not layerInfo then layerInfo = {} end
                                 layerInfo[new] = layerInfo[new] or {}
                                 layerInfo[new].name = text
-                                if not layerInfo[new].color then
-                                    layerInfo[new].color = colors[(new - 1) % 10 + 1]
-                                end
+                                -- No colour: it follows the number, and the number is not settled until
+                                -- the rows have moved and been renumbered.
+                                layerInfo[new].color = nil
+                                layerInfo[new].autoColor = nil
                                 return new
                             end
 
@@ -2976,31 +3024,67 @@ len > 0 ? (
                                 local layerNumber = tonumber(tableInfo[row].Layer) or 1
                                 local shown = layerDisplayName(layerNumber)
 
-                                if not layerNameTyping then layerNameTyping = {} end
+                                -- Every row the name is going to apply to shows it as it is typed, so a
+                                -- selection changes together instead of one cell at a time. Not the cell
+                                -- being typed in: while that one is active the field owns what is in it.
+                                if layerNameEditing and layerNameEditing.id ~= id
+                                    and layerNameEditing.rows[row] then
+                                    shown = layerNameEditing.text
+                                end
+
                                 local ret, stringInput = reaper.ImGui_InputText(ctx, "##" .. id, shown,
                                     reaper.ImGui_InputTextFlags_AutoSelectAll())
-                                if ret then layerNameTyping[id] = stringInput end
+
+                                if ret then
+                                    local rows = { [row] = true }
+                                    for _, rowKey in ipairs(selectedArticulationsCountKeys) do
+                                        if not tableInfo[rowKey].isLane then rows[rowKey] = true end
+                                    end
+                                    -- Increment is an instruction to put the selected rows in successive
+                                    -- layers, so it is a move however much of a layer is selected.
+                                    local whole = modify ~= "Increment"
+                                        and layerIsWhollySelected(layerNumber, rows)
+                                    layerNameEditing = { id = id, text = stringInput, rows = rows,
+                                                         whole = whole }
+
+                                    -- Nothing to move, so the layer is renamed as it is typed, the same as
+                                    -- the Name field in the colour popup does it.
+                                    if whole then
+                                        local text = stringInput:match("^%s*(.-)%s*$")
+                                        if text ~= "" then
+                                            if not layerInfo then layerInfo = {} end
+                                            layerInfo[layerNumber] = layerInfo[layerNumber] or {}
+                                            layerInfo[layerNumber].name = text
+                                        end
+                                    end
+                                end
 
                                 if reaper.ImGui_IsItemDeactivatedAfterEdit(ctx) then
-                                    local typed = layerNameTyping[id]
-                                    layerNameTyping[id] = nil
-                                    local text = typed and typed:match("^%s*(.-)%s*$") or ""
-                                    if text ~= "" and text ~= shown then
-                                        local target = layerForName(text)
-                                        local counter = 0
-                                        for _, rowKey in ipairs(selectedArticulationsCountKeys) do
-                                            if not tableInfo[rowKey].isLane then
-                                                local number = target
-                                                if modify == "Increment" and #selectedArticulationsCountKeys > 1 then
-                                                    local step = (modifierSettings and modifierSettings.LayerIncrement) or 1
-                                                    number = target + math.floor(step * counter)
-                                                end
-                                                setNewTableValue(rowKey, "Layer", number)
-                                                counter = counter + 1
-                                            end
-                                        end
-                                        layerInfo = dynamic_layers.renumber(tableInfo, layerInfo)
+                                    local done = layerNameEditing
+                                    layerNameEditing = nil
+                                    if done and done.whole then
                                         undo_redo.commit({tableInfo, mapping})
+                                    elseif done then
+                                        -- Rows are moved only once the field is left: resolving as the name
+                                        -- is typed would start a layer for every prefix of it.
+                                        local text = done.text:match("^%s*(.-)%s*$")
+                                        if text ~= "" and text ~= shown then
+                                            local target = layerForName(text)
+                                            local counter = 0
+                                            for _, rowKey in ipairs(selectedArticulationsCountKeys) do
+                                                if not tableInfo[rowKey].isLane then
+                                                    local number = target
+                                                    if modify == "Increment" and #selectedArticulationsCountKeys > 1 then
+                                                        local step = (modifierSettings and modifierSettings.LayerIncrement) or 1
+                                                        number = target + math.floor(step * counter)
+                                                    end
+                                                    setNewTableValue(rowKey, "Layer", number)
+                                                    counter = counter + 1
+                                                end
+                                            end
+                                            layerInfo = dynamic_layers.renumber(tableInfo, layerInfo)
+                                            undo_redo.commit({tableInfo, mapping})
+                                        end
                                     end
                                 end
                             end
@@ -4268,8 +4352,7 @@ len > 0 ? (
                                                     
                                                     if not layerInfo then layerInfo = {} end
                                                     if not layerInfo[layerNumber] then layerInfo[layerNumber] = {} end
-                                                    if not layerInfo[layerNumber].color then layerInfo[layerNumber].color = colors[(layerNumber-1)%10 + 1] end 
-                                                    local layerColor = layerInfo[layerNumber].color
+                                                    local layerColor = layerColorFor(layerNumber)
                                                     local layerName = layerInfo[layerNumber].name or layerNumber
                                                     
                                                     modifyLayerName(id, row, column)
@@ -4305,6 +4388,8 @@ len > 0 ? (
                                                             col = col + 0x100000000
                                                             end 
                                                             layerInfo[layerNumber].color = col 
+                                            -- Picked, so it stops following the numbering.
+                                            layerInfo[layerNumber].autoColor = nil
                                                         end
                                                         if escape then
                                                             reaper.ImGui_CloseCurrentPopup(ctx)
