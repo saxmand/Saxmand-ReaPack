@@ -690,6 +690,9 @@ colorBlack = reaper.ImGui_ColorConvertDouble4ToU32(0.0,0,0,1)
 colorDarkGrey = reaper.ImGui_ColorConvertDouble4ToU32(0.2,0.2,0.2,1)
 colorGrey = theme.text_dim -- reaper.ImGui_ColorConvertDouble4ToU32(0.4,0.4,0.4,1)
 colorLightGrey = reaper.ImGui_ColorConvertDouble4ToU32(0.6,0.6,0.6,1)
+-- The bar behind the row the mouse is in. Lighter than colorDarkGrey, which at 0.2 is too
+-- near the row behind it to read as anything.
+colorRowHighlight = reaper.ImGui_ColorConvertDouble4ToU32(0.34,0.34,0.34,1)
 colorWhite = reaper.ImGui_ColorConvertDouble4ToU32(1, 1, 1,1)
 colorBlue = reaper.ImGui_ColorConvertDouble4ToU32(0.2, 0.2, 1,1)
 colorRed = reaper.ImGui_ColorConvertDouble4ToU32(1, 0.2, 0.2,1)
@@ -4780,11 +4783,12 @@ len > 0 ? (
                         end
 
                         -- The box at the right of the first column, for a whole row at once.
-                        local function dynamicLayerRowBox(id, any, all)
-                            reaper.ImGui_SameLine(ctx)
-                            -- a little air, so it reads as its own thing
-                            reaper.ImGui_Dummy(ctx, 10, 1)
-                            reaper.ImGui_SameLine(ctx)
+                        --
+                        -- Put at a fixed place in the cell rather than after the name, so the
+                        -- boxes of every row line up down the edge of the column. The column
+                        -- is made wide enough for the longest name and this besides.
+                        local function dynamicLayerRowBox(id, any, all, at)
+                            reaper.ImGui_SameLine(ctx, at)
                             return dynamicLayerBox(id, any, true, nil, any and not all)
                         end
 
@@ -4798,13 +4802,17 @@ len > 0 ? (
                         -- A bar behind a row's name, for the row the mouse is in. Drawn
                         -- before the text so the text lands on top of it.
                         local function dynamicLayerRowName(label, key, draw)
-                            if hoveredRowWas == key then
+                            local lit = (hoveredRowWas == key)
+                            if lit then
+                                -- across the rest of the column, not just the text, so the
+                                -- row reads as one thing all the way to its box
                                 local tx, ty = reaper.ImGui_GetCursorScreenPos(ctx)
-                                local tw, th = reaper.ImGui_CalcTextSize(ctx, label, 0, 0)
+                                local across = reaper.ImGui_GetContentRegionAvail(ctx) or 0
+                                local _, th = reaper.ImGui_CalcTextSize(ctx, label, 0, 0)
                                 reaper.ImGui_DrawList_AddRectFilled(draw_list,
-                                    tx - 3, ty - 1, tx + tw + 3, ty + th + 1, colorDarkGrey, 3)
+                                    tx - 4, ty - 2, tx + across, ty + th + 2, colorRowHighlight, 3)
                             end
-                            draw(label)
+                            draw(label, lit)
                         end
 
                         if not dynamicLayersCollapsed then dynamicLayersCollapsed = {} end
@@ -4977,17 +4985,23 @@ len > 0 ? (
                                 articulationsIn[layer.number] = names
                             end
 
-                            local firstWidth = textW("Layers")
+                            local namesWidth = textW("Layers")
                             for _, layer in ipairs(layers) do
-                                -- the colour button, the caret and the name
-                                firstWidth = math.max(firstWidth, 22 + textW(nameOf(layer.number)))
+                                -- the colour button and the name
+                                namesWidth = math.max(namesWidth, 22 + textW(nameOf(layer.number)))
                                 if not dynamicLayersCollapsed[layer.number] then
                                     for _, art in ipairs(layer.articulations) do
                                         local title = art.title ~= "" and art.title or ("(row " .. art.row .. ")")
-                                        firstWidth = math.max(firstWidth, textW("    " .. title))
+                                        namesWidth = math.max(namesWidth, textW("    " .. title))
                                     end
                                 end
                             end
+
+                            -- The row boxes line up down the edge of the column, so the column
+                            -- holds the longest name and that besides. Both come off the one
+                            -- number, or the boxes would sit over the names or past the edge.
+                            local rowBoxAt = namesWidth + 14
+                            local firstWidth = rowBoxAt + 16
 
                             if reaper.ImGui_BeginTable(ctx, 'dynamicLayersTable', #columns + 1, flags,
                                     0, dynamicLayersHeight) then
@@ -5057,7 +5071,10 @@ len > 0 ? (
                                     -- A layer with a lot of them is mostly in the way once it
                                     -- has been set up.
                                     dynamicLayerRowName(layerName, "layer:" .. layer.number,
-                                        function(text) reaper.ImGui_TextColored(ctx, colorGrey, text) end)
+                                        function(text, lit)
+                                            reaper.ImGui_TextColored(ctx,
+                                                lit and colorWhite or colorGrey, text)
+                                        end)
                                     if reaper.ImGui_IsItemHovered(ctx) then
                                         setToolTipFunc(collapsed
                                             and "Click to show this layer's articulations"
@@ -5071,7 +5088,7 @@ len > 0 ? (
                                         local rowAny, rowAll = dynamic_layers.layerRowState(
                                             layerInfo, layer.number, articulationCount, allowedList)
                                         local hoveredRow = dynamicLayerRowBox(
-                                            "##dlrow_" .. layer.number, rowAny, rowAll)
+                                            "##dlrow_" .. layer.number, rowAny, rowAll, rowBoxAt)
                                         if hoveredRow then
                                             dynamicLayersHoveredRow = "layer:" .. layer.number
                                         end
@@ -5145,14 +5162,20 @@ len > 0 ? (
                                             "    " .. (art.title ~= "" and art.title
                                                 or ("(row " .. art.row .. ")")),
                                             layer.number .. ":" .. articulation,
-                                            function(text) reaper.ImGui_Text(ctx, text) end)
+                                            function(text, lit)
+                                                if lit then
+                                                    reaper.ImGui_TextColored(ctx, colorWhite, text)
+                                                else
+                                                    reaper.ImGui_Text(ctx, text)
+                                                end
+                                            end)
 
                                         if #allowedList > 0 then
                                             local rowAny, rowAll = dynamic_layers.rowState(
                                                 layerInfo, layer.number, articulation, allowedList)
                                             local hoveredRow = dynamicLayerRowBox(
                                                 string.format("##dlrow_%d_%d", layer.number, articulation),
-                                                rowAny, rowAll)
+                                                rowAny, rowAll, rowBoxAt)
                                             if hoveredRow then
                                                 dynamicLayersHoveredRow = layer.number .. ":" .. articulation
                                             end
