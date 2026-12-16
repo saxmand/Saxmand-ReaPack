@@ -4775,8 +4775,10 @@ len > 0 ? (
                                 reaper.ImGui_TableNextRow(ctx, reaper.ImGui_TableRowFlags_Headers())
                                 for column = 0, #columns do
                                     reaper.ImGui_TableSetColumnIndex(ctx, column)
+                                    -- Parenthesised: the name comes back with more beside it,
+                                    -- and Lua would hand every one of them to TableHeader.
                                     reaper.ImGui_TableHeader(ctx,
-                                        reaper.ImGui_TableGetColumnName(ctx, column))
+                                        (reaper.ImGui_TableGetColumnName(ctx, column)))
                                     if column == 0 and reaper.ImGui_IsItemHovered(ctx) then
                                         local anyFolded = false
                                         for _, layer in ipairs(layers) do
