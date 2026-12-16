@@ -154,7 +154,13 @@ local function getArtNameFromSliders(track, artSliders, layerInfo)
 end
 
 
-local function updateSliderFromArticulation(track, articulation)
+-- wanted is the articulation the caller means, where it knows: the entry a surface was
+-- clicking, which carries the layer it is in.
+--
+-- A name can be in more than one layer -- Synchron's "Soft" is in three of them -- and
+-- matching on the name alone took whichever came first, so clicking one of them moved a
+-- different layer's slider. With the layer to go on there is no guessing.
+local function updateSliderFromArticulation(track, articulation, wanted)
     local triggerTables, triggerTableLayers, triggerTableKeys, artSliders, articulationNotFoundParam,
         _, layerInfo = readArticulationScript(track, name)
 
@@ -163,8 +169,10 @@ local function updateSliderFromArticulation(track, articulation)
         local existsInScript
         local isAToggle = false
         local isToggleOn = false
+        local wantedLayer = wanted and wanted.layer
         for i, art in ipairs(triggerTables) do
-            if art.articulation == articulation then
+            if art.articulation == articulation
+                and (not wantedLayer or art.layer == wantedLayer) then
                 local selectedArticulationIdx, artMin, artMax = reaper.TrackFX_GetParam(track,
                     artSliders[art.layer].fxNumber, artSliders[art.layer].param)
                 isAToggle = math.floor(artMax) == 0
@@ -188,18 +196,18 @@ local function updateSliderFromArticulation(track, articulation)
     end
 end
 
-local function updateSlidersOnAllTrack(articulation)
+local function updateSlidersOnAllTrack(articulation, wanted)
     for t = 0, reaper.CountSelectedTracks(0) - 1 do
         local track = reaper.GetSelectedTrack(0, t)
-        updateSliderFromArticulation(track, articulation)
+        updateSliderFromArticulation(track, articulation, wanted)
     end
 end
 
 -- Function to set notation text for selected notes
-local function setNotationText(take, articulation, allNotes, forceInsert)
+local function setNotationText(take, articulation, allNotes, forceInsert, wanted)
     local takeTrack = reaper.GetMediaItemTake_Track(take)
     local existsInScript, triggerTableLayers, artSliders, isAToggle, isToggleOn, layerInfo =
-        updateSliderFromArticulation(takeTrack, articulation)
+        updateSliderFromArticulation(takeTrack, articulation, wanted)
     -- After the sliders have been set, so this is the state the note is being named for.
     local shown = shownLayers(takeTrack, artSliders, layerInfo)
     
@@ -243,6 +251,22 @@ local function setNotationText(take, articulation, allNotes, forceInsert)
                                     end
                                     --newArtsTbl[layerIndex] = (not isAToggle or not isToggleOn) and articulation or ""
                                 else
+                                    -- The name sitting in this layer's own slot, before looking
+                                    -- anywhere else. The text is a list in layer order, so that
+                                    -- slot is this layer's -- and where a name is in more than
+                                    -- one layer, scanning the whole list found whichever came
+                                    -- first and gave this layer another layer's articulation.
+                                    local inOwnSlot = arts[layerIndex]
+                                    if inOwnSlot then
+                                        for _, art in ipairs(layer) do
+                                            if art.articulation == inOwnSlot and not art.live then
+                                                table.insert(newArtsTbl, inOwnSlot)
+                                                found = true
+                                                break
+                                            end
+                                        end
+                                    end
+                                    if not found then
                                     for artIndexInLayer, art in ipairs(layer) do
                                         for i, a in ipairs(arts) do
                                             if art.articulation == a and not art.live then
@@ -252,6 +276,7 @@ local function setNotationText(take, articulation, allNotes, forceInsert)
                                                 break
                                             end
                                         end
+                                    end
                                     end
                                     if not found then
                                         if #layer > 1 then
@@ -348,11 +373,11 @@ local function selectArticulationContaining(take, articulation)
     reaper.MIDI_Sort(take)
 end
 
-local function setNotationOrSelectNotes(take, articulation, allNotes, forceInsert)
+local function setNotationOrSelectNotes(take, articulation, allNotes, forceInsert, wanted)
     if shift and not forceInsert then
         selectArticulationContaining(take, articulation)
     else
-        setNotationText(take, articulation, allNotes, forceInsert)
+        setNotationText(take, articulation, allNotes, forceInsert, wanted)
     end
 end
 
@@ -577,7 +602,7 @@ function export.changeArticulation(art, articulation, focusIsOn, forceInsert, li
     end
 
     if focusIsOn == "track" then
-        updateSlidersOnAllTrack(articulation)
+        updateSlidersOnAllTrack(articulation, art)
     else
         --end
         -- Get the active MIDI editor
@@ -595,14 +620,14 @@ function export.changeArticulation(art, articulation, focusIsOn, forceInsert, li
                             local take = reaper.GetMediaItemTake(item, j)
                             if take and reaper.TakeIsMIDI(take) then
                                 -- MAYBE ENSURE THAT TAKE IS SELECTED
-                                setNotationOrSelectNotes(take, articulation, false, forceInsert)
+                                setNotationOrSelectNotes(take, articulation, false, forceInsert, art)
                             end
                         end
                     end
                 end
             else
                 local editor_take = reaper.MIDIEditor_GetTake(midiEditor)
-                setNotationOrSelectNotes(editor_take, articulation, false, forceInsert)
+                setNotationOrSelectNotes(editor_take, articulation, false, forceInsert, art)
             end
             -- if activeTake then
             -- Run the function to set notation text for selected notes
