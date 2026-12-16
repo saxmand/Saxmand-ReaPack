@@ -193,6 +193,85 @@ function export.visible(layers, selected, stored)
     return shown
 end
 
+--------------------------------------------------------------------------------
+-- Numbering
+--------------------------------------------------------------------------------
+
+-- A layer's number is where it first appears, counting from the top.
+--
+-- This is what lets the Mappings table hold a layer's NAME: the number stops being
+-- something to type and becomes something that follows from the order of the rows.
+--
+-- Returns old -> new, and whether anything actually moves. Counted over the same rows
+-- layersFrom uses, so the Creator's tabs and this agree on what the layers are.
+function export.renumbering(tableInfo)
+    local seen, order = {}, {}
+    for row = 1, #(tableInfo or {}) do
+        local info = tableInfo[row]
+        if type(info) == "table" and not info.isLane then
+            local layer = tonumber(info.Layer) or 1
+            if not seen[layer] then
+                seen[layer] = true
+                order[#order + 1] = layer
+            end
+        end
+    end
+    local map, moved = {}, false
+    for new, old in ipairs(order) do
+        map[old] = new
+        if old ~= new then moved = true end
+    end
+    return map, moved
+end
+
+-- Applies a renumbering to the rows and to the stored arrangement.
+--
+-- The arrangement is keyed by layer number on both sides --
+-- layerInfo[layer].hides[articulation][later] -- so both have to move. It is rebuilt
+-- rather than moved in place, because a layer's new number can be one another layer is
+-- still sitting on.
+--
+-- A layer no row mentions any more is dropped. Keeping it would mean its name and colour
+-- reappearing later on an unrelated layer that happened to take its number.
+--
+-- Returns the new layerInfo and whether anything moved.
+function export.renumber(tableInfo, layerInfo)
+    local map, moved = export.renumbering(tableInfo)
+    if not moved then return layerInfo, false end
+
+    for row = 1, #(tableInfo or {}) do
+        local info = tableInfo[row]
+        if type(info) == "table" and not info.isLane then
+            local layer = tonumber(info.Layer) or 1
+            if map[layer] then info.Layer = map[layer] end
+        end
+    end
+
+    local renumbered = {}
+    for old, entry in pairs(layerInfo or {}) do
+        local new = map[tonumber(old)]
+        if new and type(entry) == "table" then
+            local copy = {}
+            for key, value in pairs(entry) do
+                if key ~= "hides" then copy[key] = value end
+            end
+            if type(entry.hides) == "table" then
+                copy.hides = {}
+                for articulation, laterLayers in pairs(entry.hides) do
+                    local remapped = {}
+                    for later, hidden in pairs(laterLayers) do
+                        local newLater = map[tonumber(later)]
+                        if newLater then remapped[newLater] = hidden end
+                    end
+                    copy.hides[articulation] = remapped
+                end
+            end
+            renumbered[new] = copy
+        end
+    end
+    return renumbered, true
+end
+
 -- The layers an articulation is allowed to speak about: the ones after it.
 function export.laterThan(layers, layerNumber)
     local later = {}

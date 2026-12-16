@@ -2919,6 +2919,92 @@ len > 0 ? (
                                 end
                             end
                             
+                            -- What a layer answers to in the Mappings table.
+                            --
+                            -- A layer with no name of its own is shown, and matched, by its number. So a map
+                            -- written before layers could be named reads exactly as it did, and typing "2"
+                            -- still puts a row in layer 2.
+                            function layerDisplayName(layerNumber)
+                                local info = layerInfo and layerInfo[layerNumber]
+                                local name = info and info.name
+                                if type(name) == "string" and name ~= "" then return name end
+                                return tostring(layerNumber)
+                            end
+
+                            -- The layer a typed name means: the one that already answers to it, or a new one.
+                            --
+                            -- A new layer is put after the last number in use and renumbered into place
+                            -- afterwards, so its number is where it ends up in the table rather than when it
+                            -- was made.
+                            function layerForName(text)
+                                local layers = dynamic_layers.layersFrom(tableInfo)
+                                for _, layer in ipairs(layers) do
+                                    if layerDisplayName(layer.number) == text then return layer.number end
+                                end
+
+                                local highest = 0
+                                for _, layer in ipairs(layers) do
+                                    if layer.number > highest then highest = layer.number end
+                                end
+                                for key in pairs(layerInfo or {}) do
+                                    local number = tonumber(key)
+                                    if number and number > highest then highest = number end
+                                end
+
+                                local new = highest + 1
+                                if not layerInfo then layerInfo = {} end
+                                layerInfo[new] = layerInfo[new] or {}
+                                layerInfo[new].name = text
+                                if not layerInfo[new].color then
+                                    layerInfo[new].color = colors[(new - 1) % 10 + 1]
+                                end
+                                return new
+                            end
+
+                            -- The Layer cell: the layer's name, not its number.
+                            --
+                            -- Typing a name another layer already answers to moves the row into that layer;
+                            -- typing anything else starts one. A layer that had a single row therefore reads
+                            -- as a rename, since the layer it leaves behind has nothing in it and goes. To
+                            -- rename a layer that has several rows, use the Name field in the colour popup,
+                            -- which renames the layer itself and so every row carrying it.
+                            --
+                            -- Taken up when the field is left rather than on each keystroke: resolving as the
+                            -- user types would start a layer for every prefix of the name.
+                            function modifyLayerName(id, row, column)
+                                if not tableInfo[row] then tableInfo[row] = {} end
+                                local layerNumber = tonumber(tableInfo[row].Layer) or 1
+                                local shown = layerDisplayName(layerNumber)
+
+                                if not layerNameTyping then layerNameTyping = {} end
+                                local ret, stringInput = reaper.ImGui_InputText(ctx, "##" .. id, shown,
+                                    reaper.ImGui_InputTextFlags_AutoSelectAll())
+                                if ret then layerNameTyping[id] = stringInput end
+
+                                if reaper.ImGui_IsItemDeactivatedAfterEdit(ctx) then
+                                    local typed = layerNameTyping[id]
+                                    layerNameTyping[id] = nil
+                                    local text = typed and typed:match("^%s*(.-)%s*$") or ""
+                                    if text ~= "" and text ~= shown then
+                                        local target = layerForName(text)
+                                        local counter = 0
+                                        for _, rowKey in ipairs(selectedArticulationsCountKeys) do
+                                            if not tableInfo[rowKey].isLane then
+                                                local number = target
+                                                if modify == "Increment" and #selectedArticulationsCountKeys > 1 then
+                                                    local step = (modifierSettings and modifierSettings.LayerIncrement) or 1
+                                                    number = target + math.floor(step * counter)
+                                                end
+                                                setNewTableValue(rowKey, "Layer", number)
+                                                counter = counter + 1
+                                            end
+                                        end
+                                        layerInfo = dynamic_layers.renumber(tableInfo, layerInfo)
+                                        undo_redo.commit({tableInfo, mapping})
+                                    end
+                                end
+                            end
+
                             function modifyVelocity(id, columnName, row, column, min, max, itemWidth, lane, defaultModifyType)
                                 local prefix
                                 local modify
@@ -4186,11 +4272,7 @@ len > 0 ? (
                                                     local layerColor = layerInfo[layerNumber].color
                                                     local layerName = layerInfo[layerNumber].name or layerNumber
                                                     
-                                                    if modify == "Increment" then
-                                                        modifyIncrement(id, columnName, row, column, false, false, 1, 99, 1, 1)
-                                                    else -- modify == "Increment" 
-                                                        modifyIncrement(id, columnName, row, column, true, false, 1, 99, 1, 1)
-                                                    end
+                                                    modifyLayerName(id, row, column)
                                                         
                                                     local w, h = reaper.ImGui_GetItemRectSize(ctx)
                                                     local x, y = reaper.ImGui_GetItemRectMin(ctx)
