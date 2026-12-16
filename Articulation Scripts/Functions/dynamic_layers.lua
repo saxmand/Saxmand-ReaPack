@@ -341,10 +341,14 @@ end
 --
 -- Not simply "the next step", because a step can run through the middle of an earlier one.
 -- Take Type:1, Type:2, XF vibrato:1, Type:3, Vibrato:1, Vibrato:2, XF vibrato:2 -- XF
--- vibrato is threaded through Type. Type as a step ends at Type:3, and the step after that
--- is Vibrato, so Type:3 reaches Vibrato and no XF vibrato at all. Type:1 and Type:2 still
--- reach the XF vibrato:1 sitting between them and Type:3, because it is simply one of the
--- layers between them and the end of the next step.
+-- vibrato is threaded through Type and runs past Vibrato.
+--
+-- A step is placed by where it ENDS, not where it begins, so the order here is Type (ends
+-- at Type:3), Vibrato, XF vibrato -- XF vibrato is the last step because its last layer is
+-- the last in the table, whatever position its first one took. So Type:3 reaches Vibrato
+-- and no XF vibrato at all, while Type:1 and Type:2 still reach the XF vibrato:1 sitting
+-- between them and Type:3, that being simply one of the layers between them and the end of
+-- the next step. And Vibrato reaches XF vibrato, rather than falling off the end.
 --
 -- The layers of a layer's own step are in the range too; the caller drops them, since one
 -- face of a set never speaks about another whatever this says.
@@ -375,12 +379,12 @@ function export.oneDimensionalTargets(layers, groups, layerNumber)
     local mySpan = spans[index]
     if not mySpan or not mySpan.last then return {} end
 
-    -- the first step that begins after this one ends; nothing after it is reached
+    -- The step that ends soonest after this one ends. Nothing past it is reached, and a
+    -- step with nothing ending after it is the last one and reaches nothing.
     local limit
     for _, span in ipairs(spans) do
-        if span.first and span.first > mySpan.last then
-            limit = span.last
-            break
+        if span.last and span.last > mySpan.last then
+            if not limit or span.last < limit then limit = span.last end
         end
     end
     if not limit then return {} end
