@@ -53,8 +53,9 @@ end
 -- of the Creator reads it.
 --
 -- longestValues is { ColumnName = { "value", ... } } for the columns that size themselves
--- to what they hold. Leaving it out gives every column the width it had before.
-function export.getTableSizes(fontSize, tableSizeTitle, tableSizeGroup, longestValues)
+-- to what they hold, and longestPadding is what a field puts around its text. Leaving them
+-- out gives every column the width it had before.
+function export.getTableSizes(fontSize, tableSizeTitle, tableSizeGroup, longestValues, longestPadding)
     local function measure(text)
         return (reaper.ImGui_CalcTextSize(ctx, text, 0, 0))
     end
@@ -62,7 +63,7 @@ function export.getTableSizes(fontSize, tableSizeTitle, tableSizeGroup, longestV
         return math.ceil(fontSize / 100 * n)
     end
     local settings = { tableSizeTitle = tableSizeTitle, tableSizeGroup = tableSizeGroup,
-                       longestValues = longestValues }
+                       longestValues = longestValues, longestPadding = longestPadding }
 
     local tableSizes = {}
     for _, entry in ipairs(features.list) do

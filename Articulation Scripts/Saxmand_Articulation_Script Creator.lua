@@ -3935,9 +3935,11 @@ len > 0 ? (
                             ------------------------------------------------------------------------------------------
                             ------------------------------------------------------------------------------------------
                             
+                            -- Both sides of the text, since the field pads each of them.
+                            local framePadX = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding())
                             tableWidth, tableSizes = mapping_handling.getTableSizes(appSettings.fontSize,
                                 appSettings.tableSizeTitle, appSettings.tableSizeGroup,
-                                longestColumnValues())
+                                longestColumnValues(), math.ceil((framePadX or 0) * 2))
                             
                     
                             tableWidth = tableWidth + ((#mappingType - 1) * 13) + (tableSizes.Play + 9) +20--+ 10 --+ 26-- + 24 + 24
@@ -4608,7 +4610,7 @@ len > 0 ? (
                         -- the first box answered, the drag was already over. This reserves
                         -- the space, draws the box, and says whether the mouse is over it,
                         -- leaving the clicking to the caller -- which acts on mouse down.
-                        local function dynamicLayerBox(id, ticked, grey)
+                        local function dynamicLayerBox(id, ticked, grey, border, partial)
                             local size = 16
                             local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
                             reaper.ImGui_InvisibleButton(ctx, id, size, size)
@@ -4620,17 +4622,64 @@ len > 0 ? (
                                 reaper.ImGui_HoveredFlags_AllowWhenBlockedByActiveItem())
                             local frame = hovered and colorDarkGrey or colorBlack
                             reaper.ImGui_DrawList_AddRectFilled(draw_list, x, y, x + size, y + size, frame, 3)
-                            -- The layer's own box is drawn dimmer throughout, so it reads as
-                            -- a summary of the column rather than another thing to set.
+                            -- The border is the layer's own colour, so the rows belonging to
+                            -- one layer read as a block. The layer's own box is drawn dimmer
+                            -- throughout, so it reads as a summary of the column rather than
+                            -- another thing to set.
                             reaper.ImGui_DrawList_AddRect(draw_list, x, y, x + size, y + size,
-                                grey and colorDarkGrey or colorLightGrey, 3)
+                                border or (grey and colorDarkGrey or colorLightGrey), 3)
                             if ticked then
                                 local mark = grey and colorGrey or colorWhite
-                                reaper.ImGui_DrawList_AddRectFilled(draw_list,
-                                    x + 4, y + 4, x + size - 4, y + size - 4, mark, 2)
+                                if partial then
+                                    -- Half the square, cut corner to corner: some of the
+                                    -- articulations in this layer show the column and some
+                                    -- of them do not.
+                                    reaper.ImGui_DrawList_AddTriangleFilled(draw_list,
+                                        x + 4, y + 4, x + size - 4, y + 4, x + 4, y + size - 4, mark)
+                                else
+                                    reaper.ImGui_DrawList_AddRectFilled(draw_list,
+                                        x + 4, y + 4, x + size - 4, y + size - 4, mark, 2)
+                                end
                             end
                             return hovered
                         end
+
+                        -- The layer's colour, next to its name, and a picker behind it.
+                        local function dynamicLayerColorButton(id, layerNumber)
+                            local size = 14
+                            local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
+                            reaper.ImGui_InvisibleButton(ctx, id, size + 4, size)
+                            local hovered = reaper.ImGui_IsItemHovered(ctx)
+                            local color = layerColorFor(layerNumber)
+                            reaper.ImGui_DrawList_AddRectFilled(draw_list, x, y + 1, x + size, y + size + 1,
+                                color, 4)
+                            if hovered then
+                                reaper.ImGui_DrawList_AddRect(draw_list, x, y + 1, x + size, y + size + 1,
+                                    colorWhite, 4)
+                                setToolTipFunc("Colour of this layer")
+                            end
+                            if hovered and mouseRelease then
+                                reaper.ImGui_OpenPopup(ctx, "dlcolor" .. id)
+                            end
+                            if reaper.ImGui_BeginPopup(ctx, "dlcolor" .. id) then
+                                reaper.ImGui_TextColored(ctx, colorGrey, "Color:")
+                                local ret, col = reaper.ImGui_ColorPicker4(ctx, "##dlcol" .. id, color,
+                                    reaper.ImGui_ColorEditFlags_PickerHueWheel() |
+                                    reaper.ImGui_ColorEditFlags_AlphaBar())
+                                if ret and col then
+                                    if col < 0 then col = col + 0x100000000 end
+                                    layerInfo[layerNumber] = layerInfo[layerNumber] or {}
+                                    layerInfo[layerNumber].color = col
+                                    -- Picked, so it stops following the numbering.
+                                    layerInfo[layerNumber].autoColor = nil
+                                end
+                                if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+                                reaper.ImGui_EndPopup(ctx)
+                            end
+                            return color
+                        end
+
+                        if not dynamicLayersCollapsed then dynamicLayersCollapsed = {} end
 
                         -- A tick can be dragged across the boxes that follow it. The value
                         -- being applied is the one the first box was set to, and it lasts
@@ -4662,16 +4711,63 @@ len > 0 ? (
                             -- the way the mappings table does, so they are never pushed off.
                             local dynamicLayersHeight = math.max(60,
                                 (windowH or 0) - reaper.ImGui_GetCursorPosY(ctx) - (bottomRowSpace() + 10))
+                            -- Every column is as wide as the longest thing in it, so a name
+                            -- is never cut off and a short one takes no more room than it
+                            -- needs. A collapsed layer's articulations are not on screen, so
+                            -- they are not measured either.
+                            local function textW(text)
+                                return (reaper.ImGui_CalcTextSize(ctx, text, 0, 0))
+                            end
+                            local cellPad = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding())
+                            local pad = math.ceil((cellPad or 4) * 2) + 4
+                            local nameOf = function(number)
+                                local info = layerInfo and (layerInfo[number] or layerInfo[tostring(number)])
+                                return (info and info.name) or ("Layer " .. number)
+                            end
+
+                            -- What each layer holds, for the tooltips. A box says whether a
+                            -- layer gets through; this says what that layer is, which is the
+                            -- one thing the table never shows -- the column heading gives the
+                            -- name and a folded layer gives nothing at all.
+                            local articulationsIn = {}
+                            for _, layer in ipairs(layers) do
+                                local names = {}
+                                for _, art in ipairs(layer.articulations) do
+                                    if #names == 15 then
+                                        names[#names + 1] = "and " ..
+                                            (#layer.articulations - 15) .. " more"
+                                        break
+                                    end
+                                    names[#names + 1] = art.title ~= "" and art.title
+                                        or ("(row " .. art.row .. ")")
+                                end
+                                articulationsIn[layer.number] = #names > 0
+                                    and ("\n" .. table.concat(names, "\n")) or ""
+                            end
+
+                            local firstWidth = textW("Articulation")
+                            for _, layer in ipairs(layers) do
+                                -- the colour button, the caret and the name
+                                firstWidth = math.max(firstWidth, 22 + textW("v  " .. nameOf(layer.number)))
+                                if not dynamicLayersCollapsed[layer.number] then
+                                    for _, art in ipairs(layer.articulations) do
+                                        local title = art.title ~= "" and art.title or ("(row " .. art.row .. ")")
+                                        firstWidth = math.max(firstWidth, textW("    " .. title))
+                                    end
+                                end
+                            end
+
                             if reaper.ImGui_BeginTable(ctx, 'dynamicLayersTable', #columns + 1, flags,
                                     0, dynamicLayersHeight) then
                                 reaper.ImGui_TableSetupScrollFreeze(ctx, 1, 1)
                                 reaper.ImGui_TableSetupColumn(ctx, "Articulation",
-                                    reaper.ImGui_TableColumnFlags_WidthFixed(), 220)
+                                    reaper.ImGui_TableColumnFlags_WidthFixed(), firstWidth + pad)
                                 for _, layer in ipairs(columns) do
-                                    local info = layerInfo and (layerInfo[layer.number] or layerInfo[tostring(layer.number)])
-                                    local heading = (info and info.name) or ("Layer " .. layer.number)
+                                    local heading = nameOf(layer.number)
+                                    -- Never narrower than the box it has to hold.
                                     reaper.ImGui_TableSetupColumn(ctx, heading,
-                                        reaper.ImGui_TableColumnFlags_WidthFixed(), 90)
+                                        reaper.ImGui_TableColumnFlags_WidthFixed(),
+                                        math.max(textW(heading), 16) + pad)
                                 end
                                 reaper.ImGui_TableHeadersRow(ctx)
 
@@ -4682,34 +4778,77 @@ len > 0 ? (
                                     local layerName = (info and info.name) or ("Layer " .. layer.number)
                                     local articulationCount = #layer.articulations
 
+                                    local collapsed = dynamicLayersCollapsed[layer.number]
+
                                     reaper.ImGui_TableNextRow(ctx)
                                     reaper.ImGui_TableSetColumnIndex(ctx, 0)
-                                    reaper.ImGui_TextColored(ctx, colorGrey, layerName)
+                                    local layerColor = dynamicLayerColorButton(
+                                        "_" .. layer.number, layer.number)
+                                    reaper.ImGui_SameLine(ctx)
+                                    -- Clicking the name folds the layer's articulations away.
+                                    -- A layer with a lot of them is mostly in the way once it
+                                    -- has been set up.
+                                    reaper.ImGui_TextColored(ctx, colorGrey,
+                                        (collapsed and "> " or "v ") .. layerName)
+                                    if reaper.ImGui_IsItemHovered(ctx) then
+                                        setToolTipFunc(collapsed
+                                            and "Click to show this layer's articulations"
+                                            or "Click to fold this layer's articulations away")
+                                        if mouseRelease then
+                                            dynamicLayersCollapsed[layer.number] = not collapsed
+                                        end
+                                    end
 
                                     -- The layer's own box, for the whole column at once. It
-                                    -- reads as on while any one articulation shows the layer,
-                                    -- so it says "something here gets through" rather than
-                                    -- "all of them do". Drawn grey to keep it apart from the
+                                    -- is on while any one articulation shows the layer, and
+                                    -- half filled while only some of them do, so the three
+                                    -- answers -- all, some, none -- are told apart at a
+                                    -- glance. Drawn grey to keep it apart from the
                                     -- articulation boxes under it.
                                     for column, target in ipairs(columns) do
                                         reaper.ImGui_TableSetColumnIndex(ctx, column)
                                         if target.number > layer.number and articulationCount > 0 then
                                             local anyShows = dynamic_layers.anyShows(
                                                 layerInfo, layer.number, articulationCount, target.number)
+                                            local allShow = dynamic_layers.allShow(
+                                                layerInfo, layer.number, articulationCount, target.number)
                                             local hoveredAll = dynamicLayerBox(
                                                 string.format("##dlall_%d_%d", layer.number, target.number),
-                                                anyShows, true)
+                                                anyShows, true, layerColor, anyShows and not allShow)
                                             if hoveredAll and mouseDown then
                                                 layerInfo = dynamic_layers.setLayer(layerInfo,
                                                     layer.number, articulationCount, target.number, anyShows)
+                                                -- and that value follows the mouse from here,
+                                                -- the same as it does from an articulation box
+                                                dynamicLayersPainting = true
+                                                dynamicLayersPaintTo = anyShows
+                                            elseif dynamicLayersPainting and hoveredAll then
+                                                -- Already there if every articulation agrees
+                                                -- with what is being painted; checked so a drag
+                                                -- over an untouched layer writes nothing.
+                                                local already
+                                                if dynamicLayersPaintTo then
+                                                    already = not anyShows
+                                                else
+                                                    already = allShow
+                                                end
+                                                if not already then
+                                                    layerInfo = dynamic_layers.setLayer(layerInfo,
+                                                        layer.number, articulationCount, target.number,
+                                                        dynamicLayersPaintTo)
+                                                end
                                             end
-                                            setToolTipFunc(anyShows
-                                                and "Something in this layer shows layer " .. target.number .. " -- click to hide it for all of them"
-                                                or "Nothing in this layer shows layer " .. target.number .. " -- click to show it for all of them")
+                                            local targetName = nameOf(target.number)
+                                            setToolTipFunc((not anyShows
+                                                and ("Nothing in this layer shows " .. targetName .. " -- click to show it for all of them")
+                                                or (allShow
+                                                    and ("Everything in this layer shows " .. targetName .. " -- click to hide it for all of them")
+                                                    or ("Some of this layer shows " .. targetName .. " -- click to hide it for all of them")))
+                                                .. articulationsIn[target.number])
                                         end
                                     end
 
-                                    for articulation, art in ipairs(layer.articulations) do
+                                    for articulation, art in ipairs(collapsed and {} or layer.articulations) do
                                         reaper.ImGui_TableNextRow(ctx)
                                         reaper.ImGui_TableSetColumnIndex(ctx, 0)
                                         reaper.ImGui_Text(ctx, "    " ..
@@ -4723,7 +4862,15 @@ len > 0 ? (
                                                 local hovered = dynamicLayerBox(
                                                     string.format("##dl_%d_%d_%d",
                                                         layer.number, articulation, target.number),
-                                                    not hidden, false)
+                                                    not hidden, false, layerColor)
+
+                                                -- Not gated on hovered: SetItemTooltip shows
+                                                -- it only for the item the mouse is over, the
+                                                -- same as the layer box above does it.
+                                                setToolTipFunc((hidden
+                                                    and (art.title .. " hides " .. nameOf(target.number))
+                                                    or (art.title .. " shows " .. nameOf(target.number)))
+                                                    .. articulationsIn[target.number])
 
                                                 if hovered and mouseDown then
                                                     if cmd and shift then
@@ -4755,6 +4902,32 @@ len > 0 ? (
                                         end
                                     end
                                 end
+
+                                -- Running into the edge of the table while dragging scrolls
+                                -- it, so a drag can reach past what is on screen. The speed is
+                                -- the square of how far into the margin the mouse has come, so
+                                -- it starts gently -- near enough to the edge to be deliberate
+                                -- and still slow -- and only runs away at the very edge.
+                                if dynamicLayersPainting then
+                                    local wx, wy = reaper.ImGui_GetWindowPos(ctx)
+                                    local ww, wh = reaper.ImGui_GetWindowSize(ctx)
+                                    local mx, my = reaper.ImGui_GetMousePos(ctx)
+                                    local margin, fastest = 48, 24
+                                    local function push(distance)
+                                        if distance >= margin then return 0 end
+                                        local into = (margin - math.max(distance, 0)) / margin
+                                        return fastest * into * into
+                                    end
+                                    local dx = push(mx - wx) - push((wx + ww) - mx)
+                                    local dy = push(my - wy) - push((wy + wh) - my)
+                                    if dx ~= 0 then
+                                        reaper.ImGui_SetScrollX(ctx, reaper.ImGui_GetScrollX(ctx) - dx)
+                                    end
+                                    if dy ~= 0 then
+                                        reaper.ImGui_SetScrollY(ctx, reaper.ImGui_GetScrollY(ctx) - dy)
+                                    end
+                                end
+
                                 reaper.ImGui_EndTable(ctx)
                             end
 

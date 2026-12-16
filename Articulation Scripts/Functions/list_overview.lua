@@ -417,6 +417,18 @@ function export.listOverviewSurface(focusIsOn, popup)
         local dynamicLayersVisible = dynamic_layers.visible(
             dynamicLayersList, dynamicLayersSelected, articulationLayerInfo)
 
+        -- What a layer is called here. The script carries the name given in the Creator, so
+        -- the surface says the same thing the table does; a layer that was never named has
+        -- only its number to go by. Keys can come back as either, since they went through
+        -- json on the way.
+        local function layerTitle(number)
+            local info = articulationLayerInfo
+                and (articulationLayerInfo[number] or articulationLayerInfo[tostring(number)])
+            local name = info and info.name
+            if type(name) == "string" and name ~= "" then return name end
+            return "Layer " .. number
+        end
+
         for layerNumber, layer in ipairs(triggerTableLayers) do 
             -- A layer an earlier articulation hides is not drawn at all.
             if dynamicLayersVisible[layerNumber] then
@@ -433,7 +445,7 @@ function export.listOverviewSurface(focusIsOn, popup)
                         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderActive(), 0x000000FF)
                     
                         reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_SelectableTextAlign(), isLayerCollabsed and 0 or 0.5, 0) 
-                        local layerName = "Layer " .. layerNumber .. (isLayerCollabsed and (": " .. ((artSelected and artSelected[layerNumber] and layer[artSelected[layerNumber] + 1]) and layer[artSelected[layerNumber] + 1].articulation or "")) or "")
+                        local layerName = layerTitle(layerNumber) .. (isLayerCollabsed and (": " .. ((artSelected and artSelected[layerNumber] and layer[artSelected[layerNumber] + 1]) and layer[artSelected[layerNumber] + 1].articulation or "")) or "")
                         if isLive then layerName = "Live triggers" end
                         if reaper.ImGui_Selectable(ctx,layerName, true, selectflag) then 
                             reaper.TrackFX_SetParam(track, fxNumber, artSliders[layerNumber].param + 1, layerCollabsed[layerNumber] and 0 or 1)                         

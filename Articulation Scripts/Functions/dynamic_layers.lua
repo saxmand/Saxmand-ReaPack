@@ -154,6 +154,17 @@ function export.anyShows(layerInfo, layer, articulationCount, later)
     return false
 end
 
+-- Whether EVERY articulation of a layer shows a later one. With anyShows, this is what
+-- tells "all of them" from "some of them", which the layer's own box is drawn differently
+-- for.
+function export.allShow(layerInfo, layer, articulationCount, later)
+    if articulationCount < 1 then return false end
+    for articulation = 1, articulationCount do
+        if export.hides(layerInfo, layer, articulation, later) then return false end
+    end
+    return true
+end
+
 -- One later layer shown by a single articulation of a layer and by none of the others:
 -- the column's answer to only(), which does the same along a row.
 function export.onlyArticulation(layerInfo, layer, articulationCount, keep, later)

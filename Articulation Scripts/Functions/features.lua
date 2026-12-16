@@ -42,7 +42,8 @@ export.groups = {
 --   { longest = n }       at least as wide as the widest value the column holds, plus
 --                         n for whatever is drawn beside the field, and never narrower
 --                         than sample. The values are handed to widthOf, because this
---                         file knows what a column is and not what is in it.
+--                         file knows what a column is and not what is in it, and so is
+--                         the padding a field puts around its text.
 export.list = {
     { key = "Group",  group = "identity", order = 110, width = { setting = "tableSizeGroup" },
       pinned = true,
@@ -590,8 +591,12 @@ function export.widthOf(columnName, measure, scale, settings)
         -- A floor, not a replacement: a column with nothing in it stays the width it
         -- has always been, and one value longer than that is what widens it.
         local held = (settings or {}).longestValues
+        -- The value is measured as text, but it is shown inside a field that pads both
+        -- sides of it, and the column has to hold the field: without this the name is a
+        -- padding's worth too long for the space and the end of it is cut off.
+        local pad = (settings or {}).longestPadding or 0
         for _, value in ipairs(held and held[columnName] or {}) do
-            local measured = measure(value) + width.longest
+            local measured = measure(value) + width.longest + pad
             if measured > size then size = measured end
         end
     end
