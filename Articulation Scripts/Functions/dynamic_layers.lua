@@ -23,6 +23,10 @@ local export = {}
 local function isArticulation(info)
     return type(info) == "table" and not info.isLane
         and info.Title ~= nil and tostring(info.Title):match("%S") ~= nil
+        -- A live articulation goes in a layer of its own, past the others, so it is not
+        -- one of these: counting it here would number every articulation after it one too
+        -- high as far as the generated script is concerned.
+        and info.LiveArticulation ~= "Live"
 end
 
 --------------------------------------------------------------------------------
