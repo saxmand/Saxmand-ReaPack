@@ -160,6 +160,27 @@ end
 -- A name can be in more than one layer -- Synchron's "Soft" is in three of them -- and
 -- matching on the name alone took whichever came first, so clicking one of them moved a
 -- different layer's slider. With the layer to go on there is no guessing.
+-- The script's layers in order, as dynamic_layers wants them.
+local function layerListOf(triggerTableLayers)
+    local list = {}
+    for number = 1, #(triggerTableLayers or {}) do
+        if triggerTableLayers[number] then list[#list + 1] = { number = number } end
+    end
+    return list
+end
+
+-- Where a name sits in one layer. Asked of that layer alone, which is what keeps a name
+-- that is in several layers from being taken for the wrong one.
+local function nameFinderFor(triggerTableLayers)
+    return function(layerNumber, name)
+        if name == nil then return nil end
+        for index, art in ipairs((triggerTableLayers or {})[layerNumber] or {}) do
+            if not art.live and art.articulation == name then return index end
+        end
+        return nil
+    end
+end
+
 local function updateSliderFromArticulation(track, articulation, wanted)
     local triggerTables, triggerTableLayers, triggerTableKeys, artSliders, articulationNotFoundParam,
         _, layerInfo = readArticulationScript(track, name)
@@ -239,6 +260,11 @@ local function setNotationText(take, articulation, allNotes, forceInsert, wanted
                                 end
                             end
                         end ]]
+                        -- Read once for the whole rebuild, off the text as it stands.
+                        local wasOn = dynamic_layers.readParts(
+                            layerListOf(triggerTableLayers), arts, layerInfo,
+                            nameFinderFor(triggerTableLayers))
+
                         local newArtsTbl = {}
                         for layerIndex, layer in ipairs(triggerTableLayers) do
                             -- A layer the rules have switched off is left out of the name
@@ -251,32 +277,18 @@ local function setNotationText(take, articulation, allNotes, forceInsert, wanted
                                     end
                                     --newArtsTbl[layerIndex] = (not isAToggle or not isToggleOn) and articulation or ""
                                 else
-                                    -- The name sitting in this layer's own slot, before looking
-                                    -- anywhere else. The text is a list in layer order, so that
-                                    -- slot is this layer's -- and where a name is in more than
-                                    -- one layer, scanning the whole list found whichever came
-                                    -- first and gave this layer another layer's articulation.
-                                    local inOwnSlot = arts[layerIndex]
-                                    if inOwnSlot then
-                                        for _, art in ipairs(layer) do
-                                            if art.articulation == inOwnSlot and not art.live then
-                                                table.insert(newArtsTbl, inOwnSlot)
-                                                found = true
-                                                break
-                                            end
-                                        end
-                                    end
-                                    if not found then
-                                    for artIndexInLayer, art in ipairs(layer) do
-                                        for i, a in ipairs(arts) do
-                                            if art.articulation == a and not art.live then
-                                                table.insert(newArtsTbl, a)
-                                                --newArtsTbl[layerIndex] = a
-                                                found = true
-                                                break
-                                            end
-                                        end
-                                    end
+                                    -- What this layer was on, according to the text as it
+                                    -- stands. Which part of the text belongs to which layer is
+                                    -- settled from the top rather than counted off in step: the
+                                    -- text names only the layers that were on show, so the nth
+                                    -- part is not the nth layer, and a name that is in more than
+                                    -- one layer would otherwise be taken for whichever came
+                                    -- first.
+                                    local index = wasOn[layerIndex]
+                                    local was = index and layer[index]
+                                    if was and not was.live then
+                                        table.insert(newArtsTbl, was.articulation)
+                                        found = true
                                     end
                                     if not found then
                                         if #layer > 1 then
@@ -545,22 +557,25 @@ function export.updateArticulationJSFX(take)
     local currentText = getNoteText(take, noteChannel, notePpqpos, notePitch)
     if currentText then
         local arts = split_exact(currentText)
+        -- Which part belongs to which layer, settled from the top: the text leaves out the
+        -- layers that were not on show, so counting parts off against layers in step does
+        -- not work, and a name that is in two layers would land in whichever came first.
+        local chosen, shown = dynamic_layers.readParts(
+            layerListOf(triggerTableLayers), arts, articulationLayerInfo,
+            nameFinderFor(triggerTableLayers))
+
         local allLayersFound = true
-        for layerNumber, layer in ipairs(triggerTableLayers) do
-            local layerFound = false
-            for artNum, key in ipairs(layer) do
-                if not key.live and key.articulation == arts[layerNumber] then
-                    if math.floor(artSelected[layerNumber]) ~= math.floor(artNum - 1) then
-                        reaper.TrackFX_SetParam(track, fxNumber, artSliders[layerNumber].param, artNum - 1)
-                    end
-                    if articulationNotFoundParam then
-                        reaper.TrackFX_SetParam(track, fxNumber, articulationNotFoundParam, 0)
-                    end
-                    layerFound = true
-                    break
+        for layerNumber = 1, #triggerTableLayers do
+            local index = chosen[layerNumber]
+            if index then
+                if math.floor(artSelected[layerNumber]) ~= math.floor(index - 1) then
+                    reaper.TrackFX_SetParam(track, fxNumber, artSliders[layerNumber].param, index - 1)
                 end
-            end
-            if not layerFound then
+                if articulationNotFoundParam then
+                    reaper.TrackFX_SetParam(track, fxNumber, articulationNotFoundParam, 0)
+                end
+            elseif shown[layerNumber] then
+                -- named by the text, but not by a name this layer has
                 allLayersFound = false
             end
         end

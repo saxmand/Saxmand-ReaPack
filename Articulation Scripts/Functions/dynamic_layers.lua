@@ -300,6 +300,48 @@ function export.setLayerExclusive(layerInfo, layer, articulationCount, later, hi
     return layerInfo
 end
 
+-- Reading a note's text back onto the layers.
+--
+-- The text names only the layers that were on show, in order, so the nth part is not the
+-- nth layer: which layer a part belongs to depends on what the parts before it chose. It
+-- is read the way the layers themselves are settled -- from the top, each choice deciding
+-- what comes after it.
+--
+-- Before layers could be hidden the nth part was the nth layer, and every part was matched
+-- against every layer's articulations. That is what made a name appearing in two layers
+-- ambiguous: the part belonging to one of them could be found in the other.
+--
+-- findIn(layerNumber, name) answers where that name sits in that layer, counting from one,
+-- or nothing. Returns what each layer was set to, and which layers the text was naming.
+function export.readParts(layers, parts, stored, findIn)
+    local selected, shown, taken = {}, {}, 0
+    -- A text that names as many things as there are layers is read straight across. It was
+    -- written when nothing was hidden, or before layers could be hidden at all, and in
+    -- either case counting it off against what is on show NOW would put every part after
+    -- the first hidden layer onto the wrong layer. Where nothing is hidden the two readings
+    -- are the same, so this only takes over where they would differ.
+    local namesEveryLayer = #(parts or {}) == #(layers or {})
+    for i, layer in ipairs(layers or {}) do
+        local visible = true
+        for j = 1, i - 1 do
+            local earlier = layers[j]
+            local chose = selected[earlier.number]
+            if shown[earlier.number] and chose
+                and export.hides(stored, earlier.number, chose, layer.number) then
+                visible = false
+                break
+            end
+        end
+        shown[layer.number] = visible
+        if visible or namesEveryLayer then
+            taken = taken + 1
+            local part = namesEveryLayer and (parts or {})[i] or (parts or {})[taken]
+            selected[layer.number] = findIn(layer.number, part)
+        end
+    end
+    return selected, shown
+end
+
 --------------------------------------------------------------------------------
 -- Steps
 --------------------------------------------------------------------------------

@@ -521,7 +521,10 @@ local function loop()
                     if (retval == 1 and newArtFromDevice) and (newArtFromDevice ~= "") then 
                         reaper.ShowConsoleMsg(newArtFromDevice .. "  art\n")
                         if triggerTableLayers and triggerTableLayers[sl.layer] and triggerTableLayers[sl.layer][newArtFromDevice + 1] then
-                            changeArticulation(nil, triggerTableLayers[sl.layer][newArtFromDevice + 1].articulation, focusIsOn)
+                            -- The entry, not just its name: a name can be in more than one layer, and without
+                            -- the layer to go on the first one found is the one that moves.
+                            changeArticulation(triggerTableLayers[sl.layer][newArtFromDevice + 1],
+                                triggerTableLayers[sl.layer][newArtFromDevice + 1].articulation, focusIsOn)
                         end
                         reaper.SetExtState("articulationMapOnDevice", "setArticulationFromDevice" .. sl.layer, "", false)
                     end ]]                    
