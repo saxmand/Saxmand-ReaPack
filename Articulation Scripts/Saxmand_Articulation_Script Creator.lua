@@ -4876,6 +4876,33 @@ len > 0 ? (
                             -- Worked out once, not per cell: every cell asks about them.
                             local groups = dynamic_layers.groups(layers, nameOf)
 
+                            local articulationCountOf = {}
+                            for _, entry in ipairs(layers) do
+                                articulationCountOf[entry.number] = #entry.articulations
+                            end
+
+                            -- Whether a layer between this one and the column still lets the
+                            -- column through, which makes an untick here count for nothing:
+                            -- a tick wins over an untick.
+                            --
+                            -- Ticking Type:1 for Short notes in the Articulation layer means
+                            -- Type:1 is reached, and the velocity range above it cannot take
+                            -- that back by sitting there unticked. Its boxes in that column
+                            -- are shaded to say so.
+                            local function overriddenBetween(fromLayer, articulation, target)
+                                for _, between in ipairs(layers) do
+                                    local middle = between.number
+                                    if middle > fromLayer and middle < target
+                                        and not dynamic_layers.joined(nameOf(middle), nameOf(target))
+                                        and not dynamic_layers.hides(layerInfo, fromLayer, articulation, middle)
+                                        and dynamic_layers.anyShows(layerInfo, middle,
+                                            articulationCountOf[middle] or 0, target) then
+                                        return true
+                                    end
+                                end
+                                return false
+                            end
+
                             -- Which layers a given layer is allowed to speak about at all.
                             --
                             -- Two rules always: only the layers after it, and never another
@@ -5115,11 +5142,11 @@ len > 0 ? (
                                             if allowed[target.number] then
                                                 local hidden = dynamic_layers.hides(
                                                     layerInfo, layer.number, articulation, target.number)
-                                                -- Still reachable through one of the other
-                                                -- articulations of this layer, so the column
-                                                -- is not done away with -- just not here.
-                                                local elsewhere = hidden and dynamic_layers.anyShows(
-                                                    layerInfo, layer.number, articulationCount, target.number)
+                                                -- Unticked here, but a layer in between still
+                                                -- lets the column through, so the untick does
+                                                -- nothing.
+                                                local elsewhere = hidden and overriddenBetween(
+                                                    layer.number, articulation, target.number)
                                                 local hovered = dynamicLayerBox(
                                                     string.format("##dl_%d_%d_%d",
                                                         layer.number, articulation, target.number),

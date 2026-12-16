@@ -10,6 +10,12 @@
 -- which is the behaviour every existing script already has, so a map that has never been
 -- near this tab reads exactly as it did.
 --
+-- A tick wins over an untick: a layer is shown when ANY layer above it that is itself
+-- shown lets it through, and hidden only when every one of them shuts it out. The layer
+-- that decides which of the Types applies is the Articulation layer, and the velocity
+-- range above it has no business overruling that by sitting there unticked -- so it does
+-- not. Hiding something means unticking it everywhere above it that can reach it.
+--
 -- A hidden layer has no say in what follows it: only the layers actually on screen vote.
 -- Without that, switching a layer off would still let it reach past itself and hide things,
 -- which is not what anyone drawing the table would expect.
@@ -208,13 +214,15 @@ end
 function export.visible(layers, selected, stored)
     local shown = {}
     for i, layer in ipairs(layers) do
-        local visible = true
+        -- The first layer has nothing above it and is always there; after that it takes
+        -- one layer above letting it through, not all of them.
+        local visible = (i == 1)
         for j = 1, i - 1 do
             local earlier = layers[j]
             if shown[earlier.number] then
                 local chosen = (selected or {})[earlier.number] or 1
-                if export.hides(stored, earlier.number, chosen, layer.number) then
-                    visible = false
+                if not export.hides(stored, earlier.number, chosen, layer.number) then
+                    visible = true
                     break
                 end
             end
@@ -322,13 +330,14 @@ function export.readParts(layers, parts, stored, findIn)
     -- are the same, so this only takes over where they would differ.
     local namesEveryLayer = #(parts or {}) == #(layers or {})
     for i, layer in ipairs(layers or {}) do
-        local visible = true
+        -- One layer above letting it through is enough, the same as everywhere else.
+        local visible = (i == 1)
         for j = 1, i - 1 do
             local earlier = layers[j]
             local chose = selected[earlier.number]
             if shown[earlier.number] and chose
-                and export.hides(stored, earlier.number, chose, layer.number) then
-                visible = false
+                and not export.hides(stored, earlier.number, chose, layer.number) then
+                visible = true
                 break
             end
         end
