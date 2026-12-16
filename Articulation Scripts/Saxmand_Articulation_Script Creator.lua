@@ -2954,6 +2954,101 @@ len > 0 ? (
                                 return info.color
                             end
 
+                            -- Setting a colour sets it for every layer joined to this one.
+                            --
+                            -- Type:1 and Type:2 are faces of one thing and only one of them is ever on
+                            -- show, so two colours would be two answers to the same question.
+                            function setLayerColor(layerNumber, colour)
+                                if not layerInfo then layerInfo = {} end
+                                local joined = dynamic_layers.connected(
+                                    dynamic_layers.layersFrom(tableInfo), layerNumber, layerDisplayName)
+                                for _, number in ipairs(joined) do
+                                    layerInfo[number] = layerInfo[number] or {}
+                                    layerInfo[number].color = colour
+                                    -- Picked, so it stops following the numbering.
+                                    layerInfo[number].autoColor = nil
+                                end
+                            end
+
+                            -- macOS opens a colour panel with a magnifier in it, which takes a colour
+                            -- from anywhere on the screen. Windows has nothing of the sort without
+                            -- shipping something extra, so the button is only offered here.
+                            function screenColorPickerAvailable()
+                                return reaper.GetOS():find("OSX") ~= nil or reaper.GetOS():find("mac") ~= nil
+                            end
+
+                            -- Returns the colour packed the way the rest of this file holds one, or nil
+                            -- when the panel was closed without choosing.
+                            function pickColorFromScreen(current)
+                                local r = (current >> 24) & 0xFF
+                                local g = (current >> 16) & 0xFF
+                                local b = (current >> 8) & 0xFF
+                                -- AppleScript works in 16-bit channels
+                                local script = table.concat({
+                                    "set c to choose color default color {" ..
+                                        (r * 257) .. ", " .. (g * 257) .. ", " .. (b * 257) .. "}",
+                                    'return ((item 1 of c) as text) & "," & ((item 2 of c) as text)' ..
+                                        ' & "," & ((item 3 of c) as text)',
+                                }, "\n")
+                                local path = os.tmpname()
+                                local f = io.open(path, "w")
+                                if not f then return nil end
+                                f:write(script); f:close()
+
+                                -- Hidden rather than through os.execute, which would flash a terminal.
+                                -- The panel is modal, so this waits for it.
+                                local out = reaper.ExecProcess('/usr/bin/osascript "' .. path .. '"', 120000)
+                                os.remove(path)
+                                if not out then return nil end
+                                local red, green, blue = out:match("(%d+),%s*(%d+),%s*(%d+)")
+                                if not red then return nil end
+                                local function channel(v)
+                                    return math.max(0, math.min(255, math.floor(tonumber(v) / 257 + 0.5)))
+                                end
+                                return (channel(red) << 24) | (channel(green) << 16) | (channel(blue) << 8) | 255
+                            end
+
+                            -- What sits behind a layer's colour box: its name, its colour, and on macOS a
+                            -- way to take one off the screen. The same from the Mappings table and from
+                            -- the Dynamic Layers tab, so a layer is set up the same way wherever it is met.
+                            function layerSettingsPopup(id, layerNumber)
+                                if not reaper.ImGui_BeginPopup(ctx, "layerSettings" .. id) then return end
+                                reaper.ImGui_PushFont(ctx, font, math.ceil(appSettings.fontSize/100 * 20))
+                                reaper.ImGui_Text(ctx, "Layer " .. layerNumber)
+                                reaper.ImGui_PopFont(ctx)
+
+                                if not layerInfo then layerInfo = {} end
+                                layerInfo[layerNumber] = layerInfo[layerNumber] or {}
+
+                                reaper.ImGui_TextColored(ctx, colorGrey, "Name:")
+                                local shown = layerInfo[layerNumber].name or layerNumber
+                                local ret, typed = reaper.ImGui_InputText(ctx, "##layerName" .. id, shown,
+                                    reaper.ImGui_InputTextFlags_AutoSelectAll())
+                                if ret then layerInfo[layerNumber].name = typed end
+
+                                reaper.ImGui_TextColored(ctx, colorGrey, "Color:")
+                                local colour = layerColorFor(layerNumber)
+                                if screenColorPickerAvailable() then
+                                    if reaper.ImGui_Button(ctx, "Pick from screen##" .. id) then
+                                        local picked = pickColorFromScreen(colour)
+                                        if picked then setLayerColor(layerNumber, picked) end
+                                    end
+                                    setToolTipFunc("Opens the macOS colour panel, whose magnifier takes a\n" ..
+                                        "colour from anywhere on the screen.")
+                                end
+
+                                local gotColour, col = reaper.ImGui_ColorPicker4(ctx, "##color" .. id, colour,
+                                    reaper.ImGui_ColorEditFlags_PickerHueWheel() |
+                                    reaper.ImGui_ColorEditFlags_AlphaBar())
+                                if gotColour and col then
+                                    if col < 0 then col = col + 0x100000000 end
+                                    setLayerColor(layerNumber, col)
+                                end
+
+                                if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+                                reaper.ImGui_EndPopup(ctx)
+                            end
+
                             -- Whether the selection is the whole of one layer and nothing else.
                             --
                             -- That is the case where there is nothing to move: the layer itself is what is
@@ -4371,9 +4466,17 @@ len > 0 ? (
                                                     local layerName = layerInfo[layerNumber].name or layerNumber
                                                     
                                                     modifyLayerName(id, row, column)
-                                                        
+
                                                     local w, h = reaper.ImGui_GetItemRectSize(ctx)
                                                     local x, y = reaper.ImGui_GetItemRectMin(ctx)
+
+                                                    -- The box is drawn, not laid out, so it takes up no
+                                                    -- room of its own and the column -- which sizes itself
+                                                    -- to the widest item in it -- stopped at the end of the
+                                                    -- field, leaving the box hanging over the next column.
+                                                    -- This claims the space it is drawn in.
+                                                    reaper.ImGui_SameLine(ctx, 0, 0)
+                                                    reaper.ImGui_Dummy(ctx, 20, 1)
                                                     local posX = x + w
                                                     local posY = y + 3
                                                     local posX2 = posX + 16
@@ -4381,37 +4484,10 @@ len > 0 ? (
     
                                                     reaper.ImGui_DrawList_AddRectFilled(draw_list, posX, posY, posX2, posY2, layerColor, 4)
                                                     if mouse_pos_x >= posX and mouse_pos_x <= posX2 and mouse_pos_y >= posY and mouse_pos_y <= posY2 and mouseRelease then 
-                                                        reaper.ImGui_OpenPopup(ctx, "colorPicker" .. id)
+                                                        reaper.ImGui_OpenPopup(ctx, "layerSettings" .. id)
                                                     end
                                                     
-                                                    if reaper.ImGui_BeginPopup(ctx, "colorPicker" .. id) then  
-                                                        reaper.ImGui_PushFont(ctx, font, math.ceil(appSettings.fontSize/100 * 20))
-                                                        reaper.ImGui_Text(ctx, "Layer " .. layerNumber) 
-                                                        reaper.ImGui_PopFont(ctx)
-                                                        
-                                                        reaper.ImGui_TextColored(ctx, colorGrey, "Name:")
-                                                        local inputFlags = reaper.ImGui_InputTextFlags_AutoSelectAll()
-                                                        local ret, stringInput = reaper.ImGui_InputText(ctx, "##" .. id, layerName, inputFlags) -- | reaper.ImGui_InputTextFlags_EnterReturnsTrue()) 
-                                                        if ret then   
-                                                            layerInfo[layerNumber].name = stringInput
-                                                        end
-                                                        
-                                                        reaper.ImGui_TextColored(ctx, colorGrey, "Color:")
-                                                        local ret, col = reaper.ImGui_ColorPicker4(ctx, "##color"..id, layerColor , reaper.ImGui_ColorEditFlags_PickerHueWheel() | reaper.ImGui_ColorEditFlags_AlphaBar())
-                                                        if ret and col then
-                                                            if col < 0 then
-                                                            col = col + 0x100000000
-                                                            end 
-                                                            layerInfo[layerNumber].color = col 
-                                            -- Picked, so it stops following the numbering.
-                                            layerInfo[layerNumber].autoColor = nil
-                                                        end
-                                                        if escape then
-                                                            reaper.ImGui_CloseCurrentPopup(ctx)
-                                                        end
-                                                        
-                                                        reaper.ImGui_EndPopup(ctx)
-                                                    end
+                                                    layerSettingsPopup(id, layerNumber)
                                                     
                                                     
                                                 
@@ -4672,23 +4748,9 @@ len > 0 ? (
                                 setToolTipFunc("Colour of this layer")
                             end
                             if hovered and mouseRelease then
-                                reaper.ImGui_OpenPopup(ctx, "dlcolor" .. id)
+                                reaper.ImGui_OpenPopup(ctx, "layerSettings" .. id)
                             end
-                            if reaper.ImGui_BeginPopup(ctx, "dlcolor" .. id) then
-                                reaper.ImGui_TextColored(ctx, colorGrey, "Color:")
-                                local ret, col = reaper.ImGui_ColorPicker4(ctx, "##dlcol" .. id, color,
-                                    reaper.ImGui_ColorEditFlags_PickerHueWheel() |
-                                    reaper.ImGui_ColorEditFlags_AlphaBar())
-                                if ret and col then
-                                    if col < 0 then col = col + 0x100000000 end
-                                    layerInfo[layerNumber] = layerInfo[layerNumber] or {}
-                                    layerInfo[layerNumber].color = col
-                                    -- Picked, so it stops following the numbering.
-                                    layerInfo[layerNumber].autoColor = nil
-                                end
-                                if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
-                                reaper.ImGui_EndPopup(ctx)
-                            end
+                            layerSettingsPopup(id, layerNumber)
                             return color
                         end
 
