@@ -414,8 +414,17 @@ function export.listOverviewSurface(focusIsOn, popup)
             -- artSelected counts from zero, as the slider does
             dynamicLayersSelected[number] = (artSelected and artSelected[number] or 0) + 1
         end
+        -- The name as it was typed, joins and all: layerTitle drops the ":N", which is
+        -- the part that says which layers are faces of one thing.
+        local function rawLayerName(number)
+            local info = articulationLayerInfo
+                and (articulationLayerInfo[number] or articulationLayerInfo[tostring(number)])
+            local name = info and info.name
+            if type(name) == "string" and name ~= "" then return name end
+            return "Layer " .. number
+        end
         local dynamicLayersVisible = dynamic_layers.visible(
-            dynamicLayersList, dynamicLayersSelected, articulationLayerInfo)
+            dynamicLayersList, dynamicLayersSelected, articulationLayerInfo, rawLayerName)
 
         -- What a layer is called here. The script carries the name given in the Creator, so
         -- the surface says the same thing the table does; a layer that was never named has

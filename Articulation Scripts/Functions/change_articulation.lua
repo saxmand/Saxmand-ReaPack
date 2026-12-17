@@ -115,6 +115,17 @@ function split_exact(str, sep)
     return t
 end
 
+-- A layer's name as it was typed, joins and all. Not what a surface shows -- that drops
+-- the ":N", which is exactly the part that says which layers are faces of one thing.
+local function rawNameOf(layerInfo)
+    return function(number)
+        local info = layerInfo and (layerInfo[number] or layerInfo[tostring(number)])
+        local name = info and info.name
+        if type(name) == "string" and name ~= "" then return name end
+        return "Layer " .. number
+    end
+end
+
 -- Which layers the script is showing, as its sliders stand right now.
 --
 -- A layer the dynamic-layer rules have switched off is not part of what the instrument
@@ -134,7 +145,7 @@ local function shownLayers(track, artSliders, layerInfo)
             selected[number] = math.floor(idx) + 1
         end
     end
-    return dynamic_layers.visible(layers, selected, layerInfo)
+    return dynamic_layers.visible(layers, selected, layerInfo, rawNameOf(layerInfo))
 end
 
 local function getArtNameFromSliders(track, artSliders, layerInfo)
@@ -263,7 +274,7 @@ local function setNotationText(take, articulation, allNotes, forceInsert, wanted
                         -- Read once for the whole rebuild, off the text as it stands.
                         local wasOn = dynamic_layers.readParts(
                             layerListOf(triggerTableLayers), arts, layerInfo,
-                            nameFinderFor(triggerTableLayers))
+                            nameFinderFor(triggerTableLayers), rawNameOf(layerInfo))
 
                         local newArtsTbl = {}
                         for layerIndex, layer in ipairs(triggerTableLayers) do
@@ -562,7 +573,7 @@ function export.updateArticulationJSFX(take)
         -- not work, and a name that is in two layers would land in whichever came first.
         local chosen, shown = dynamic_layers.readParts(
             layerListOf(triggerTableLayers), arts, articulationLayerInfo,
-            nameFinderFor(triggerTableLayers))
+            nameFinderFor(triggerTableLayers), rawNameOf(articulationLayerInfo))
 
         local allLayersFound = true
         for layerNumber = 1, #triggerTableLayers do

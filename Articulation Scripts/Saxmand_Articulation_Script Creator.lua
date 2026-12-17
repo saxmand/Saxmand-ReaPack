@@ -5276,28 +5276,6 @@ len > 0 ? (
                                 reaper.ImGui_EndTable(ctx)
                             end
 
-                            -- A layer that every articulation of layer 1 hides can never be
-                            -- reached, because layer 1 is always on screen. Deeper dead ends
-                            -- are not worked out here.
-                            local unreachable = {}
-                            for i = 2, #layers do
-                                local target = layers[i]
-                                local everyOne = #layers[1].articulations > 0
-                                for articulation in ipairs(layers[1].articulations) do
-                                    if not dynamic_layers.hides(layerInfo, layers[1].number,
-                                            articulation, target.number) then
-                                        everyOne = false
-                                        break
-                                    end
-                                end
-                                if everyOne then unreachable[#unreachable + 1] = target.number end
-                            end
-                            if #unreachable > 0 then
-                                reaper.ImGui_NewLine(ctx)
-                                reaper.ImGui_TextColored(ctx, colorRed,
-                                    "Never shown, because every articulation in the first layer hides it: layer "
-                                    .. table.concat(unreachable, ", "))
-                            end
                         end
 
                         reaper.ImGui_EndTabItem(ctx)

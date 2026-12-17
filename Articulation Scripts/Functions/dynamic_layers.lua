@@ -211,7 +211,11 @@ end
 --
 -- Returns a set keyed by layer number. Walked from the top, so by the time a layer is
 -- asked about, every layer that could hide it has already been decided.
-function export.visible(layers, selected, stored)
+-- nameOf, where the caller has it, is what tells two faces of one thing apart. They have
+-- nothing to say about each other -- the table offers no box between them -- so neither
+-- may let the other through, or Vibrato:1 would carry Vibrato:2 along with it and both
+-- would be on screen at once.
+function export.visible(layers, selected, stored, nameOf)
     local shown = {}
     for i, layer in ipairs(layers) do
         -- The first layer has nothing above it and is always there; after that it takes
@@ -219,7 +223,8 @@ function export.visible(layers, selected, stored)
         local visible = (i == 1)
         for j = 1, i - 1 do
             local earlier = layers[j]
-            if shown[earlier.number] then
+            if shown[earlier.number]
+                and not (nameOf and export.joined(nameOf(earlier.number), nameOf(layer.number))) then
                 local chosen = (selected or {})[earlier.number] or 1
                 if not export.hides(stored, earlier.number, chosen, layer.number) then
                     visible = true
@@ -321,7 +326,7 @@ end
 --
 -- findIn(layerNumber, name) answers where that name sits in that layer, counting from one,
 -- or nothing. Returns what each layer was set to, and which layers the text was naming.
-function export.readParts(layers, parts, stored, findIn)
+function export.readParts(layers, parts, stored, findIn, nameOf)
     local selected, shown, taken = {}, {}, 0
     -- A text that names as many things as there are layers is read straight across. It was
     -- written when nothing was hidden, or before layers could be hidden at all, and in
@@ -336,6 +341,7 @@ function export.readParts(layers, parts, stored, findIn)
             local earlier = layers[j]
             local chose = selected[earlier.number]
             if shown[earlier.number] and chose
+                and not (nameOf and export.joined(nameOf(earlier.number), nameOf(layer.number)))
                 and not export.hides(stored, earlier.number, chose, layer.number) then
                 visible = true
                 break

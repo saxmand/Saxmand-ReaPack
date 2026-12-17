@@ -221,7 +221,13 @@ function export.convertProgramChangesToArticulations(take)
 
             -- Worked out per note, because each note can sit after a different set of
             -- program changes and so have a different layer switched off.
-            local shown = dynamic_layers.visible(layerList, chosen, layerInfo)
+            local shown = dynamic_layers.visible(layerList, chosen, layerInfo,
+                function(number)
+                    local info = layerInfo and (layerInfo[number] or layerInfo[tostring(number)])
+                    local name = info and info.name
+                    if type(name) == "string" and name ~= "" then return name end
+                    return "Layer " .. number
+                end)
             local parts = {}
             for i, layer in ipairs(layerNumbers) do
                 if shown[layer] ~= false then parts[#parts + 1] = arts[i] end
