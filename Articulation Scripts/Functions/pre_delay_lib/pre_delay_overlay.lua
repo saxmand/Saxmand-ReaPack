@@ -278,15 +278,22 @@ function PreDelayOverlay:_redraw()
           local predelay_px = math.floor(delay_ms / 1000.0 * bounds.ret_zoom)
           local row_h       = math.max(1, math.floor(bottom - top))
           local mid_y       = math.floor(top + row_h / 2)
+          -- Where the note actually sounds. A positive delay sends it early, so that is
+          -- to the left of where it is written; a negative one sends it late, which is
+          -- the same subtraction and lands to the right.
           local bar_x       = note_x - predelay_px
+          -- The line runs between the two, whichever way round they are: drawn at a
+          -- negative width nothing appeared at all, so a late note had no line.
+          local line_w      = math.abs(predelay_px)
+          local line_x      = math.min(note_x, bar_x)
 
           used              = used + 1
           local hl, vb      = self:_getOrCreatePair(used)
 
           hl.queue          = {}
-          hl:setSize(predelay_px, 1)
-          hl:setPosition(bar_x, mid_y)
-          hl:fillRect(0, 0, predelay_px, 1, self.line_color)
+          hl:setSize(line_w, 1)
+          hl:setPosition(line_x, mid_y)
+          hl:fillRect(0, 0, line_w, 1, self.line_color)
           hl.dirty = true
 
           vb.queue = {}

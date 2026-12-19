@@ -103,7 +103,16 @@ function export.addMapToTrack(track, mapName, forceFxIndex)
         end
 
         if luaTable.instrumentSettings.addKeyswitchNamesToPianoRoll then
-            local articulationLayers = export.getArticulationsLayers(luaTable.tableInfo)
+            -- What an articulation is called depends on this map's own settings, and
+            -- the name builder reads them as a global. It holds whatever map was read
+            -- last, which on a fresh session is nothing at all -- so it is set from the
+            -- map being added, the same way reading a script off a track sets it.
+            instrumentSettings = luaTable.instrumentSettings or {}
+
+            -- The live articulations come back separately, because they are not in any
+            -- layer. They are played from the keyboard like a keyswitch is, so the notes
+            -- that trigger them are named in the piano roll alongside them.
+            local articulationLayers, _, liveArticulations = export.getArticulationsLayers(luaTable.tableInfo)
 
             local overwrite = luaTable.instrumentSettings.addKeyswitchNamesOverwriteAllNotes --reaper.ShowMessageBox("Overwrite old MIDI note and cc names", "SELECT",1) == 1
             for t = 0, reaper.CountSelectedTracks(0)- 1 do
@@ -136,6 +145,32 @@ function export.addMapToTrack(track, mapName, forceFxIndex)
                     --end
                 end
             end                
+
+            -- A live articulation has no keyswitch: nothing selects it, so it is not in
+            -- usedKeys and never got a keyswitchInfo. What it does have is the MIDI it
+            -- sends, and a note in there is a key on the keyboard exactly as a keyswitch
+            -- is -- the one that plays it. Named after the keyswitches and only where
+            -- nothing is named already, so a key that is both keeps the articulation it
+            -- selects.
+            local live_articulations = require("live_articulations")
+            for _, art in ipairs(liveArticulations or {}) do
+                local name = luaTable.instrumentSettings.addKeyswitchNamesToPianoRollOnlyUseTitle
+                    and art.Title or art.articulation
+                if name and tostring(name):match("%S") then
+                    for _, trigger in ipairs(live_articulations.triggers(art)) do
+                        local key = trigger[1] == 0x90 and trigger[2]
+                        -- Asked for as a number and as text both: a Note column is
+                        -- stored as a number in nearly every map, but not in all of them,
+                        -- and the keyswitches above marked the key in whichever form the
+                        -- map holds it.
+                        if key and key >= 0 and key < 128
+                            and not usedKeyswitches[key] and not usedKeyswitches[tostring(key)] then
+                            reaper.SetTrackMIDINoteNameEx( 0, track, key, 0, name )
+                            usedKeyswitches[key] = true
+                        end
+                    end
+                end
+            end
         end
 
         if luaTable.instrumentSettings.addCCNamesToTrack then

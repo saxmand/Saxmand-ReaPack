@@ -41,6 +41,9 @@ end
 
 package.path = package.path .. ";" .. scriptPathSubfolder .. "?.lua"
 package.path = package.path .. ";" .. scriptPathSubfolder .. "Helpers" .. seperator  .. "?.lua"
+-- The readers for other programs' articulation maps, kept together in one folder:
+-- Cubase, Reaticulate, Cakewalk, Digital Performer, Studio One, Dorico and Logic.
+package.path = package.path .. ";" .. scriptPathSubfolder .. "Importers" .. seperator  .. "?.lua"
 
 
 
@@ -51,7 +54,25 @@ local export = require("export")
 local file_handling = require("file_handling")
 local mapping_handling = require("mapping_handling")
 local features = require("features")
+-- Showing the map as one of its surfaces instead of as a table. The map being edited
+-- is on no track and may never have been written out, which is what it is for.
+local surface_preview = require("surface_preview")
 local dynamic_layers = require("dynamic_layers")
+-- One slot each, for the two columns that give an articulation one: the Stream Deck
+-- button and the keyboard key.
+local unique_slots = require("unique_slots")
+-- Laying a whole column of keyboard triggers out in the order the keys sit on the
+-- keyboard, which is a different question from filling in the gaps.
+local keyboard_fill = require("keyboard_fill")
+local articulation_icons = require("articulation_icons")
+-- Which articulation a note of a given length should get. The Creator only uses the
+-- half of it that guesses the Auto articulation column in; the script side reads the
+-- same module, so a guess made here and a choice made there agree.
+local auto_articulation = require("auto_articulation")
+-- The lengths and the words, drawn. Shared with the surfaces' Options, which show the
+-- same four rows.
+local auto_articulation_ui = require("auto_articulation_ui")
+local articulation_colors = require("articulation_colors")
 local musicxml = require("musicxml")
 local addMap = require("add_script_to_instrument")
 local buttons = require("special_buttons")
@@ -70,6 +91,22 @@ local columnsToNotUseLanes = mapping_handling.columnsToNotUseLanes()
 
 local undo_redo = require("undo_redo")
 local reabank_converter = require("reabank_converter")
+-- One reader per format, each in Functions/Importers and each describing itself.
+--
+-- Required into named locals first, and the list built from those: require answers two
+-- values in Lua 5.4, the module and the file it came from, and the last call in a table
+-- constructor expands to both -- a trailing comma does not stop it. Listing the calls
+-- directly put the path of the last one in the table as a seventh entry, and the loop
+-- below then indexed a string for its ext and wrote mapFormats[nil].
+local cubase_map = require("cubase_map")
+local cakewalk_map = require("cakewalk_map")
+local digital_performer_map = require("digital_performer_map")
+local studio_one_map = require("studio_one_map")
+local dorico_map = require("dorico_map")
+local logic_map = require("logic_map")
+local mapReaders = {
+    cubase_map, cakewalk_map, digital_performer_map, studio_one_map, dorico_map, logic_map,
+}
 
 -- Load the keyboard tables
 --local keyboard_tables = require(scriptPath .."/Functions/Helpers/keyboard_tables")
@@ -78,6 +115,12 @@ local kt = keyboard_tables.getKeyboardTables()
 local keyboardTableXY = kt.xy
 local keyboardTableKeys = kt.keys
 local keyboardTableKeysOrder = kt.keysOrder 
+-- The keys as they are laid out, row by row, which is what auto fill walks.
+local keyboardTableRows = kt.table
+-- What a slot is, for the two columns that give an articulation one. The Stream Deck's
+-- are the counting numbers; the keyboard's are the keys this layout has, in the order it
+-- lays them out.
+local keyboardSlots = unique_slots.keys(keyboardTableKeysOrder)
 
 function deepcopy(orig, copies)
   copies = copies or {}
@@ -342,6 +385,8 @@ function importTable(specificFilePath)
         end
         -- modifierSettings,mappingType,mapping.CC, mapping.NoteH, mapping.NoteM, tableInfo, #tableInfo, mapName = unpickle(fileText)
     end
+    -- What is on screen is what is in the file, so there is nothing to lose yet.
+    markMapSaved()
 end
 
 
@@ -544,10 +589,41 @@ function duplicateRows()
 end
 
 
-function addArticulation(multi)
+-- Where a new articulation goes.
+--
+--   nil or "below"  after the last selected row, which is what the button has always done
+--   "above"         before the first selected row
+--   "end"           after everything, whatever is selected
+--
+-- Answers nothing when asked to go above or below with nothing selected, so the caller
+-- can leave those off the menu rather than guess at a row.
+function articulationInsertRow(where)
+    local selected = selectedArticulationsCountKeys
+    local haveSelection = selected and #selected > 0
+    if where == "end" then return #tableInfo + 1, false end
+    if not haveSelection then
+        if where == "above" or where == "below" then return nil end
+        return #tableInfo + 1, false
+    end
+    if where == "above" then
+        local first = selected[1]
+        for _, row in ipairs(selected) do
+            if row < first then first = row end
+        end
+        return first, true
+    end
+    local last = selected[#selected]
+    for _, row in ipairs(selected) do
+        if row > last then last = row end
+    end
+    if last > #tableInfo then return #tableInfo + 1, false end
+    return last + 1, true
+end
+
+function addArticulation(multi, where)
     undo_redo.commit({tableInfo, mapping})
-    local insertRowFromSelection = (selectedArticulationsCountKeys and #selectedArticulationsCountKeys > 0)
-    local insertRow =  (insertRowFromSelection and selectedArticulationsCountKeys[#selectedArticulationsCountKeys] + 1 and (tableInfo and selectedArticulationsCountKeys[#selectedArticulationsCountKeys]) <= #tableInfo) and selectedArticulationsCountKeys[#selectedArticulationsCountKeys] + 1 or #tableInfo + 1
+    local insertRow, insertRowFromSelection = articulationInsertRow(where)
+    if not insertRow then return end
     
     if not multi then
         table.insert(tableInfo, insertRow, {})
@@ -569,6 +645,97 @@ function addArticulation(multi)
     addNewArticulation = true
 end
 
+
+-- Whether the map has anything in it that is not in the file it came from.
+--
+-- A map nobody has touched goes quietly: replacing it or closing the window loses
+-- nothing, so there is nothing to ask about. The signature is what the map consists of,
+-- with the time it was written left out -- see json_text.signature.
+function currentMapSignature()
+    return json_text.signature({
+        mapName = mapName,
+        tableInfo = tableInfo,
+        mapping = mapping,
+        instrumentSettings = instrumentSettings,
+        layerInfo = layerInfo,
+        columnNames = columnNames,
+        columnOptions = columnOptions,
+    })
+end
+
+-- Called when the map and the file agree: after it is saved, loaded, or reset.
+function markMapSaved()
+    savedMapSignature = currentMapSignature()
+end
+
+function mapHasUnsavedChanges()
+    -- Nothing has been marked yet, which is the very first frame: whatever is here came
+    -- from the file or from nothing, so it counts as saved.
+    if savedMapSignature == nil then
+        markMapSaved()
+        return false
+    end
+    return currentMapSignature() ~= savedMapSignature
+end
+
+-- Asks before throwing the map away, and only when there is something to throw away.
+--
+-- title and description are what the question looks like; func is what to do once it is
+-- answered. The popup offers to save first, which is the answer most people want and
+-- the one that was missing.
+-- What the button that goes ahead without saving should say.
+--
+-- Taken from the label of the one beside it rather than given again at every call site:
+-- "Save and open" means the other button opens, so it says "Open". Three buttons reading
+-- "OK", "Save and open" and "Cancel" left the first one saying the least about what it
+-- would do, which is the one that loses the work.
+function actionLabelFrom(saveLabel)
+    local verb = type(saveLabel) == "string" and saveLabel:match("^Save and (.+)$")
+    if not verb or verb == "" then return "OK" end
+    return verb:sub(1, 1):upper() .. verb:sub(2)
+end
+
+function confirmLosingChanges(title, description, func, funcVal, saveLabel)
+    if not mapHasUnsavedChanges() then
+        func(funcVal)
+        return
+    end
+    popupOkCancelTitle = title
+    popupOkCancelDescription = description
+    popupOkCancelFunc = func
+    popupOkCancelFuncVal = funcVal
+    popupOkCancelSaveLabel = saveLabel
+    reaper.ImGui_OpenPopup(ctx, popupOkCancelTitle)
+end
+
+-- Opens the Scripts Browser and asks it for a script to open here.
+--
+-- The browser is the place that knows what maps there are -- it searches them, shows
+-- what is in them and reaches the shared library as well as the disk -- so Open goes
+-- there rather than to a file dialog that only knows file names.
+--
+-- The handover is the one the browser's own Edit button already uses: it puts the
+-- script's json in articulationMap/openJson and the Creator picks it up. Nothing new
+-- is invented here.
+function openScriptBrowserForOpening()
+    local browserPath = scriptPath .. "Saxmand_Articulation_Scripts Browser.lua"
+    local command_id = reaper.AddRemoveReaScript(true, 0, browserPath, false)
+    if not command_id or command_id == 0 then
+        -- The browser could not be registered, so there is nothing to open. Rather than
+        -- do nothing at all, fall back to the file dialog this replaced.
+        importTable()
+        return
+    end
+    local isOpen = reaper.GetToggleCommandState(command_id) > 0
+    -- so the browser closes itself again afterwards if it was not already up
+    reaper.SetExtState("articulationMapConverter", "browserWasOpen", isOpen and "1" or "0", false)
+    reaper.SetExtState("articulationMapConverter", "browserMode", "creatorOpen", false)
+    if isOpen then
+        reaper.SetExtState("articulationMapConverter", "browserShouldFocus", "1", false)
+    else
+        reaper.Main_OnCommand(command_id, 0)
+    end
+end
 
 function addLane()
     undo_redo.commit({tableInfo, mapping})
@@ -639,6 +806,9 @@ end
 contextName = "Articulation_Scripts"
 focusedWindow = reaper.JS_Window_GetFocus()
 ctx = reaper.ImGui_CreateContext(contextName)
+-- The icons are hung on the context, or ReaImGui lets go of them on a frame that draws
+-- none and the next one that wants them makes them again. See articulation_icons.
+articulation_icons.useContext(ctx)
 -- font = reaper.ImGui_CreateFont('Arial', 30, reaper.ImGui_FontFlags_Bold())
 font = reaper.ImGui_CreateFont('Arial', 16)
 reaper.ImGui_Attach(ctx, font)
@@ -661,6 +831,13 @@ function resetCreator()
     tableInfo = {}
     instrumentSettings = default_settings.getSettings("InstrumentSettings") 
     mapName = nil
+    -- Everything a map can hold that is not reset above. Left behind, a new map would
+    -- come up carrying the last one's column names and colours.
+    layerInfo = {}
+    columnNames = {}
+    columnOptions = {}
+    -- A map with nothing in it has nothing to lose.
+    markMapSaved()
 end
 resetCreator()
 
@@ -697,6 +874,15 @@ colorWhite = reaper.ImGui_ColorConvertDouble4ToU32(1, 1, 1,1)
 colorBlue = reaper.ImGui_ColorConvertDouble4ToU32(0.2, 0.2, 1,1)
 colorRed = reaper.ImGui_ColorConvertDouble4ToU32(1, 0.2, 0.2,1)
 colorAlmostWhite = reaper.ImGui_ColorConvertDouble4ToU32(0.8, 0.8, 0.8,1)
+
+-- The box of a tickbox in a popup.
+--
+-- ImGui draws it in FrameBg, which the theme sets a shade off the popup's own background:
+-- on a menu that reads as no box at all, only a tick that comes and goes with nothing
+-- around it. These put a background behind it. See popupCheckbox.
+colorPopupCheckbox = reaper.ImGui_ColorConvertDouble4ToU32(0.34, 0.34, 0.37, 1)
+colorPopupCheckboxHovered = reaper.ImGui_ColorConvertDouble4ToU32(0.44, 0.44, 0.48, 1)
+colorPopupCheckboxActive = reaper.ImGui_ColorConvertDouble4ToU32(0.52, 0.52, 0.56, 1)
 
 colorTabSelected = reaper.ImGui_ColorConvertDouble4ToU32(0.3,0.1,0.4,1)
 colorTabHovered = reaper.ImGui_ColorConvertDouble4ToU32(0.4,0.2,0.6,1)
@@ -791,8 +977,24 @@ function createActionButton(data)
         keyTrigger = _G["reaper"]["ImGui_Key_" .. data.key]()
     end
     
-    if reaper.ImGui_Button(ctx, data.name) or ((not data.ctrl or data.ctrl == ctrl) and (not data.shift or data.shift == shift) and (not data.alt or data.alt == alt) and (not data.cmd or data.cmd == cmd) and reaper.ImGui_IsKeyReleased(ctx, keyTrigger)) then  
+    -- A button that offers more than one way of doing its job carries a menu. The plain
+    -- click goes on doing what it always did; shift and the right button ask instead.
+    local menuId = data.menu and ("actionMenu" .. data.name) or nil
+
+    local clicked = reaper.ImGui_Button(ctx, data.name)
+    local askedForMenu = menuId and (shift and clicked
+        or reaper.ImGui_IsItemClicked(ctx, reaper.ImGui_MouseButton_Right()))
+
+    if askedForMenu then
+        reaper.ImGui_OpenPopup(ctx, menuId)
+    elseif clicked or ((not data.ctrl or data.ctrl == ctrl) and (not data.shift or data.shift == shift) and (not data.alt or data.alt == alt) and (not data.cmd or data.cmd == cmd) and reaper.ImGui_IsKeyReleased(ctx, keyTrigger)) then  
         data.func()
+    end
+
+    if menuId and reaper.ImGui_BeginPopup(ctx, menuId) then
+        data.menu()
+        if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+        reaper.ImGui_EndPopup(ctx)
     end
     
     setToolTipFunc(data.tip)
@@ -819,8 +1021,16 @@ function multipleSelectionOptionsInfo(title, modifierNames, modifierKeys, modifi
             reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(), colorTransparent)
             -- reaper.ImGui_PushStyleColor(ctx,reaper.ImGui_Col_Text(),0xFF0000FF)
         --end
+        -- An id of its own, not the label's.
+        --
+        -- ImGui takes a button's id from its label, so two buttons labelled the same are
+        -- one button as far as it is concerned -- and it says so, naming an id that also
+        -- exists elsewhere, which is why the complaint mentioned the Mappings tab. The
+        -- keyboard's options are one button per key, and a layout with the same character
+        -- on two keys is a layout anyone can make by editing it. The suffix after ## is
+        -- part of the id and not of what is drawn.
         local btnName = modifierKeys and modifierKeys[i] .. " = " .. name or name
-        if reaper.ImGui_Button(ctx, btnName) then
+        if reaper.ImGui_Button(ctx, btnName .. "##option" .. title .. i) then
             modifierSettings[title] = name
             changeValue = true
         end
@@ -938,6 +1148,60 @@ end
 
 
 
+-- "Even Divided" is a way to be, like Same and Increment: chosen, it stays chosen.
+--
+-- What it does NOT do any more is divide the column every frame. It used to, from values
+-- left over in globals, so the column went on re-dividing itself while another one was
+-- being edited. The division happens when a value is typed into the column -- see
+-- evenDivided -- and when the option is chosen again with it already chosen, which is how
+-- the values are inserted without anything being typed.
+dividingModifiers = { ["Even Divided"] = true }
+
+-- Where an even division runs from and to.
+--
+-- Read off the column itself, at the two ends of the selection: a value above 0 in the
+-- first of the selected rows is where the division starts, and one below 127 in the last
+-- is where it stops. Typing into either end is therefore how the range is set, and a
+-- division already in place reads back the range it was made with -- so dividing again
+-- lands on the values that are already there rather than flattening them to 0-127.
+function evenDividedRange(columnName)
+    local keys = selectedArticulationsCountKeys or {}
+    local first, last = keys[1], keys[#keys]
+    local from = tonumber(first and tableInfo[first] and tableInfo[first][columnName]) or 0
+    local to = tonumber(last and tableInfo[last] and tableInfo[last][columnName]) or 127
+    if from < 0 then from = 0 elseif from > 127 then from = 127 end
+    if to < 0 then to = 0 elseif to > 127 then to = 127 end
+    return from, to
+end
+
+-- Spreads values evenly across the selected articulations, between the two given. The
+-- ends default to the whole of 0 to 127, which is what a column nothing has been typed
+-- into is divided across.
+function spreadEvenlyAcrossSelection(columnName, from, to)
+    local keys = selectedArticulationsCountKeys or {}
+    if #keys < 2 then return false end
+    from = tonumber(from) or 0
+    to = tonumber(to) or 127
+    undo_redo.commit({tableInfo, mapping})
+    -- By the order they are in rather than by the counter each row carries: a row
+    -- toggled out of the selection is left in the table as false, and false - 1 is not
+    -- a number.
+    for counter, rowKey in ipairs(keys) do
+        local newNumber = math.floor(from + ((to - from) / (#keys - 1)) * (counter - 1) + 0.5)
+        if newNumber > 127 then newNumber = 127 end
+        if newNumber < 0 then newNumber = 0 end
+        setNewTableValue(rowKey, columnName, newNumber)
+    end
+    undo_redo.commit({tableInfo, mapping})
+    return true
+end
+
+-- Inserting the values because the option was chosen again, rather than because a value
+-- was typed. Answers nothing: it is one of the two ways the division is asked for.
+function insertEvenDivision(columnName)
+    spreadEvenlyAcrossSelection(columnName, evenDividedRange(columnName))
+end
+
 function multipleSelectionOptions(title, modifierNames)
     --reaper.ImGui_SetCursorPosX(ctx, 200)
     if title:match("Note") ~= nil then
@@ -962,6 +1226,10 @@ function multipleSelectionOptions(title, modifierNames)
         end
         if cmd and
             reaper.ImGui_IsKeyReleased(ctx, _G["reaper"]["ImGui_Key_" .. i]()) then
+            -- Asking for it again, with it already chosen, is what inserts the values.
+            if isSelected and dividingModifiers[name] then
+                insertEvenDivision(title)
+            end
             modifierSettings[title] = name
             if isSelected and name == "Increment" then
                 popup = name
@@ -985,7 +1253,20 @@ function multipleSelectionOptions(title, modifierNames)
             end
         else
             if reaper.ImGui_Button(ctx, name) then
+                -- Pressing it again, with it already chosen, is what inserts the values.
+                if isSelected and dividingModifiers[name] then
+                    insertEvenDivision(title)
+                end
                 modifierSettings[title] = name
+            end
+            if dividingModifiers[name] then
+                setToolTipFunc(#(selectedArticulationsCountKeys or {}) >= 2
+                    and "Spreads values evenly across the selected articulations.\n\n" ..
+                        "The ends are the values at the ends of the selection: type one\n" ..
+                        "above 0 into the first, or one below 127 into the last, and the\n" ..
+                        "rest are divided between them. Press this again to insert them\n" ..
+                        "without typing anything."
+                    or "Select two or more articulations to spread values across them.")
             end
         end
 
@@ -1019,14 +1300,32 @@ function multipleSelectionVelocity(title, modifierNames, defaultType)
             -- reaper.ImGui_PushStyleColor(ctx,reaper.ImGui_Col_Text(),0xFF0000FF)
         end
 
+        -- Asking for it again, with it already chosen, is what inserts the values. The
+        -- option is kept on the rows rather than in modifierSettings here, but it is the
+        -- same option and it behaves the same way.
+        local chooseIt = false
         if cmd and
             reaper.ImGui_IsKeyReleased(ctx, _G["reaper"]["ImGui_Key_" .. i]()) then
-            for rowKey, counter in pairs(selectedArticulations) do
-                tableInfo[rowKey][title .. "Type"] = name
-            end
+            chooseIt = true
         end
 
         if reaper.ImGui_Button(ctx, name) then
+            chooseIt = true
+        end
+        if dividingModifiers[name] then
+            setToolTipFunc(#(selectedArticulationsCountKeys or {}) >= 2
+                and "Spreads velocities evenly across the selected articulations.\n\n" ..
+                    "The ends are the values at the ends of the selection: type one\n" ..
+                    "above 0 into the first, or one below 127 into the last, and the\n" ..
+                    "rest are divided between them. Press this again to insert them\n" ..
+                    "without typing anything."
+                or "Select two or more articulations to spread velocities across them.")
+        end
+
+        if chooseIt then
+            if isSelected and dividingModifiers[name] then
+                insertEvenDivision(title)
+            end
             for rowKey, counter in pairs(selectedArticulations) do
                 tableInfo[rowKey][title .. "Type"] = name
             end
@@ -1069,9 +1368,27 @@ local keyNameTranslation = {
 -- The box is 16 wide with a little air after it, and the cell pads both sides of whatever
 -- is in it, so the field has to stop short of all of that: a field given the whole column
 -- puts the box past the column's right edge.
+-- Whether this map carries layer colours at all.
+--
+-- Asked of the registry rather than of the mapping table, because a map written before
+-- the column existed says nothing and has them: see features.columnOn.
+function layerColorsOn()
+    return features.columnOn(mapping, "LayerColor")
+end
+
 function layerSwatchSpace()
+    if not layerColorsOn() then return 0 end
     local cellPadX = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding())
     return 20 + math.ceil((cellPadX or 4) * 2)
+end
+
+-- The room kept beside the Title field for the articulation's colour box.
+--
+-- Exactly what the box claims, and no more. It used to borrow layerSwatchSpace, which
+-- gives up the cell's padding on top of the box: the field then stopped short of the
+-- column by that padding and it showed as a gap between the box and the next column.
+function articulationColorSpace()
+    return 20
 end
 
 function bottomRowSpace()
@@ -1101,8 +1418,172 @@ function longestColumnValues()
     return { Layer = layerNames, UIText = uiTexts }
 end
 
-function createMappingButton(data, dontCreateButtons)   
-    local disable = (not devMode and inDevMappings[data.name]) or data.disabled
+-- Whether a row is an articulation rather than a lane or an empty line.
+--
+-- Only these get an icon, or a guessed Auto articulation number: a lane borrows the row
+-- above it and an untitled row is not an articulation at all, so guessing for either
+-- would put an icon where there is nothing to put it on.
+--
+-- Up here rather than in the row loop with the rest of the table's drawing, because
+-- adding a column happens before that loop has ever run: the button that adds Auto
+-- articulation fills the column in as it is added, and down there this would still be
+-- nothing on that first frame.
+-- One character off the end of a string, not one byte.
+--
+-- The search boxes take whatever the keyboard sends, and a letter outside ASCII is
+-- several bytes: taking a byte off the end of "sordinø" leaves half a character behind,
+-- which draws as a broken glyph and never matches anything again.
+function dropLastCharacter(text)
+    if type(text) ~= "string" or text == "" then return "" end
+    local ok, at = pcall(utf8.offset, text, -1)
+    if ok and at then return text:sub(1, at - 1) end
+    -- Not valid UTF-8 to begin with, so there is no character to speak of: a byte it is.
+    return text:sub(1, -2)
+end
+
+function rowIsAnArticulation(row)
+    local info = tableInfo[row]
+    return type(info) == "table" and not info.isLane
+        and info.Title ~= nil and tostring(info.Title):match("%S") ~= nil
+end
+
+-- Guessing the Auto articulation column in: the first spiccato, the first staccato, the
+-- first portato or tenuto and the first legato or sustain the map holds, one each, by the
+-- icons and then by the names.
+--
+-- Up here for the same reason rowIsAnArticulation is: the button that adds the column
+-- fills it in as it is added, which happens before the table has ever been drawn.
+--
+-- Bracketed in commits the way the Icon column's Auto fill is, so putting it back takes
+-- the same undo it takes there.
+function fillAutoArticulation()
+    local filled = auto_articulation.fill(tableInfo, rowIsAnArticulation,
+        auto_articulation.storedNames())
+    if next(filled) == nil then return false end
+    undo_redo.commit({tableInfo, mapping})
+    for row, number in pairs(filled) do
+        if type(tableInfo[row]) == "table" then
+            tableInfo[row][auto_articulation.FIELD] = number
+        end
+    end
+    undo_redo.commit({tableInfo, mapping})
+    return true
+end
+
+-- The three places an articulation can be added, and whether each is open.
+--
+-- Above and below are about a selection, so with nothing selected they are offered but
+-- cannot be chosen: taking them off the menu would move the one that is left straight
+-- under the cursor that was going for it.
+function articulationInsertPlaces()
+    local places = {}
+    for _, item in ipairs({
+        { where = "above", label = "Insert above selection" },
+        { where = "below", label = "Insert below selection" },
+        { where = "end",   label = "Insert at end" },
+    }) do
+        places[#places + 1] = { where = item.where, label = item.label,
+                                possible = articulationInsertRow(item.where) ~= nil }
+    end
+    return places
+end
+
+-- Which row and column each button of a list falls in.
+--
+-- The lists are written as ROWS: a button carrying sameLine sits beside the one before
+-- it, and one without starts a new row. A hidden button takes no place at all -- the
+-- button after it moves up into its slot, which is where SameLine puts it anyway.
+function buttonGridPlaces(buttonsData)
+    local places, row, column = {}, 0, 0
+    for index, data in ipairs(buttonsData) do
+        if data.hide then
+            places[index] = false
+        else
+            if data.sameLine and row > 0 then
+                column = column + 1
+            else
+                row, column = row + 1, 1
+            end
+            places[index] = column
+        end
+    end
+    return places
+end
+
+-- Where each column of a set of button lists begins, measured from the widest name in it.
+--
+-- Laid out as rows alone, a row of two short names above a row of two long ones leaves
+-- the second button of each starting somewhere else, and a block of buttons reads as a
+-- ragged edge rather than as columns. Each column is given the room its widest entry
+-- needs and every button in it begins there.
+--
+-- Measured across all the lists at once, so a column keeps its place across a separator
+-- drawn between two of them.
+function buttonColumnOffsets(lists)
+    local framePadX = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FramePadding())
+    local spacingX = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_ItemSpacing())
+    local widest = {}
+    for _, buttonsData in ipairs(lists) do
+        local places = buttonGridPlaces(buttonsData)
+        for index, data in ipairs(buttonsData) do
+            local column = places[index]
+            if column then
+                local width = reaper.ImGui_CalcTextSize(ctx, data.name) + framePadX * 2
+                widest[column] = math.max(widest[column] or 0, width)
+            end
+        end
+    end
+    local offsets, at = {}, 0
+    for column = 1, #widest do
+        offsets[column] = at
+        at = at + widest[column] + spacingX
+    end
+    return offsets
+end
+
+-- Draws a list of buttons with every column where buttonColumnOffsets put it. startX is
+-- where the first column begins, which is wherever the block itself begins.
+function createMappingButtonGrid(buttonsData, dontCreateButtons, offsets, startX)
+    local places = buttonGridPlaces(buttonsData)
+    for index, data in ipairs(buttonsData) do
+        local column = places[index]
+        local columnX = (column and column > 1 and offsets[column])
+            and (startX + offsets[column]) or nil
+        createMappingButton(data, dontCreateButtons, columnX)
+    end
+end
+
+-- A button that offers more than one way in: the plain click goes on doing what it always
+-- did, and shift or the right button asks instead. Answers whether the plain click
+-- happened, so a caller that has no menu reads exactly as it did before there were any.
+local function mappingButtonWithMenu(data)
+    local menuId = data.menu and ("mappingMenu" .. data.name) or nil
+    local clicked = reaper.ImGui_Button(ctx, data.name)
+    local plain = clicked
+    if menuId and (clicked and shift
+       or reaper.ImGui_IsItemClicked(ctx, reaper.ImGui_MouseButton_Right())) then
+        reaper.ImGui_OpenPopup(ctx, menuId)
+        plain = false
+    end
+    if menuId and reaper.ImGui_BeginPopup(ctx, menuId) then
+        data.menu()
+        if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+        reaper.ImGui_EndPopup(ctx)
+    end
+    return plain
+end
+
+function createMappingButton(data, dontCreateButtons, columnX)
+    -- A column that is about another column -- a colour for the group, a colour for the
+    -- layer -- has nothing to act on while that column is not in the map. Offered but not
+    -- pressable, rather than left out: a row that comes and goes moves the rows under it,
+    -- and what the button is for is worth reading before the column it needs exists.
+    local needsMissing = data.needs and not features.columnOn(mapping, data.needs)
+    local disable = (not devMode and inDevMappings[data.name]) or data.disabled or needsMissing
+    if needsMissing and not data.disabledText then
+        data.disabledText = (data.tip and data.tip .. "\n\n" or "")
+            .. "Add " .. data.needs .. " first: there is nothing to do here without it."
+    end
     if disable then 
         reaper.ImGui_BeginDisabled(ctx) 
     end
@@ -1122,6 +1603,12 @@ function createMappingButton(data, dontCreateButtons)
     
     if not data.hide then
         if data.sameLine and not dontCreateButtons then reaper.ImGui_SameLine(ctx) end
+        -- Where this button's column begins, for a list drawn as a grid: SameLine has
+        -- left the cursor directly after the button before it, and this moves it out to
+        -- the place the column starts. See buttonColumnOffsets.
+        if columnX and not dontCreateButtons then
+            reaper.ImGui_SetCursorPosX(ctx, columnX)
+        end
         local triggerName = data.triggerName and data.triggerName or data.name:gsub("%s", "")
         
         local keyTrigger = nil 
@@ -1150,10 +1637,11 @@ function createMappingButton(data, dontCreateButtons)
         
         local doTrigger
         if data.func then
+            -- A button that offers more than one way in carries a menu, as the action
+            -- buttons do: the plain click goes on doing what it always did, and shift
+            -- or the right button asks instead.
             if not dontCreateButtons then 
-                if reaper.ImGui_Button(ctx, data.name) then 
-                    doTrigger = true
-                end
+                if mappingButtonWithMenu(data) then doTrigger = true end
             end
             if (keyTrigger and (not data.ctrl and not ctrl or data.ctrl == ctrl) and (not data.shift and not shift or data.shift == shift) and (not data.alt and not alt or data.alt == alt) and (not data.cmd and not cmd or data.cmd == cmd) and keyTriggerTrigger) then 
                 doTrigger = true
@@ -1173,16 +1661,19 @@ function createMappingButton(data, dontCreateButtons)
         --       #tableInfo = #tableInfo + 1
         --    end
         elseif data.buttonType == "popup" then
+            -- A popup button can carry a menu too: the plain press asks what it always
+            -- asked, and the menu says where the answer goes.
             if not dontCreateButtons then 
-                if reaper.ImGui_Button(ctx, data.name) then                     
-                    doTrigger = true                    
-                end
+                if mappingButtonWithMenu(data) then doTrigger = true end
             end
             if ((not data.ctrl and not ctrl or data.ctrl == ctrl) and (not data.shift and not shift or data.shift == shift) and (not data.alt and not alt or data.alt == alt) and (not data.cmd and not cmd or data.cmd == cmd) and keyTriggerTrigger) then 
                 doTrigger = true                    
             end
             if doTrigger then 
                 popup = triggerName
+                -- A place chosen from this button's menu belongs to the press that chose
+                -- it. A plain press is "wherever it goes by default" again.
+                popupInsertWhere = nil
             end
         elseif data.buttonType == "multi" then
             if not dontCreateButtons then 
@@ -1222,7 +1713,9 @@ function createMappingButton(data, dontCreateButtons)
                 end
             end
         else
-            if not mapping[triggerName] then
+            -- Asked of the registry rather than of the table, because for one or two
+            -- columns a map that says nothing has them anyway: see features.columnOn.
+            if not features.columnOn(mapping, triggerName) then
                 if not dontCreateButtons then 
                     if reaper.ImGui_Button(ctx, data.name) then
                         doTrigger = true
@@ -1234,12 +1727,38 @@ function createMappingButton(data, dontCreateButtons)
                 if doTrigger then 
                     mapping[triggerName] = true
                     setFocusOnNewMapping = data.focusName and data.focusName or data.name
+                    -- The columns that come with this one. A group is drawn together on
+                    -- the surfaces and has to be drawn in something, so its colour arrives
+                    -- with it; the same for a layer. Not forced on: these are the columns
+                    -- with a cross of their own, so one tick takes the colour off again.
+                    for _, also in ipairs(data.adds or {}) do
+                        mapping[also] = true
+                    end
+                    -- A column that can work itself out says so in the registry, and is
+                    -- filled in as it is added rather than left empty: four numbers over a
+                    -- map of thirty articulations is work the icons and the names can
+                    -- mostly do, and a wrong guess is one keystroke to put right.
+                    if data.fillOnAdd and triggerName == auto_articulation.FIELD then
+                        fillAutoArticulation()
+                    end
                 end
             else
                 if not dontCreateButtons then 
                     if redCross(triggerName .. "Remove", 20) then
                         undo_redo.commit({tableInfo, mapping})
-                        mapping[triggerName] = nil
+                        -- Written down as false where saying nothing would read as on, or
+                        -- the map would come back with the column it was told to drop.
+                        --
+                        -- Spelled out rather than as "defaultOn and false or nil", which
+                        -- is always nil: false fails the "and" and "or" takes the other
+                        -- side every time. That is why Layer color could not be removed --
+                        -- it was written out as nothing, and nothing is what the column
+                        -- reads as on.
+                        if data.defaultOn then
+                            mapping[triggerName] = false
+                        else
+                            mapping[triggerName] = nil
+                        end
                     end 
                     setToolTipFunc("Remove " .. data.name .. " from mapping")
                     reaper.ImGui_SameLine(ctx, 20)
@@ -1280,15 +1799,11 @@ end
 
 function editFirstSelected(firstArticulationScriptOnFirstSelectedTrack)
     if firstArticulationScriptOnFirstSelectedTrack then
-        if #tableInfo > 0 then   
-            popupOkCancelTitle = 'Edit other articulation script?'
-            popupOkCancelDescription = 'Edit articulation script from first selected track?\n\nAll non-saved settings will be lost!!'
-            popupOkCancelFunc = importTable
-            popupOkCancelFuncVal = firstArticulationScriptOnFirstSelectedTrack
-            reaper.ImGui_OpenPopup(ctx, popupOkCancelTitle) 
-        else
-            importTable(firstArticulationScriptOnFirstSelectedTrack)
-        end
+        confirmLosingChanges(
+            'Edit other articulation script?',
+            'Edit articulation script from first selected track?\n\nThis map has changes that are not saved.',
+            importTable, firstArticulationScriptOnFirstSelectedTrack,
+            'Save and edit')
     end
 end
 
@@ -1364,22 +1879,206 @@ function importReabank(pathes)
     end
 end
 
+-- The formats that are a whole map in one file, by the extension that names them.
+--
+-- Seven of them now, and every place that used to spell out "articulation scripts,
+-- expression maps and reabanks" asks this instead: what mapKindOf will claim, what the
+-- tooltip says while a file is over the window, what the Open menu offers, and what the
+-- popup lists when a file is none of them. Adding the eighth means adding a line here.
+--
+-- The two that are not read a row at a time -- the articulation script, which carries
+-- this system's own JSON, and the reabank -- bring their own opener. Every other format
+-- is a reader module in Functions/Importers that says its own name, extension and place
+-- in the order, and the loop below takes it from there.
+mapFormats = {
+    jsfx = {
+        label = "articulation script",
+        order = 10,
+        -- An articulation script is not read like the others: it carries this system's
+        -- own JSON, and importTable already knows how to take it.
+        openWith = function(path) return importTable(path) end,
+    },
+    reabank = {
+        label = "Reaticulate reabank",
+        order = 30,
+        -- Several files are one import, and a bank file can hold several banks, so it
+        -- brings its own opener rather than going through importMapFile.
+        many = true,
+        openWith = function(paths) return importReabank(paths) end,
+    },
+}
+for _, reader in ipairs(mapReaders) do
+    -- Everything the Creator needs to know about a format is in the reader's own file.
+    mapFormats[reader.ext] = {
+        label = reader.label,
+        order = reader.order,
+        read = reader.read,
+        toMap = function(parsed) return reader.toMap(parsed, articulation_icons) end,
+        nameFromFile = reader.nameFromFile,
+        peek = reader.peek,
+    }
+end
+
+-- The formats in the order they are shown, which is the order they were added in:
+-- this system's own first, then Cubase and Reaticulate, then the rest alphabetically by
+-- the program that writes them.
+function mapFormatsInOrder()
+    local list = {}
+    for ext, format in pairs(mapFormats) do
+        list[#list + 1] = { ext = ext, format = format }
+    end
+    table.sort(list, function(a, b) return a.format.order < b.format.order end)
+    return list
+end
+
+-- "articulation scripts (.jsfx), Cubase expression maps (.expressionmap), ...", for the
+-- popup that has to say what this can open.
+function mapFormatsSentence()
+    local parts = {}
+    for _, entry in ipairs(mapFormatsInOrder()) do
+        parts[#parts + 1] = entry.format.label .. "s (." .. entry.ext .. ")"
+    end
+    local last = table.remove(parts)
+    return table.concat(parts, ", ") .. " and " .. last
+end
+
+-- Brings another program's articulation map in as the map being edited.
+--
+-- One entry in the file becomes one articulation. What comes across is the names, the
+-- keyswitches with the velocities that tell them apart, the order they are listed in --
+-- as the Stream Deck index, because that order is the one the program shows them in --
+-- and whatever else the format happens to carry: a colour, a group, a delay.
+--
+-- Cubase's expression maps come through here too. A slot there is atomic -- see
+-- cubase_map.lua for why Cubase's groups cannot be read as this system's layers.
+function importMapFile(kind, path)
+    local format = mapFormats[kind]
+    if not format or not format.read then return false end
+
+    local file = io.open(path, "r")
+    if not file then
+        popupOkTitle = "Could not read that file"
+        popupOkDescription = "Nothing could be read from:\n\n" .. tostring(path)
+        reaper.ImGui_OpenPopup(ctx, popupOkTitle)
+        return false
+    end
+    local text = file:read("a")
+    file:close()
+
+    local parsed, why = format.read(text)
+    if not parsed then
+        popupOkTitle = "Not a " .. format.label
+        popupOkDescription = (why or ("That file could not be read as a " .. format.label .. "."))
+            .. "\n\n" .. tostring(path)
+        reaper.ImGui_OpenPopup(ctx, popupOkTitle)
+        return false
+    end
+
+    local made = format.toMap(parsed)
+    undo_redo.commit({tableInfo, mapping})
+    resetCreator()
+    tableInfo = made.tableInfo
+    -- Digital Performer keeps no name for the map inside the file, only a vendor's id,
+    -- so the file's own name is the only one there is.
+    local name = made.mapName
+    if not name and format.nameFromFile then
+        name = (file_handling.get_last_path_component(path) or ""):gsub("%.[^.]+$", "")
+        if name == "" then name = nil end
+    end
+    mapName = name or mapName
+    mapping = mapping_handling.createMappingsFromTable(tableInfo)
+    mappingType = mapping_handling.createTableOrderFromUsedMappings(mapping)
+    -- An import is a map that has never been saved, so it is not pretending otherwise.
+    savedMapSignature = nil
+    undo_redo.commit({tableInfo, mapping})
+
+    -- A format that allows several maps in one file, with a file that uses it. Said
+    -- plainly rather than quietly opening the first of five.
+    if parsed.otherMapCount and parsed.otherMapCount > 0 then
+        popupOkTitle = "More than one map in that file"
+        popupOkDescription = "That file holds " .. (parsed.otherMapCount + 1) ..
+            " maps. The first one was opened.\n\n" .. tostring(path)
+        reaper.ImGui_OpenPopup(ctx, popupOkTitle)
+    end
+    return true
+end
+
+-- Which kind of map that file is, or nothing if it is not one.
+--
+-- Mostly the extension settles it. One format needs the file opened first: a .plist is
+-- Apple's general property list, and a preference file is a far more likely thing to
+-- find on disk than a Logic articulation set, so a stray one must not be claimed.
+function mapKindOf(path)
+    local ext = ((path or ""):match("^.+%.(.+)$") or ""):lower()
+    local format = mapFormats[ext]
+    if not format then return nil end
+    if format.peek then
+        local file = io.open(path, "r")
+        if not file then return nil end
+        -- The key sits near the top of an articulation set and a preference file can be
+        -- large, so only the beginning is read.
+        local head = file:read(4096) or ""
+        file:close()
+        if not head:find(format.peek, 1, true) then return nil end
+    end
+    return ext
+end
+
+-- Opens a map of any of the kinds this can read, asking first when there is something
+-- to lose.
+--
+-- Dropping a file on the window and choosing one from the Open menu both come through
+-- here, so a file opens the same way whichever way it arrived, and there is one place
+-- that knows what each kind needs doing to it.
+--
+-- reabankPaths is for a drop of several reabanks at once; one path is the usual case.
+function openMapFile(kind, path, reabankPaths)
+    local format = mapFormats[kind]
+    if not format then
+        popupOkTitle = "Not a map this can open"
+        popupOkDescription = "This opens " .. mapFormatsSentence() .. ".\n\n" .. tostring(path)
+        reaper.ImGui_OpenPopup(ctx, popupOkTitle)
+        return
+    end
+
+    -- A reabank is the one format where several files are one import.
+    local what = format.many and (reabankPaths or { path }) or path
+    local open = format.openWith or function(target) return importMapFile(kind, target) end
+
+    confirmLosingChanges(
+        'Open this ' .. format.label .. '?',
+        'Open the ' .. format.label .. '.\n\nThis map has changes that are not saved.',
+        open, what, 'Save and open')
+end
+
 function dropFiles(whereToInsert, rowStart)
     if reaper.ImGui_BeginDragDropTarget(ctx) then
         local rv, peak = reaper.ImGui_AcceptDragDropPayloadFiles(ctx, 0, reaper.ImGui_DragDropFlags_AcceptBeforeDelivery())
         local rv, firstPath = reaper.ImGui_GetDragDropPayloadFile(ctx, 0)
         local ext = firstPath:match("^.+%.(.+)$") or ""
+
+        -- A map opens wherever it is dropped.
+        --
+        -- The table and the name field claim a drop before this had a say -- they take
+        -- any file and use its name -- so an articulation script dropped on the Creator
+        -- became an articulation called "Strings.jsfx" instead of opening. A file that
+        -- IS a map is almost never meant as a name, so being one wins over where it
+        -- landed.
+        -- Asked once: for a .plist this opens the file, and this runs every frame the
+        -- file is held over the window.
+        local droppedKind = mapKindOf(firstPath)
+        if droppedKind then whereToInsert = nil end
         
         reaper.ImGui_PushFont(ctx, font, math.ceil(appSettings.fontSize/100 * 16))
-        if not whereToInsert and ext == "jsfx" then 
+        if not whereToInsert and droppedKind == "jsfx" then 
             local jsonString = file_handling.readFileForJsonLine(firstPath)        
             if jsonString then
                 whereToInsert = "jsfx"
-                reaper.ImGui_SetTooltip(ctx,"Release to edit Articulation Script.")
+                reaper.ImGui_SetTooltip(ctx,"Release to open the articulation script.")
             end
-        elseif not whereToInsert and ext == "reabank" then 
-            whereToInsert = ext
-            reaper.ImGui_SetTooltip(ctx,"Release to import and convert reabank file.")        
+        elseif not whereToInsert and droppedKind then 
+            whereToInsert = droppedKind
+            reaper.ImGui_SetTooltip(ctx,"Release to open the " .. mapFormats[droppedKind].label .. ".")
         elseif whereToInsert == "mapName" then
             reaper.ImGui_SetTooltip(ctx,"Release to add map name.\n - Hold down Super to add to exisiting file name.\n - Add Shift to add to before file name.\n - Hold Ctrl to use folder content as articulations.")
         elseif whereToInsert == "articulation" then
@@ -1393,14 +2092,19 @@ function dropFiles(whereToInsert, rowStart)
             for i = 0, count - 1 do 
                 local rv, fileName = reaper.ImGui_GetDragDropPayloadFile(ctx, i)
                 if rv and fileName then
-                    if whereToInsert == "jsfx" then 
-                        importTable(fileName)
-                        break
-                    elseif whereToInsert == "reabank" then 
+                    local droppedFormat = mapFormats[whereToInsert]
+                    if droppedFormat and droppedFormat.many then
+                        -- Several files, one import. The others in the drop that are not
+                        -- of this format are not part of it.
                         local ext = fileName:match("^.+%.(.+)$") or ""
-                        if ext ==  "reabank" then 
+                        if ext:lower() == whereToInsert then 
                             table.insert(filePathes, fileName)
                         end
+                    elseif droppedFormat then 
+                        -- One at a time: each is a whole map, so a second would only
+                        -- throw the first away.
+                        droppedMap = { kind = whereToInsert, path = fileName }
+                        break
                     elseif whereToInsert == "mapName" then 
                         if not mapName then mapName = "" end
                         if cmd then  
@@ -1453,11 +2157,24 @@ function dropFiles(whereToInsert, rowStart)
                 mapping.Channel = true
             end
 
-            if whereToInsert == "reabank" and #filePathes > 0 then 
-                importReabank(filePathes)                        
+            local droppedFormat = mapFormats[whereToInsert]
+            if droppedFormat and droppedFormat.many and #filePathes > 0 then 
+                droppedMap = { kind = whereToInsert, paths = filePathes }
             end
         end
         reaper.ImGui_EndDragDropTarget(ctx)
+    end
+
+    -- Acted on after the drop target is closed rather than inside it.
+    --
+    -- Every one of these replaces the map that is open, so each asks first when there is
+    -- something to lose -- the same question New, Open and Close ask. The question opens
+    -- a popup, and a popup opened from inside a drag-and-drop target is opened in the
+    -- middle of something else; done here it is just a popup like any other.
+    if droppedMap then
+        local dropped = droppedMap
+        droppedMap = nil
+        openMapFile(dropped.kind, dropped.path, dropped.paths)
     end
 end
 
@@ -1465,25 +2182,60 @@ end
 local function loop()
     -- The row of buttons along the bottom is on one line, so the window can never be
     -- narrower than that row; bottomRowWidth is measured as it is drawn.
-    local minimumsWidth = math.max(math.ceil(appSettings.fontSize/100 * 704), bottomRowWidth or 0)
+    -- 700 whatever the font is set to: the mappings, filters and extras are four rows of
+    -- buttons side by side, and below that they wrap and the panel stops making sense.
+    -- The scaled figure is what a larger font needs on top of that.
+    local minimumsWidth = math.max(700, math.ceil(appSettings.fontSize/100 * 704),
+                                   bottomRowWidth or 0)
     reaper.ImGui_SetNextWindowBgAlpha(ctx, 1) -- Transparent background
     
     modern_ui.apply(ctx)
     --modern_ui.ApplyReaperThemeToImGui()
     
     reaper.SetExtState("articulationMap", "currentMapName", mapName and mapName or "", false)
+
+    -- Which script this window is editing, for the List Overview to read.
+    --
+    -- Written every frame, and written as nothing when no map is open. It used to be set
+    -- only while a map WAS open, which meant that after closing one the last path stayed
+    -- behind: the List Overview went on offering "Save script and update" for a script
+    -- this window no longer had, and clicking it asked for a save of nothing.
+    reaper.SetExtState("articulationMap", "scriptThatIsOpen",
+        (mapName and mapName ~= "")
+            and (reaper.GetResourcePath() .. "/Effects/Articulation Scripts/" .. mapName .. ".jsfx")
+            or "", false)
+    -- A script handed over by the List Overview, to edit or to start.
+    --
+    -- Nothing is touched before the script is opened. It used to empty the table and name
+    -- the map after the track first, whichever of the two this was -- and that named map
+    -- with nothing in it is a map with unsaved changes, so the question "edit this
+    -- script?" answered itself with a popup and the script was never read. What was left
+    -- on screen was an empty map named after the track: a new script, which is not what
+    -- "Click to edit script" was clicked for. resetCreator marks a map saved as the
+    -- Creator starts, so this was so even on the very first frame of a fresh window.
     openPath = reaper.GetExtState("articulationMap", "openScript")
     if openPath and openPath ~= "" then 
         reaper.DeleteExtState("articulationMap", "openScript", true)        
-        tableInfo = {}
-        local track = reaper.GetSelectedTrack(0, 0)
-        if track then 
-            trackNameRet, trackName = reaper.GetTrackName(track)
-        end
-        if trackNameRet then 
-            mapName = trackName
-        end
-        if openPath ~= "[EMPTY]" then 
+        if openPath:sub(1, 7) == "[EMPTY]" then
+            -- "Create new script": an empty map, named after the track it is for.
+            tableInfo = {}
+            -- The name the List Overview sent with it, which is the track it was showing.
+            -- Only asked for here when nothing came with it, because the selected track is
+            -- not always that one: a MIDI editor open on an item from elsewhere is enough
+            -- for the two to differ, and the map would come out named after the wrong one.
+            local sent = openPath:match("^%[EMPTY%]\t(.+)$")
+            if sent then
+                mapName = sent
+            else
+                local track = reaper.GetSelectedTrack(0, 0)
+                if track then
+                    local named, trackName = reaper.GetTrackName(track)
+                    if named then mapName = trackName end
+                end
+            end
+        else
+            -- Everything the map holds comes out of the file, name and all, and a read
+            -- that fails leaves what was here rather than emptying it.
             editFirstSelected(openPath)
         end
     end
@@ -1492,6 +2244,9 @@ local function loop()
     if openJson and openJson ~= "" then 
         reaper.DeleteExtState("articulationMap", "openJson", true)        
         importArticulationSet(true, openJson)
+        -- A map handed over by the browser is the map as it is on disk, so there is
+        -- nothing to lose yet. Without this the next New or Close would say otherwise.
+        markMapSaved()
     end
 
     -- A layer's number is where it appears, counting from the top, so it is worked out
@@ -1503,8 +2258,18 @@ local function loop()
     saveScript = reaper.GetExtState("articulationMap", "saveScript")
     if saveScript and saveScript ~= "" then 
         reaper.DeleteExtState("articulationMap", "saveScript", true)
-        addmapToSelectedTracks()
-        closeApp()
+        -- Only if there is a map to save. The List Overview asks for this when it thinks
+        -- this window holds the script it is looking at, and if it is wrong about that
+        -- the answer is to do nothing and say so, not to generate from an empty table.
+        if mapName and mapName ~= "" then
+            addmapToSelectedTracks()
+            closeApp()
+        else
+            popupOkTitle = "Nothing to save"
+            popupOkDescription = "No map is open in the Script Creator, so there is\n" ..
+                "nothing to save and send to the track."
+            reaper.ImGui_OpenPopup(ctx, popupOkTitle)
+        end
     end
     
     if windowW and windowH and minimumsWidth and not mouseDown then
@@ -1577,14 +2342,20 @@ local function loop()
         mouseDown = reaper.ImGui_IsMouseClicked(ctx, 0, false)
         mouseRelease = reaper.ImGui_IsMouseReleased(ctx, 0) 
         isMouseDoubleClickImgui = reaper.ImGui_IsMouseDoubleClicked( ctx,0 )
-        downArrow = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_DownArrow())
-        upArrow = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_UpArrow())
+        -- A popup is a conversation of its own, and the arrows belong to it while it is
+        -- up: without this they walked the table underneath at the same time, which took
+        -- the focus out of the icon picker and off down the rows behind it.
+        local aPopupIsUp = reaper.ImGui_IsPopupOpen(ctx, "",
+            reaper.ImGui_PopupFlags_AnyPopupId() | reaper.ImGui_PopupFlags_AnyPopupLevel())
 
-        downArrow_pressed = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_DownArrow())
-        upArrow_pressed = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_UpArrow())
+        downArrow = not aPopupIsUp and reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_DownArrow())
+        upArrow = not aPopupIsUp and reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_UpArrow())
 
-        leftArrow = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_LeftArrow())
-        rightArrow = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_RightArrow())
+        downArrow_pressed = not aPopupIsUp and reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_DownArrow())
+        upArrow_pressed = not aPopupIsUp and reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_UpArrow())
+
+        leftArrow = not aPopupIsUp and reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_LeftArrow())
+        rightArrow = not aPopupIsUp and reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_RightArrow())
         tab = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_Tab())
         mouse_pos_x, mouse_pos_y = reaper.ImGui_GetMousePos(ctx)
         
@@ -1612,10 +2383,10 @@ local function loop()
         
         reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_ItemSpacing(),math.ceil(appSettings.fontSize/100 * 4), math.ceil(appSettings.fontSize/100 * 2))
         if redCross("CloseApp", math.ceil(appSettings.fontSize/100 * 20)) or checkShortCut("W", true) then 
-            popupOkCancelTitle = 'Close app?'
-            popupOkCancelDescription = 'Do you want to close this window.\n\nAll non saved settings will be lost!!' 
-            popupOkCancelFunc = closeApp
-            reaper.ImGui_OpenPopup(ctx, popupOkCancelTitle)  
+            confirmLosingChanges(
+                'Close app?',
+                'Do you want to close this window.\n\nThis map has changes that are not saved.',
+                closeApp, nil, 'Save and close')
         end 
         setToolTipFunc("Close Articulation Map Creator (cmd+w)")
         
@@ -1682,6 +2453,29 @@ local function loop()
                 saveAppSettings()
             end
 
+            -- Low-latency monitoring bypasses effects that report latency, which silences
+            -- an articulation script using PDC completely. Turning the script's own PDC
+            -- off instead keeps it working, for the selected track, while that mode is on.
+            if appSettings.adaptivePdc == nil then appSettings.adaptivePdc = true end
+            ret, val = reaper.ImGui_Checkbox(ctx, "Adaptive PDC in low latency mode", appSettings.adaptivePdc)
+            if ret then
+                appSettings.adaptivePdc = val
+                saveAppSettings()
+            end
+            setToolTipFunc("While low-latency monitoring is on, REAPER bypasses effects that report latency -- including an articulation script using PDC, which then stops responding at all.\n\nThis turns the script's own Use PDC off for the selected track instead, and puts it back when low latency ends or the selection moves.")
+
+            if appSettings.adaptivePdc then
+                reaper.ImGui_Indent(ctx)
+                if appSettings.adaptivePdcUsePlaybackOffset == nil then appSettings.adaptivePdcUsePlaybackOffset = true end
+                ret, val = reaper.ImGui_Checkbox(ctx, "Use media playback offset meanwhile", appSettings.adaptivePdcUsePlaybackOffset)
+                if ret then
+                    appSettings.adaptivePdcUsePlaybackOffset = val
+                    saveAppSettings()
+                end
+                setToolTipFunc("With PDC off the script still delays by its own figure and nothing compensates, so notes play late.\n\nThe track's media playback offset does the same job as PDC without reporting latency, so it stands in while PDC is off and the timing stays right. Put back with everything else afterwards.")
+                reaper.ImGui_Unindent(ctx)
+            end
+
             -- Low-latency monitoring bypasses effects that report latency, which switches
             -- an articulation script off entirely and the track stops responding.
             if appSettings.keepScriptsInLowLatency == nil then appSettings.keepScriptsInLowLatency = true end
@@ -1720,6 +2514,15 @@ local function loop()
                 saveAppSettings()
             end 
             setToolTipFunc("Set the width of the Group column. If you use long names you might want it wider")
+            
+            reaper.ImGui_SetNextItemWidth(ctx, 150)
+            ret, appSettings.tableIconSize = reaper.ImGui_SliderInt(ctx, "Icon size",
+                appSettings.tableIconSize or 100, 50, 300)
+            if ret then
+                saveAppSettings()
+            end
+            setToolTipFunc("How big the icons are drawn in the table, against the text beside them.\n" ..
+                "A row grows to hold its icon, so this also sets how tall the rows are.")
             
             reaper.ImGui_Separator(ctx)
             
@@ -1897,19 +2700,15 @@ local function loop()
             end
     
             function newMap()
-                if #tableInfo > 0 then   
-                    popupOkCancelTitle = 'Create new script?'
-                    popupOkCancelDescription = 'Do you want to create a new articualtion script.\n\nAll settings will be reset!!'
-                    popupOkCancelFunc = resetCreator
-                    reaper.ImGui_OpenPopup(ctx, popupOkCancelTitle) 
-                else
-                    resetCreator()  
-                end
+                confirmLosingChanges(
+                    'Create new script?',
+                    'Do you want to create a new articulation script.\n\nThis map has changes that are not saved.',
+                    resetCreator, nil, 'Save and new')
             end
     
 
             
-            function popupOkCancel(title, message, func, funcVal)
+            function popupOkCancel(title, message, func, funcVal, saveLabel)
                 -- Always center this window when appearing
                 local center_x, center_y = reaper.ImGui_Viewport_GetCenter(reaper.ImGui_GetWindowViewport(ctx))
                 reaper.ImGui_SetNextWindowPos(ctx, center_x, center_y, reaper.ImGui_Cond_Appearing(), 0.5, 0.5)
@@ -1927,16 +2726,38 @@ local function loop()
                   --  ImGui.Checkbox(ctx, "Don't ask me next time", popups.modal.dont_ask_me_next_time)
                   --ImGui.PopStyleVar(ctx)
                 
-                  if reaper.ImGui_Button(ctx, 'OK', 120, 0) or enter then  
+                  -- Plain enter answers this one; cmd and enter answers the save, so the
+                  -- two do not both fire on the same keystroke.
+                  if reaper.ImGui_Button(ctx, actionLabelFrom(saveLabel), 120, 0) or (enter and not cmd) then  
                       func(funcVal)
                       reaper.ImGui_CloseCurrentPopup(ctx)  
                       popupOkCancelTitle = nil
+                      popupOkCancelSaveLabel = nil
                   end
                   reaper.ImGui_SetItemDefaultFocus(ctx)
+
+                  -- Saving first is the answer most people want, and the one that was
+                  -- missing: the question used to be lose it or stay here.
+                  if saveLabel then
+                      reaper.ImGui_SameLine(ctx)
+                      local saveAsked = reaper.ImGui_Button(ctx, saveLabel, 160, 0)
+                          or reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_S())
+                          or (cmd and enter)
+                      if saveAsked then
+                          export.createObjectForExport()
+                          markMapSaved()
+                          func(funcVal)
+                          reaper.ImGui_CloseCurrentPopup(ctx)
+                          popupOkCancelTitle = nil
+                          popupOkCancelSaveLabel = nil
+                      end
+                  end
+
                   reaper.ImGui_SameLine(ctx)
                   if reaper.ImGui_Button(ctx, 'Cancel', 120, 0) or escape then 
                       reaper.ImGui_CloseCurrentPopup(ctx) 
                       popupOkCancelTitle = nil
+                      popupOkCancelSaveLabel = nil
                   end
                   reaper.ImGui_EndPopup(ctx)
                 end
@@ -1977,13 +2798,57 @@ local function loop()
               disabled = not firstArticulationPath, 
               disabledText = "No articulation map matching this format on selected track"
             },{
-              name = "Open", key = "O", cmd = true, sameLine = false, func = function() importTable() end,
-              tip = "Open an existing articulation map."
+              name = "Open", key = "O", cmd = true, sameLine = false,
+              func = function()
+                  -- The same question as New or Close: opening another map loses this
+                  -- one, so it is asked about in the same way, and the browser is only
+                  -- reached once that is settled.
+                  confirmLosingChanges(
+                      'Open another articulation script?',
+                      'Open another articulation script.\n\nThis map has changes that are not saved.',
+                      openScriptBrowserForOpening, nil, 'Save and open')
+              end,
+              tip = "Open an existing articulation map, from the Scripts Browser.\n" ..
+                    "Shift-click or right-click to import from elsewhere.",
+              menu = function()
+                  if reaper.ImGui_Selectable(ctx, "Open from the Scripts Browser") then
+                      openScriptBrowserForOpening()
+                      reaper.ImGui_CloseCurrentPopup(ctx)
+                  end
+                  setToolTipFunc("The maps in your articulation scripts folder, with\n" ..
+                      "what is in each one and a search over the lot.")
+
+                  -- Named after the thing the system actually calls it, so the item
+                  -- reads as an instruction rather than as jargon.
+                  local browserName = file_handling.fileManagerName()
+                  if reaper.ImGui_Selectable(ctx, "Open from " .. browserName .. "...") then
+                      local picked, path = reaper.GetUserFileNameForRead(
+                          "", "Open an articulation map from another program", "")
+                      if picked and path and path ~= "" then
+                          -- Asked after the file is chosen rather than before it:
+                          -- choosing is how people change their mind, and a question in
+                          -- front of the dialog is one they must answer to get to it.
+                          openMapFile(mapKindOf(path), path)
+                      end
+                      reaper.ImGui_CloseCurrentPopup(ctx)
+                  end
+                  -- One line per format, from the same list everything else uses, so
+                  -- the tip cannot fall behind what can actually be opened.
+                  local lines = { "Open a map from anywhere on disk:" }
+                  for _, entry in ipairs(mapFormatsInOrder()) do
+                      local what = " - a " .. entry.format.label .. " (." .. entry.ext .. ")"
+                      if entry.ext == "jsfx" then
+                          what = " - an articulation script from outside the articulation scripts folder"
+                      end
+                      lines[#lines + 1] = what
+                  end
+                  setToolTipFunc(table.concat(lines, "\n"))
+              end
             },{
               name = "Folder", key = "F", cmd = true, sameLine = true, func = function() openArticulationFolder() end,
               tip = "Show folder containing articulation maps."
             },{
-              name = "Save", key = "S", cmd = true, sameLine = true, func = function() export.createObjectForExport() end,
+              name = "Save", key = "S", cmd = true, sameLine = true, func = function() export.createObjectForExport(); markMapSaved() end,
               tip = "Save the current map", hide = #tableInfo == 0, buttonType = "action"
             }}
             for _, data in ipairs(buttonsData) do
@@ -2189,10 +3054,6 @@ len > 0 ? (
         local liveArticulationKeys = {"L"}
 
         if mapName then
-            -- for bidirectional call to articualtion list
-            local path = reaper.GetResourcePath() .. "/Effects/Articulation Scripts/" .. mapName .. ".jsfx"
-            reaper.SetExtState("articulationMap", "scriptThatIsOpen", path, false)
-
             --reaper.ImGui_Separator(ctx)
             reaper.ImGui_Spacing(ctx)
             if #tableInfo == 0 then
@@ -2322,13 +3183,46 @@ len > 0 ? (
                             --reaper.ImGui_Separator(ctx) 
                                 
                                 
-                            local buttonsData = features.buttons("extras")
-                            
-                            for _, data in ipairs(buttonsData) do
-                                createMappingButton(data, hideMappingsButtons) 
-                                tipTable[data.triggerName] = data.tip
+                            -- The extras are two columns side by side: there are eleven of
+                            -- them now and one stack was taller than the table beside it.
+                            -- Which button is in which column, and where in it, is in the
+                            -- registry with everything else about that column.
+                            for which, buttonsData in ipairs(features.buttonColumns("extras")) do
+                                if which > 1 and not hideMappingsButtons then
+                                    reaper.ImGui_EndGroup(ctx)
+                                    reaper.ImGui_SameLine(ctx)
+                                    reaper.ImGui_BeginGroup(ctx)
+                                    -- The first column has "Extras:" over it, so the second
+                                    -- gets an empty line of its own: without it the two
+                                    -- stacks start at different heights.
+                                    reaper.ImGui_Text(ctx, " ")
+                                end
+                                for _, data in ipairs(buttonsData) do
+                                    createMappingButton(data, hideMappingsButtons) 
+                                    tipTable[data.triggerName] = data.tip
+                                end
                             end
-                                
+
+                            -- The columns that are about how a map reads rather than what
+                            -- it sends: the names it is grouped by, the colours those are
+                            -- drawn in, the icons before them, and the numbers a surface
+                            -- addresses a key by. Not one of them changes a note; every
+                            -- one of them changes what you see, which is what puts them
+                            -- together and takes them out of Extras.
+                            if not hideMappingsButtons then
+                                reaper.ImGui_EndGroup(ctx)
+                                reaper.ImGui_SameLine(ctx)
+                                reaper.ImGui_BeginGroup(ctx)
+                                reaper.ImGui_TextColored(ctx, 0x777777FF, "Organize and look:")
+                            end
+
+                            for _, buttonsData in ipairs(features.buttonColumns("look")) do
+                                for _, data in ipairs(buttonsData) do
+                                    createMappingButton(data, hideMappingsButtons)
+                                    tipTable[data.triggerName] = data.tip
+                                end
+                            end
+
                             if not hideMappingsButtons then 
                                 reaper.ImGui_EndGroup(ctx)
                             end
@@ -2374,34 +3268,55 @@ len > 0 ? (
                         end
                         
                         --reaper.ImGui_Spacing(ctx)
-                        local buttonsData = {{
-                            name = "Add Articulation", key = "A", cmd = true, ctrl = true, func = function() addArticulation() end,
+                        local editButtonsData = {{
+                            name = "Add Articulation", key = "A", cmd = true, ctrl = true,
+                            func = function() addArticulation() end,
+                            tip = "Adds an articulation after the selection, or at the end when\n" ..
+                                  "nothing is selected.\nShift-click or right-click for where to put it.",
+                            menu = function()
+                                for _, item in ipairs(articulationInsertPlaces()) do
+                                    if not item.possible then reaper.ImGui_BeginDisabled(ctx) end
+                                    if reaper.ImGui_Selectable(ctx, item.label) then
+                                        addArticulation(nil, item.where)
+                                        reaper.ImGui_CloseCurrentPopup(ctx)
+                                    end
+                                    if not item.possible then reaper.ImGui_EndDisabled(ctx) end
+                                end
+                            end,
                         },{
-                            name = "Add Multiple Articulations", triggerName = "Art", key = "A",cmd = true, ctrl = true, alt = true, buttonType = "popup", sameLine = true
+                            name = "Add Multiple Articulations", triggerName = "Art", key = "A",cmd = true, ctrl = true, alt = true, buttonType = "popup", sameLine = true,
+                            tip = "Asks how many to add, then adds them after the selection, or at\n" ..
+                                  "the end when nothing is selected.\n" ..
+                                  "Shift-click or right-click for where to put them.",
+                            -- The same three places the single one offers. Chosen here and
+                            -- acted on when the number is given: the popup is what asks how
+                            -- many, and this only says where they go.
+                            menu = function()
+                                for _, item in ipairs(articulationInsertPlaces()) do
+                                    if not item.possible then reaper.ImGui_BeginDisabled(ctx) end
+                                    if reaper.ImGui_Selectable(ctx, item.label) then
+                                        popupInsertWhere = item.where
+                                        popup = "Art"
+                                        reaper.ImGui_CloseCurrentPopup(ctx)
+                                    end
+                                    if not item.possible then reaper.ImGui_EndDisabled(ctx) end
+                                end
+                            end,
                         },{
                             name = "Duplicate", key = "D",cmd = true, func = function() duplicateRows() end, sameLine = false
                         }}
                         
                         if hasFilterMapping then
-                            table.insert(buttonsData, {
+                            table.insert(editButtonsData, {
                                 name = "Add Filter Lane", key = "L",cmd = true, func = function() addLane() end, sameLine = true
                             })
-                            table.insert(buttonsData, {
+                            table.insert(editButtonsData, {
                                 name = "Articulation <> Lane", key = "L", cmd = true, ctrl = true, func = function()  makeArticulationALaneOrNot() end, sameLine = true, 
                                 tip = "Swap row between being an articulation or lane"
                             })
                         end
                         
-                        
-                        for _, data in ipairs(buttonsData) do
-                            createMappingButton(data, hideEditButtons) 
-                        end
-                        
-                        if not hideEditButtons then 
-                            reaper.ImGui_Separator(ctx) 
-                        end
-                        
-                        local buttonsData = {{
+                        local rowButtonsData = {{
                         name = "Select all rows", key = "A", cmd = true, shift = true, sameLine = false, func = function() selectAllRows(true) end,
                         tip = 'Select all rows'
                         },{
@@ -2434,14 +3349,30 @@ len > 0 ? (
                         end, quickKeyTrigger = true
                         }}
 
-                        table.insert(buttonsData, 2, importClipboardButton)
+                        table.insert(rowButtonsData, 2, importClipboardButton)
 
-                        if reaper.GetOS():find("OS") then 
-                            table.insert(buttonsData, 3, {
-                                name = "OCR", refocus = true, key = "O", cmd = true, shift = true, sameLine = true, func = function() run_ocr = true; first_ocr_run = 0 end,
-                                tip = 'Read screen text. This is a new experimental feature, only for MacOS. You need to install tesseract via the terminal.\nIf you are unsure how to do this, first ask AI for help. Else reach out on the forum.'
-                                })
-                        end
+                        -- On all three now. What differs is how the region is captured --
+                        -- screencapture, Windows' own screen snip, or whichever of the Linux
+                        -- tools is installed -- and that is the module's business, not this
+                        -- button's. Tesseract is the one thing the user has to install, and
+                        -- when it is missing the module says so in the words of the platform
+                        -- it is missing from.
+                        table.insert(rowButtonsData, 3, {
+                            name = "OCR", refocus = true, key = "O", cmd = true, shift = true, sameLine = true, func = function() run_ocr = true; first_ocr_run = 0 end,
+                            tip = 'Read screen text. This is a new experimental feature.\nYou need to install Tesseract; if it is missing, pressing this says how.\n\nRight-click for what the reading keeps.',
+                            -- What the reading keeps. The lines are the module's, not this
+                            -- button's: a filter added there is a line here without this
+                            -- knowing what it says. Everything is kept unless a filter is
+                            -- turned on, so an untouched menu reads the screen as it is.
+                            menu = function()
+                                reaper.ImGui_TextColored(ctx, colorGrey or 0x777777FF,
+                                    "Read from the screen:")
+                                ocr_capture.filterMenu(function(label, on)
+                                    if popupCheckbox then return popupCheckbox(label, on) end
+                                    return reaper.ImGui_Checkbox(ctx, label, on)
+                                end, setToolTipFunc)
+                            end,
+                            })
 
                         if run_ocr then      
                             local ocrHeaderText = "Select area on screen to read"
@@ -2458,19 +3389,57 @@ len > 0 ? (
                         end
 
 
-                        for _, data in ipairs(buttonsData) do
-                            createMappingButton(data, hideEditButtons) 
+                        -- Both lists are drawn as one grid of columns, each as wide as
+                        -- the widest name in it, so the second button of a row begins at
+                        -- the same place whichever row it is in -- across the separator in
+                        -- the middle as well. See buttonColumnOffsets.
+                        local editColumns = buttonColumnOffsets({ editButtonsData, rowButtonsData })
+                        local editColumnsX = reaper.ImGui_GetCursorPosX(ctx)
+
+                        createMappingButtonGrid(editButtonsData, hideEditButtons,
+                                                editColumns, editColumnsX)
+
+                        if not hideEditButtons then 
+                            reaper.ImGui_Separator(ctx) 
                         end
+
+                        createMappingButtonGrid(rowButtonsData, hideEditButtons,
+                                                editColumns, editColumnsX)
                         --end
 
                         --reaper.ImGui_Separator(ctx) 
                         
-                        separatorLine("Articulation table") 
+                        separatorLine("Preview") 
+
+                        -- What this section shows: the map as the table it is edited in, or
+                        -- the map as one of its surfaces.
+                        --
+                        -- The surfaces are drawn from the map in hand, not from a script: a
+                        -- map being worked on has not been written out and is on no track,
+                        -- and that is exactly when the question "how will this read?" comes
+                        -- up. Remembered, because somebody laying a map out for the keyboard
+                        -- is laying the whole of it out for the keyboard.
+                        appSettings.creatorPreviewView =
+                            surface_preview.isView(appSettings.creatorPreviewView)
+                            and appSettings.creatorPreviewView or surface_preview.DEFAULT
+                        local chosenPreview = surface_preview.buttons(
+                            ctx, appSettings.creatorPreviewView,
+                            { grey = 0x777777FF, transparent = colorTransparent,
+                              tip = setToolTipFunc })
+                        if chosenPreview ~= appSettings.creatorPreviewView then
+                            appSettings.creatorPreviewView = chosenPreview
+                            saveAppSettings()
+                        end
+                        local showingTheTable = chosenPreview == "table"
                         
                         if not lol or not hideTableButtons then  
                             ------------ INPUTS -------------------
                             
                             --if focusedColumn then reaper.ShowConsoleMsg(mappingType[focusedColumn]  .. "\n") end
+                            -- Only above the table. The panel is what is done to the cells
+                            -- that are selected, and a surface has no cells: a row of
+                            -- controls that cannot reach anything is worse than no row.
+                            if showingTheTable then
                             reaper.ImGui_BeginGroup(ctx)
                             -- What the options popup offers for the focused column now comes from
                             -- the registry, next to that column's heading, width, editor and
@@ -2480,19 +3449,23 @@ len > 0 ? (
                             -- so. Proved branch by branch against a copy of that chain.
                             local function renderNotesHeldToggle(columnName, modifierCount)
                                 reaper.ImGui_SameLine(ctx)
-                                local isHeld = false
-                                for row, v in ipairs(tableInfo) do
-                                    if tableInfo[row][columnName .. "Held"] then
-                                        isHeld = true
-                                    end
-                                end
+                                -- Read off the selection, because that is what pressing it
+                                -- changes. Saying "On" because some other articulation holds
+                                -- the note would be telling the wrong story.
+                                local shown = selectedArticulationsCountKeys
+                                if not shown or #shown == 0 then shown = articulationRows() end
+                                local isHeld = heldAcross(columnName, shown)
 
                                 reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(), isHeld and 0x22AA2299 or colorTransparent)
                                 local buttenName = "Notes Held: " .. (isHeld and "On" or "Off") .. "##mappingsettings"
                                 if reaper.ImGui_Button(ctx, buttenName) or (cmd and reaper.ImGui_IsKeyReleased(ctx, _G["reaper"]["ImGui_Key_" .. 6]())) then
-                                    for row, v in ipairs(tableInfo) do
-                                        tableInfo[row][columnName .. "Held"] = not isHeld and true or nil
-                                    end
+                                    -- The selected articulations, not the whole column: this
+                                    -- is the options panel for a selection, and everything
+                                    -- else in it acts on exactly that.
+                                    local rows = selectedArticulationsCountKeys
+                                    if not rows or #rows == 0 then rows = articulationRows() end
+                                    local allHeld = heldAcross(columnName, rows)
+                                    setHeldOn(columnName, rows, not allHeld)
                                 end
 
                                 reaper.ImGui_PopStyleColor(ctx, 1)
@@ -2561,6 +3534,7 @@ len > 0 ? (
                                 --
                             end
                             reaper.ImGui_EndGroup(ctx)
+                            end
                         
                 
                         
@@ -2951,7 +3925,21 @@ len > 0 ? (
                                 local info = layerInfo[layerNumber]
                                 if not info then info = {}; layerInfo[layerNumber] = info end
                                 if info.color == nil or info.autoColor then
-                                    info.color = colors[(layerNumber - 1) % 10 + 1]
+                                    -- The number the colour follows is the set's, not the layer's.
+                                    --
+                                    -- Type:1 and Type:2 are two faces of one thing and read as one
+                                    -- name everywhere, so two colours would be two answers to the
+                                    -- same question. Naming a layer into a set therefore changes its
+                                    -- colour in the same keystroke, with nothing copied anywhere:
+                                    -- the colour is worked out from the lowest face of the set it is
+                                    -- now in, so it follows the name by itself.
+                                    local from = layerNumber
+                                    local joined = dynamic_layers.connected(
+                                        dynamic_layers.layersFrom(tableInfo), layerNumber, layerDisplayName)
+                                    for _, number in ipairs(joined) do
+                                        if number < from then from = number end
+                                    end
+                                    info.color = colors[(from - 1) % 10 + 1]
                                     info.autoColor = true
                                 end
                                 return info.color
@@ -2973,49 +3961,90 @@ len > 0 ? (
                                 end
                             end
 
-                            -- macOS opens a colour panel with a magnifier in it, which takes a colour
-                            -- from anywhere on the screen. Windows has nothing of the sort without
-                            -- shipping something extra, so the button is only offered here.
-                            function screenColorPickerAvailable()
-                                return reaper.GetOS():find("OSX") ~= nil or reaper.GetOS():find("mac") ~= nil
+                            -- Takes the colour of the set a layer has just been named into.
+                            --
+                            -- Two faces of one thing should look like one thing, and picking a colour
+                            -- already spreads it across the set. Naming a layer "Type:2" when there is
+                            -- a "Type:1" joins that set, so it takes the set's colour there and then,
+                            -- as the name is typed, rather than staying whatever it was.
+                            function adoptJoinedLayerColor(layerNumber)
+                                if not layerInfo then return end
+                                local joined = dynamic_layers.connected(
+                                    dynamic_layers.layersFrom(tableInfo), layerNumber, layerDisplayName)
+                                if #joined < 2 then return end
+                                -- A colour somebody chose. An automatic one needs no spreading: it
+                                -- is worked out from the set, so every face of a set already has
+                                -- the same one -- see layerColorFor.
+                                for _, number in ipairs(joined) do
+                                    local info = layerInfo[number] or layerInfo[tostring(number)]
+                                    if number ~= layerNumber and info and info.color and not info.autoColor then
+                                        setLayerColor(layerNumber, info.color)
+                                        return
+                                    end
+                                end
                             end
 
-                            -- Returns the colour packed the way the rest of this file holds one, or nil
-                            -- when the panel was closed without choosing.
-                            function pickColorFromScreen(current)
-                                local r = (current >> 24) & 0xFF
-                                local g = (current >> 16) & 0xFF
-                                local b = (current >> 8) & 0xFF
-                                -- AppleScript works in 16-bit channels
-                                local script = table.concat({
-                                    "set c to choose color default color {" ..
-                                        (r * 257) .. ", " .. (g * 257) .. ", " .. (b * 257) .. "}",
-                                    'return ((item 1 of c) as text) & "," & ((item 2 of c) as text)' ..
-                                        ' & "," & ((item 3 of c) as text)',
-                                }, "\n")
-                                local path = os.tmpname()
-                                local f = io.open(path, "w")
-                                if not f then return nil end
-                                f:write(script); f:close()
+                            -- The eyedropper beside a colour picker. All three platforms have one
+                            -- now, but not the same one: macOS puts up a modal panel with a magnifier
+                            -- in it, while Windows and Linux follow the pointer until the colour under
+                            -- it is clicked. So the module says which shape this is and this serves
+                            -- both -- and says why, on the button, where it has neither.
+                            function screenColorButton(id, current, take)
+                                local picker = require("screen_color")
+                                local mode = picker.mode()
 
-                                -- Hidden rather than through os.execute, which would flash a terminal.
-                                -- The panel is modal, so this waits for it.
-                                local out = reaper.ExecProcess('/usr/bin/osascript "' .. path .. '"', 120000)
-                                os.remove(path)
-                                if not out then return nil end
-                                local red, green, blue = out:match("(%d+),%s*(%d+),%s*(%d+)")
-                                if not red then return nil end
-                                local function channel(v)
-                                    return math.max(0, math.min(255, math.floor(tonumber(v) / 257 + 0.5)))
+                                if not mode then
+                                    -- Not a disabled button: ImGui tells nobody that a disabled item is
+                                    -- being hovered, and the reason is the only useful thing here.
+                                    reaper.ImGui_TextDisabled(ctx, "Pick from screen")
+                                    setToolTipFunc(picker.whyNot())
+                                    return
                                 end
-                                return (channel(red) << 24) | (channel(green) << 16) | (channel(blue) << 8) | 255
+
+                                if mode == "panel" then
+                                    if reaper.ImGui_Button(ctx, "Pick from screen##" .. id) then
+                                        local picked = picker.pick(current)
+                                        if picked then take(picked) end
+                                    end
+                                    setToolTipFunc(picker.hint())
+                                    return
+                                end
+
+                                if picker.active(id) then
+                                    if reaper.ImGui_Button(ctx, "Taking a colour...##" .. id) then
+                                        picker.cancel()
+                                    end
+                                    local showing = picker.showing()
+                                    if showing then
+                                        reaper.ImGui_SameLine(ctx)
+                                        local dl = reaper.ImGui_GetWindowDrawList(ctx)
+                                        local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
+                                        reaper.ImGui_Dummy(ctx, 40, 20)
+                                        reaper.ImGui_DrawList_AddRectFilled(dl, x, y, x + 40, y + 20,
+                                            showing, 3.0)
+                                        reaper.ImGui_DrawList_AddRect(dl, x, y, x + 40, y + 20,
+                                            0x000000A0, 3.0, 0, 1.0)
+                                    end
+                                    local picked = picker.frame(ctx)
+                                    if picked then take(picked) end
+                                else
+                                    if reaper.ImGui_Button(ctx, "Pick from screen##" .. id) then
+                                        picker.start(id)
+                                    end
+                                    setToolTipFunc(picker.hint())
+                                end
                             end
 
                             -- What sits behind a layer's colour box: its name, its colour, and on macOS a
                             -- way to take one off the screen. The same from the Mappings table and from
                             -- the Dynamic Layers tab, so a layer is set up the same way wherever it is met.
                             function layerSettingsPopup(id, layerNumber)
-                                if not reaper.ImGui_BeginPopup(ctx, "layerSettings" .. id) then return end
+                                if not reaper.ImGui_BeginPopup(ctx, "layerSettings" .. id) then
+                                    -- Gone from under the eyedropper: there is nothing left to give a
+                                    -- colour to, and it would otherwise still be out next time.
+                                    require("screen_color").cancelFor(id)
+                                    return
+                                end
                                 reaper.ImGui_PushFont(ctx, font, math.ceil(appSettings.fontSize/100 * 20))
                                 reaper.ImGui_Text(ctx, "Layer " .. layerNumber)
                                 reaper.ImGui_PopFont(ctx)
@@ -3027,18 +4056,18 @@ len > 0 ? (
                                 local shown = layerInfo[layerNumber].name or layerNumber
                                 local ret, typed = reaper.ImGui_InputText(ctx, "##layerName" .. id, shown,
                                     reaper.ImGui_InputTextFlags_AutoSelectAll())
-                                if ret then layerInfo[layerNumber].name = typed end
+                                if ret then
+                                    layerInfo[layerNumber].name = typed
+                                    -- Renamed here too, so the colour follows the set the
+                                    -- name puts it in, the same as in the table.
+                                    adoptJoinedLayerColor(layerNumber)
+                                end
 
                                 reaper.ImGui_TextColored(ctx, colorGrey, "Color:")
                                 local colour = layerColorFor(layerNumber)
-                                if screenColorPickerAvailable() then
-                                    if reaper.ImGui_Button(ctx, "Pick from screen##" .. id) then
-                                        local picked = pickColorFromScreen(colour)
-                                        if picked then setLayerColor(layerNumber, picked) end
-                                    end
-                                    setToolTipFunc("Opens the macOS colour panel, whose magnifier takes a\n" ..
-                                        "colour from anywhere on the screen.")
-                                end
+                                screenColorButton(id, colour, function(picked)
+                                    setLayerColor(layerNumber, picked)
+                                end)
 
                                 local gotColour, col = reaper.ImGui_ColorPicker4(ctx, "##color" .. id, colour,
                                     reaper.ImGui_ColorEditFlags_PickerHueWheel() |
@@ -3048,7 +4077,11 @@ len > 0 ? (
                                     setLayerColor(layerNumber, col)
                                 end
 
-                                if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+                                -- While the eyedropper is out, Esc is its: it puts the eyedropper
+                                -- away and leaves the box open, which is where the colour goes.
+                                if escape and not require("screen_color").active(id) then
+                                    reaper.ImGui_CloseCurrentPopup(ctx)
+                                end
                                 reaper.ImGui_EndPopup(ctx)
                             end
 
@@ -3144,16 +4177,36 @@ len > 0 ? (
                                     reaper.ImGui_InputTextFlags_AutoSelectAll())
 
                                 if ret then
+                                    -- The rows are read while the name is being typed and kept, not
+                                    -- read again when the field is left.
+                                    --
+                                    -- Arrowing up out of the field moves the selection in the very
+                                    -- frame the field is left, and the row above is drawn before this
+                                    -- one -- so by the time the field reports itself done the
+                                    -- selection is already the single row arrived at, and the name
+                                    -- would land on that one alone. Arrowing down looked right only
+                                    -- because the rows below are drawn after this one.
                                     local rows = { [row] = true }
+                                    local order = {}
+                                    local typedRowSelected = false
                                     for _, rowKey in ipairs(selectedArticulationsCountKeys) do
-                                        if not tableInfo[rowKey].isLane then rows[rowKey] = true end
+                                        if not tableInfo[rowKey].isLane then
+                                            rows[rowKey] = true
+                                            order[#order + 1] = rowKey
+                                            if rowKey == row then typedRowSelected = true end
+                                        end
+                                    end
+                                    -- The row being typed in shows the name as well, so it is one of
+                                    -- the rows it is going to apply to even if it is not selected.
+                                    if not typedRowSelected and not tableInfo[row].isLane then
+                                        table.insert(order, 1, row)
                                     end
                                     -- Increment is an instruction to put the selected rows in successive
                                     -- layers, so it is a move however much of a layer is selected.
                                     local whole = modify ~= "Increment"
                                         and layerIsWhollySelected(layerNumber, rows)
                                     layerNameEditing = { id = id, text = stringInput, rows = rows,
-                                                         whole = whole }
+                                                         order = order, whole = whole }
 
                                     -- Nothing to move, so the layer is renamed as it is typed, the same as
                                     -- the Name field in the colour popup does it.
@@ -3163,6 +4216,9 @@ len > 0 ? (
                                             if not layerInfo then layerInfo = {} end
                                             layerInfo[layerNumber] = layerInfo[layerNumber] or {}
                                             layerInfo[layerNumber].name = text
+                                            -- The name decides which set the layer is in, so the
+                                            -- colour follows it in the same keystroke.
+                                            adoptJoinedLayerColor(layerNumber)
                                         end
                                     end
                                 end
@@ -3179,16 +4235,14 @@ len > 0 ? (
                                         if text ~= "" and text ~= shown then
                                             local target = layerForName(text)
                                             local counter = 0
-                                            for _, rowKey in ipairs(selectedArticulationsCountKeys) do
-                                                if not tableInfo[rowKey].isLane then
-                                                    local number = target
-                                                    if modify == "Increment" and #selectedArticulationsCountKeys > 1 then
-                                                        local step = (modifierSettings and modifierSettings.LayerIncrement) or 1
-                                                        number = target + math.floor(step * counter)
-                                                    end
-                                                    setNewTableValue(rowKey, "Layer", number)
-                                                    counter = counter + 1
+                                            for _, rowKey in ipairs(done.order or {}) do
+                                                local number = target
+                                                if modify == "Increment" and #done.order > 1 then
+                                                    local step = (modifierSettings and modifierSettings.LayerIncrement) or 1
+                                                    number = target + math.floor(step * counter)
                                                 end
+                                                setNewTableValue(rowKey, "Layer", number)
+                                                counter = counter + 1
                                             end
                                             layerInfo = dynamic_layers.renumber(tableInfo, layerInfo)
                                             undo_redo.commit({tableInfo, mapping})
@@ -3290,8 +4344,16 @@ len > 0 ? (
                             
                                 if ret then 
                                     local newNumber = numberWithinMinMax(stringInput,min,max)
-                                    for rowKey, counter in pairs(selectedArticulations) do  
-                                        setNewTableValue(rowKey, columnName, newNumber)
+                                    if modify == "Even Divided" then
+                                        -- The same as a CC column set to it: the value typed goes
+                                        -- in first, so the ends of the division are read back with
+                                        -- this keystroke in them. See evenDivided.
+                                        setNewTableValue(row, columnName, newNumber)
+                                        spreadEvenlyAcrossSelection(columnName, evenDividedRange(columnName))
+                                    else
+                                        for rowKey, counter in pairs(selectedArticulations) do  
+                                            setNewTableValue(rowKey, columnName, newNumber)
+                                        end
                                     end
                                 end
                                 if ret2 then
@@ -3500,7 +4562,11 @@ len > 0 ? (
                                     parenteseTitle = "(" .. visualTitle .. ")"
                                 end
                                 
-                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Note / 2)
+                                -- Half the cell each when velocity is shown; all of it when it is
+                                -- not, so a column that is only keyswitches is not half empty.
+                                local showsVelocity = mapping_handling.columnShowsVelocity(columnName)
+                                local noteWidth = showsVelocity and (tableSizes.Note / 2) or tableSizes.Note
+                                reaper.ImGui_SetNextItemWidth(ctx, noteWidth)
                                 --if tableInfo[row][columnName .. "Velocity"] then -- and #tableInfo[columnName .. "Velocity"] > 0 then 
                                     --reaper.ImGui_SetNextItemWidth(ctx, velocityValue and tableSizes.Note or tableSizes.Note) 
                                 --else
@@ -3516,6 +4582,7 @@ len > 0 ? (
                                 end
                                 
                                 --if velocityValue then
+                                  if showsVelocity then
                                     if not (column == focusedColumn and row == focusedRow and tonumber(stringInput) ~= nil and parenteseTitle ~= "") then
                                         reaper.ImGui_SameLine(ctx,tableSizes.Note/2 - 6)
                                         reaper.ImGui_SetNextItemWidth(ctx, 20)
@@ -3543,6 +4610,7 @@ len > 0 ? (
                                             --tableInfo[rowKey][columnName .. "Velocity"] = tonumber(velocityValueString)
                                         end
                                     end
+                                  end
                                 --end
                                 
                                 if column == focusedColumn and row == focusedRow then
@@ -3607,74 +4675,68 @@ len > 0 ? (
                                 end
                             end
                             
+                            -- The cell of a column set to Even Divided.
+                            --
                             -- clearedTo is what emptying the field is worth, as in modifyIncrement: the
                             -- division is a number from 0 up, so an emptied field is the bottom of it
                             -- rather than nothing at all.
+                            --
+                            -- The division happens here, when a value is typed into the column, and
+                            -- nowhere else. It used to be worked out every frame from globals left
+                            -- over from the last keystroke, which is why the column went on dividing
+                            -- itself while another one was being edited. Where it runs from and to is
+                            -- read back off the column: see evenDividedRange.
                             function evenDivided(id, columnName, row, column, clearedTo)
-                                local title = getArticulationTextFromLane(columnName, row, defaultValue) 
-                            
-                                -- reaper.ImGui_SetNextItemWidth(ctx,50)
-                                -- if tableInfo[row][columnName] then noteName = allNoteValuesMap[title] else noteName = "" end
-                                -- reaper.ImGui_Text(ctx,noteName)
-                                -- reaper.ImGui_SameLine(ctx,50) 
-                                -- reaper.ImGui_SetNextItemWidth(ctx,40)
-                                if #selectedArticulationsCountKeys == 1 then
-                                    local ret, stringInput = reaper.ImGui_InputText(ctx, "##" .. id, title, reaper.ImGui_InputTextFlags_CharsDecimal()) -- | reaper.ImGui_InputTextFlags_EnterReturnsTrue())
-                                    local typed = tonumber(stringInput)
-                                    if typed == nil and stringInput == "" then typed = clearedTo end
-                                    if ret and typed then
-                                        newNumber = typed
-                                        if newNumber > 127 then
-                                            newNumber = 127
-                                        end
-                                        if newNumber < 0 then
-                                            newNumber = 0
-                                        end
-                                        --tableInfo[row][columnName] = newNumber
-                                        setNewTableValue(row, columnName, newNumber)
-                                    end
-                                else
-                                    if row == focusedRow and column == focusedColumn then
-                                        reaper.ImGui_Text(ctx, title)
-                                        reaper.ImGui_SameLine(ctx, 30)
-                                        reaper.ImGui_SetNextItemWidth(ctx, 60)
-                                        local ret, stringInput =
-                                            reaper.ImGui_InputText(ctx, "##" .. id, nil, reaper.ImGui_InputTextFlags_CharsDecimal()) -- | reaper.ImGui_InputTextFlags_EnterReturnsTrue())
-                                        if stringInput ~= title and tonumber(stringInput) and
-                                            firstSelectedArticulation == focusedRow then
-                                            offset = tonumber(stringInput)
-                                            maxNumber = 127 - offset
-                                        elseif stringInput ~= title and tonumber(stringInput) and
-                                            tonumber(stringInput) > 0 then
-                                            offset = 0
-                                            maxNumber = (tonumber(stringInput) / (focusedArticulationRelative - 1)) * (#selectedArticulationsCountKeys - 1)
-                                        else
-                                            offset = 0
-                                            maxNumber = 127
-                                        end
-                                    else
-                                        reaper.ImGui_InputText(ctx, "##" .. id, title, reaper.ImGui_InputTextFlags_CharsDecimal()) -- | reaper.ImGui_InputTextFlags_EnterReturnsTrue())
-                                    end
-                            
-                                    if not maxNumber then
-                                        maxNumber = 127
-                                    end
-                            
-                                    if not offset then offset = 0 end
-                                    for rowKey, counter in pairs(selectedArticulations) do
-                                        newNumber = math.floor((maxNumber / (#selectedArticulationsCountKeys - 1)) * (counter - 1)) + offset
-                                        if newNumber > 127 then
-                                            newNumber = 127
-                                        end
-                                        if newNumber < 0 then
-                                            newNumber = 0
-                                        end
-                                        --tableInfo[rowKey][columnName] = newNumber
-                                        setNewTableValue(rowKey, columnName, newNumber)
+                                local title, mainLaneRow = getArticulationTextFromLane(columnName, row, defaultValue)
+
+                                if mainLaneRow then reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), colorGrey) end
+                                local ret, stringInput = reaper.ImGui_InputText(ctx, "##" .. id, title,
+                                    reaper.ImGui_InputTextFlags_AutoSelectAll() | reaper.ImGui_InputTextFlags_CharsDecimal())
+                                if mainLaneRow then reaper.ImGui_PopStyleColor(ctx) end
+
+                                if ret and not mainLaneRow then
+                                    local typed = tonumber(numberWithinMinMax(stringInput, 0, 127, clearedTo))
+                                    if typed then
+                                        -- The value typed goes in first, so the ends of the division
+                                        -- are read back with this keystroke in them.
+                                        setNewTableValue(row, columnName, typed)
+                                        spreadEvenlyAcrossSelection(columnName, evenDividedRange(columnName))
                                     end
                                 end
                             end
+
                             
+                            -- Writing a key onto the selection, and the keys after it onto the
+                            -- rest of it -- the same as a Stream Deck number is written.
+                            --
+                            -- Nothing is taken off anybody. Typing a key used to empty the cell of
+                            -- whoever had it, which moved a row nobody was looking at and left the
+                            -- column saying nothing about what had happened. Two articulations on
+                            -- one key are ringed red instead, as two on one Stream Deck button
+                            -- are, and the heading's menu sorts them out.
+                            function setKeyboardTrigger(columnName, startKey)
+                                local from = startKey and keyboardTableKeys[startKey]
+                                local counter = 0
+                                for _, rowKey in ipairs(selectedArticulationsCountKeys) do
+                                    if not tableInfo[rowKey].isLane then
+                                        if from then
+                                            -- The keyboard has as many keys as it has. Typing a
+                                            -- key near the end of it with more articulations
+                                            -- selected than there are keys left runs off the end,
+                                            -- and there is no key for those rows -- so they keep
+                                            -- whatever they had rather than being emptied.
+                                            local addKey = keyboardTableKeysOrder[from + counter]
+                                            if addKey then
+                                                setNewTableValue(rowKey, columnName, addKey)
+                                                counter = counter + 1
+                                            end
+                                        else
+                                            setNewTableValue(rowKey, columnName, "")
+                                        end
+                                    end
+                                end
+                            end
+
                             function modifyKeyboardTrigger(id, columnName, row, column)
                                 if not keyboardTriggerTitles then keyboardTriggerTitles = {} end
                                 
@@ -3687,45 +4749,82 @@ len > 0 ? (
                                 
                                 if ret and (not lastInput or lastInput ~= stringInput) then
                                     if keyboardTableKeys[stringInput] then
-                                        usedKeyboardTriggers = {}
-                                        posInKeyboard = keyboardTableKeys[stringInput] 
-                                        
-                                        local counter = 0
-                                        for _, rowKey in ipairs(selectedArticulationsCountKeys) do 
-                                            addKey = keyboardTableKeysOrder[posInKeyboard+counter] 
-                                            if not tableInfo[rowKey].isLane then
-                                                usedKeyboardTriggers[addKey] = true  
-                                                counter = counter + 1
-                                            end
-                                        end
-                                        
-                                        for rowKey = 1, #tableInfo do
-                                            if usedKeyboardTriggers[tableInfo[rowKey][columnName]] then 
-                                                --tableInfo[rowKey][columnName] = nil 
-                                                setNewTableValue(rowKey, columnName, nil)
-                                            end
-                                        end
-                                        
-                                        local counter = 0
-                                        for _, rowKey in ipairs(selectedArticulationsCountKeys) do 
-                                            --tableInfo[rowKey][columnName] = addKey
-                                            if not tableInfo[rowKey].isLane then  
-                                                addKey = keyboardTableKeysOrder[posInKeyboard+counter] 
-                                                setNewTableValue(rowKey, columnName, addKey)
-                                                counter = counter + 1
-                                            end
-                                        end
-                                    elseif stringInput == "" or stringInput == " " then 
-                                        for rowKey, counter in pairs(selectedArticulations) do 
-                                            --tableInfo[rowKey][columnName] = ""
-                                            setNewTableValue(rowKey, columnName, "") 
-                                        end
+                                        setKeyboardTrigger(columnName, stringInput)
+                                    elseif stringInput == "" or stringInput == " " then
+                                        setKeyboardTrigger(columnName, nil)
                                     end
-                                    
+
                                     lastInput = stringInput
                                 end
                             end
                             
+                            -- Which of the four note lengths an articulation is for: 1 for
+                            -- the shortest, 4 for the longest.
+                            --
+                            -- A number already on another articulation is taken off it,
+                            -- rather than moved along to the next free one the way a Stream
+                            -- Deck index or a keyboard key is: there are four numbers here
+                            -- and no next free one to move to, and two articulations holding
+                            -- one number would leave the script choosing between them.
+                            function setAutoArticulationNumber(columnName, number)
+                                -- Worked out for every selected row first, then written:
+                                -- taking a number off whoever held it must not take it off a
+                                -- row that is about to be given it.
+                                local writing = {}
+                                local counter = 0
+                                for _, rowKey in ipairs(selectedArticulationsCountKeys) do
+                                    if not tableInfo[rowKey].isLane then
+                                        local addKey = number and (number + counter)
+                                        -- More rows selected than there are kinds: the ones
+                                        -- past the last keep whatever they had, the way a
+                                        -- keyboard trigger run off the end of the keyboard
+                                        -- leaves the rows it has no key for.
+                                        if not addKey or addKey <= auto_articulation.KINDS then
+                                            writing[rowKey] = addKey or false
+                                            counter = counter + 1
+                                        end
+                                    end
+                                end
+                                for rowKey, addKey in pairs(writing) do
+                                    if addKey then
+                                        local holders = auto_articulation.heldBy(
+                                            tableInfo, addKey, rowKey, rowIsAnArticulation)
+                                        for _, held in ipairs(holders) do
+                                            if writing[held] == nil then
+                                                setNewTableValue(held, columnName, nil)
+                                            end
+                                        end
+                                    end
+                                end
+                                for rowKey, addKey in pairs(writing) do
+                                    setNewTableValue(rowKey, columnName, addKey or nil)
+                                end
+                            end
+
+                            function modifyAutoArticulation(id, columnName, row, column)
+                                local title, mainLaneRow = getArticulationTextFromLane(columnName, row)
+
+                                if mainLaneRow then reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), colorGrey) end
+
+                                local ret2, stringInput = reaper.ImGui_InputText(ctx, "##" .. id, title,
+                                    reaper.ImGui_InputTextFlags_CharsDecimal() | reaper.ImGui_InputTextFlags_AutoSelectAll())
+
+                                if mainLaneRow then reaper.ImGui_PopStyleColor(ctx) end
+
+                                if ret2 and not mainLaneRow then
+                                    local num = tonumber(stringInput)
+                                    num = num and math.floor(num)
+                                    -- Anything that is not one of the four empties the cell
+                                    -- rather than being kept: a number the script has no
+                                    -- length for would never be reached.
+                                    if not num or num < 1 or num > auto_articulation.KINDS then
+                                        num = nil
+                                    end
+                                    setAutoArticulationNumber(columnName, num)
+                                end
+                                return title
+                            end
+
                             function setUniqueNumberTrigger(columnName, number)
                                 local usedNumbers = {}
 
@@ -3847,15 +4946,26 @@ len > 0 ? (
                             -- called one of the functions above with its own numbers. The numbers live in
                             -- features.lua now, beside everything else about that column.
                             --
-                            -- usedStreamdeckIds is passed in rather than read: it is a local of the row
-                            -- loop, so a function defined up here cannot see it.
-                            function renderCellEditor(id, columnName, row, column, usedStreamdeckIds)
+                            -- streamdeckClashes is passed in rather than read: it is worked out in
+                            -- the row loop, which is below this, so a function defined here cannot
+                            -- see it as an upvalue -- it would read as a global and be nothing, and
+                            -- the ring would quietly never be drawn.
+                            function renderCellEditor(id, columnName, row, column, streamdeckClashes, keyboardClashes)
                                 local entry = features.find(columnName)
                                 local editor = entry and entry.editor
                                 if not editor then return false end
                             
                                 -- Numbered columns share one width, under the family name.
                                 local size = tableSizes[entry.family or entry.key]
+                                -- A Note field gives up the room its "H" box is drawn in, the way
+                                -- the Title field gives up the room for its colour box -- but only
+                                -- in a column that asks for the box.
+                                local showsHeld = entry.heldToggle and tableInfo[row]
+                                    and not tableInfo[row].isLane
+                                    and mapping_handling.columnShowsHeld(columnName)
+                                if showsHeld then
+                                    size = size - heldBoxSpace()
+                                end
                                 if editor.width == "set" then reaper.ImGui_SetNextItemWidth(ctx, size) end
                             
                                 local kind = editor.kind
@@ -3893,6 +5003,12 @@ len > 0 ? (
                             
                                 elseif kind == "notes" then
                                     modifyNotes(id, columnName, row, column, modify)
+                                    -- A lane borrows the row above it, so it has no note of its
+                                    -- own to hold, and a column that does not ask for the box
+                                    -- does not get one.
+                                    if showsHeld then
+                                        heldBoxForRow(id, columnName, row)
+                                    end
                             
                                 elseif kind == "exact" then
                                     if editor.options == "legato" then
@@ -3903,19 +5019,52 @@ len > 0 ? (
                             
                                 elseif kind == "exactFromTable" then
                                     modifyExactFromTable(id, columnName, row, column, getArrayOfSubarray(musicxml.articulations, "name"))
+
+                                elseif kind == "icon" then
+                                    modifyIcon(id, columnName, row, column, size)
                             
                                 elseif kind == "keyboardTrigger" then
                                     modifyKeyboardTrigger(id, columnName, row, column)
-                            
-                                elseif kind == "uniqueNumber" then
-                                    local number = modifyUniqueNumberTrigger(id, columnName, row, column)
-                                    -- Two rows sharing a Stream Deck number: only the first shows, so say so.
-                                    if number and tonumber(number) and number > 0
-                                       and usedStreamdeckIds and usedStreamdeckIds[number] and usedStreamdeckIds[number] > 1 then
+                                    -- Two articulations on one key: only the first is
+                                    -- played, so the later of them is ringed. Articulations
+                                    -- on joined layers are never shown together, so sharing
+                                    -- a key there is not a clash and is not ringed.
+                                    if keyboardClashes and keyboardClashes[row] then
                                         local x, y = reaper.ImGui_GetItemRectMin(ctx)
                                         local x2, y2 = reaper.ImGui_GetItemRectMax(ctx)
                                         reaper.ImGui_DrawList_AddRect(draw_list, x, y, x2, y2, colorRed, nil, nil, 2)
-                                        setToolTipFunc("Make numbers unique, to ensure they show as expected\n.When two shares the same number, the first one will be shown")
+                                        setToolTipFunc("Another articulation above this one is already on this\n" ..
+                                            "key, so only that one will be played.\n" ..
+                                            "Click the KT heading to sort the keys out.")
+                                    end
+                            
+                                elseif kind == "autoNumber" then
+                                    modifyAutoArticulation(id, columnName, row, column)
+                                    -- What the number stands for, which the number itself
+                                    -- does not say: four means nothing until it is read as
+                                    -- the longest of the four.
+                                    local said = tableInfo[row] and tonumber(tableInfo[row][columnName])
+                                    local label = said and auto_articulation.LABELS[said]
+                                    if label then
+                                        setToolTipFunc(label .. "\n\n"
+                                            .. "Which of the four note lengths this articulation is for,\n"
+                                            .. "1 shortest to 4 longest. Click the AA heading for the\n"
+                                            .. "lengths themselves.")
+                                    end
+
+                                elseif kind == "uniqueNumber" then
+                                    modifyUniqueNumberTrigger(id, columnName, row, column)
+                                    -- Two articulations on one button: only the first shows,
+                                    -- so the later of them is ringed. Articulations on joined
+                                    -- layers are never on screen together, so sharing a
+                                    -- button there is not a clash and is not ringed.
+                                    if streamdeckClashes and streamdeckClashes[row] then
+                                        local x, y = reaper.ImGui_GetItemRectMin(ctx)
+                                        local x2, y2 = reaper.ImGui_GetItemRectMax(ctx)
+                                        reaper.ImGui_DrawList_AddRect(draw_list, x, y, x2, y2, colorRed, nil, nil, 2)
+                                        setToolTipFunc("Another articulation above this one is already on this\n" ..
+                                            "Stream Deck button, so only that one will show.\n" ..
+                                            "Click the Streamdeck heading to sort the numbers out.")
                                     end
                                 end
                                 return true
@@ -4037,8 +5186,1252 @@ len > 0 ? (
                                     end
                                 end]]
                             end
-                            
-                            
+
+                            -- A field in a heading's menu, with a background behind it.
+                            --
+                            -- A popup paints no frame behind an input by itself, so a field in
+                            -- one reads as text that happens to be there rather than as
+                            -- something to type in. Same colours as the tickboxes below, so a
+                            -- menu that has both looks like one thing.
+                            function pushPopupFieldColors()
+                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBg(),
+                                    colorPopupCheckbox)
+                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgHovered(),
+                                    colorPopupCheckboxHovered)
+                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgActive(),
+                                    colorPopupCheckboxActive)
+                            end
+
+                            function popPopupFieldColors()
+                                reaper.ImGui_PopStyleColor(ctx, 3)
+                            end
+
+                            -- A tickbox in a heading's menu, with a background behind the box.
+                            --
+                            -- Every menu that has one uses this, so a tickbox looks the same in
+                            -- all of them. See colorPopupCheckbox for why the box needs one.
+                            function popupCheckbox(label, value)
+                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBg(),
+                                    colorPopupCheckbox)
+                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgHovered(),
+                                    colorPopupCheckboxHovered)
+                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBgActive(),
+                                    colorPopupCheckboxActive)
+                                local pressed, now = reaper.ImGui_Checkbox(ctx, label, value)
+                                reaper.ImGui_PopStyleColor(ctx, 3)
+                                return pressed, now
+                            end
+
+                            -- Emptying a whole column.
+                            --
+                            -- The heading is the only place that can act on the whole column at
+                            -- once, which is what this needs. The companion values go with it: a
+                            -- velocity left behind where the note it belonged to has gone is a value
+                            -- nothing in the table can see and the script would still send, and the
+                            -- same goes for a filter's second value and its type.
+                            local function clearWholeColumn(column_name)
+                                undo_redo.commit({tableInfo, mapping})
+                                for row = 1, #(tableInfo or {}) do
+                                    if type(tableInfo[row]) == "table" then
+                                        tableInfo[row][column_name] = nil
+                                        tableInfo[row][column_name .. "Velocity"] = nil
+                                        tableInfo[row][column_name .. "Held"] = nil
+                                        tableInfo[row][column_name .. "2"] = nil
+                                        tableInfo[row][column_name .. "Type"] = nil
+                                    end
+                                end
+                                undo_redo.commit({tableInfo, mapping})
+                            end
+
+                            -- "Clear all", which every heading's menu ends with, so it is in the
+                            -- same place on every column.
+                            --
+                            -- afterOthers draws the rule above it. A menu holding nothing else has
+                            -- nothing to be separated from.
+                            local function clearAllItem(column_name, afterOthers)
+                                if afterOthers then reaper.ImGui_Separator(ctx) end
+                                if reaper.ImGui_Selectable(ctx, "Clear all##clearAll" .. column_name) then
+                                    clearWholeColumn(column_name)
+                                    reaper.ImGui_CloseCurrentPopup(ctx)
+                                end
+                                if column_name == "Title" then
+                                    -- Emptying the names empties the map: a row with no title is
+                                    -- not an articulation, so the script would be written with
+                                    -- none. Undo is one step away, but it is worth saying first.
+                                    setToolTipFunc("Takes the name off every articulation.\n\n" ..
+                                        "A row with no name is not an articulation, so this empties\n" ..
+                                        "the map. Undo puts it back.")
+                                else
+                                    setToolTipFunc("Empties this column on every articulation.\n" ..
+                                        "Undo puts it back.")
+                                end
+                            end
+
+                            -- Naming a Note or CC column.
+                            --
+                            -- "CC11" says which controller the value goes out on and nothing about
+                            -- what it is for in this instrument, which is the whole reason for this:
+                            -- a map with eight CC columns is unreadable until they are named.
+                            --
+                            -- The name given is kept in columnNames and written into the map. The
+                            -- column's own name is never lost -- it is the hint behind the field and
+                            -- what Reset puts back -- because it is still what the column IS, and
+                            -- what everything other than the heading calls it.
+                            --
+                            -- The name is given as it is typed. Okay and Cancel answered a question
+                            -- the popup stopped asking once it did: the heading behind it changes
+                            -- under the typing, so there is nothing left to confirm, and nothing
+                            -- that has not happened yet to take back.
+                            function columnRenamePopup(column_name)
+                                if not reaper.ImGui_BeginPopup(ctx, "renameColumn" .. column_name) then
+                                    return
+                                end
+                                local original = mapping_handling.getDefaultColumnName(column_name)
+
+                                reaper.ImGui_TextColored(ctx, colorGrey, "Name for " .. original .. ":")
+
+                                -- Putting the column back, beside the name it puts back and only
+                                -- while there is one to put back. It is the one thing in here that
+                                -- is not typing, so it is the one button left.
+                                if columnNames and columnNames[column_name] ~= nil then
+                                    reaper.ImGui_SameLine(ctx)
+                                    if reaper.ImGui_SmallButton(ctx, "Reset##" .. column_name) then
+                                        columnNames[column_name] = nil
+                                        columnRenameText = ""
+                                        undo_redo.commit({tableInfo, mapping})
+                                    end
+                                    setToolTipFunc("Puts the column back to " .. original .. ".")
+                                end
+
+                                if columnRenameOpening then
+                                    reaper.ImGui_SetKeyboardFocusHere(ctx)
+                                    columnRenameOpening = false
+                                end
+                                reaper.ImGui_SetNextItemWidth(ctx, math.ceil(appSettings.fontSize / 100 * 200))
+                                -- The original behind the field rather than in it: typing over a
+                                -- filled field means clearing it first, and the hint says what the
+                                -- column goes back to if this is left empty.
+                                local typed, text = reaper.ImGui_InputTextWithHint(ctx,
+                                    "##renameColumn" .. column_name, original, columnRenameText or "")
+                                if text ~= nil then columnRenameText = text end
+
+                                -- What was typed, not what was trimmed off it: trimming the field
+                                -- itself would eat the space between two words as it was typed.
+                                if typed then
+                                    columnNames = columnNames or {}
+                                    local given = tostring(columnRenameText or ""):match("^%s*(.-)%s*$")
+                                    -- Nothing, or the name it already had, is not a name of its own:
+                                    -- stored either way, the map would carry a name that changes
+                                    -- nothing and would stop following the registry if that changed.
+                                    if given == "" or given == original then
+                                        columnNames[column_name] = nil
+                                    else
+                                        columnNames[column_name] = given
+                                    end
+                                end
+                                -- One step for the whole of the typing, once it is over.
+                                if reaper.ImGui_IsItemDeactivatedAfterEdit(ctx) then
+                                    undo_redo.commit({tableInfo, mapping})
+                                end
+
+                                -- What else a Note column shows. Only Note: a CC column holds one
+                                -- value and there is nothing to hold down.
+                                if features.find(column_name) and features.find(column_name).heldToggle then
+                                    reaper.ImGui_Separator(ctx)
+                                    columnOptions = columnOptions or {}
+                                    columnOptions[column_name] = columnOptions[column_name] or {}
+                                    local options = columnOptions[column_name]
+
+                                    local showsVelocity = mapping_handling.columnShowsVelocity(column_name)
+                                    if popupCheckbox("Velocity##" .. column_name, showsVelocity) then
+                                        options.velocity = not showsVelocity
+                                        if options.velocity then
+                                            -- back to being shown, and nothing was kept
+                                            options.velocity = nil
+                                        else
+                                            -- Off means every note in the column goes out at 127,
+                                            -- so the values are taken away rather than left behind
+                                            -- where they cannot be seen and would still be used.
+                                            for r = 1, #(tableInfo or {}) do
+                                                if type(tableInfo[r]) == "table" then
+                                                    tableInfo[r][column_name .. "Velocity"] = nil
+                                                end
+                                            end
+                                        end
+                                        undo_redo.commit({tableInfo, mapping})
+                                    end
+                                    setToolTipFunc("Off, every note in this column goes out at 127,\n" ..
+                                        "and the velocities already set are cleared.")
+
+                                    local showsHeld = mapping_handling.columnShowsHeld(column_name)
+                                    if popupCheckbox("Held on individual articulations##" .. column_name, showsHeld) then
+                                        options.held = (not showsHeld) or nil
+                                        undo_redo.commit({tableInfo, mapping})
+                                    end
+                                    setToolTipFunc("Shows a box after each note, for holding the keyswitch\n" ..
+                                        "down on some articulations and not others.\n\n" ..
+                                        "The Held button in the heading holds the whole column\n" ..
+                                        "at once, and is there whether this is on or not.")
+                                    reaper.ImGui_Separator(ctx)
+                                end
+
+                                -- Last, as it is in every other heading's menu, so it is in the
+                                -- same place on every column.
+                                clearAllItem(column_name, true)
+
+                                -- Enter and Escape both mean done: the name is already given, so
+                                -- there is nothing for them to mean apart.
+                                if escape
+                                   or reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Enter())
+                                   or reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_KeypadEnter()) then
+                                    reaper.ImGui_CloseCurrentPopup(ctx)
+                                end
+
+                                reaper.ImGui_EndPopup(ctx)
+                            end
+
+                            -- Holding a note: the keyswitch is left down rather than released
+                            -- straight after. It is kept per row, under the column's own name
+                            -- with "Held" after it, and three things set it -- the box in the
+                            -- cell, the heading, and cmd+6 -- so they share these.
+
+                            -- The room kept after a Note field for the box that follows it.
+                            function heldBoxSpace()
+                                local cellPadX = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding())
+                                return 20 + math.ceil((cellPadX or 4) * 2)
+                            end
+
+                            -- Every row that could hold this note: lanes and empty lines cannot,
+                            -- so neither the heading nor cmd+6 should be setting anything on them.
+-- What a layer is called. Layers joined by their names -- "Type:1" and "Type:2" -- are
+-- two faces of one thing, and that is read off the name, so everything that asks about
+-- joined layers has to ask the same question of the same names.
+function layerNameOf(number)
+    local info = layerInfo and (layerInfo[number] or layerInfo[tostring(number)])
+    return (info and info.name) or ("Layer " .. number)
+end
+
+                            function articulationRows()
+                                local rows = {}
+                                for row = 1, #(tableInfo or {}) do
+                                    if rowIsAnArticulation(row) then rows[#rows + 1] = row end
+                                end
+                                return rows
+                            end
+
+                            -- Whether every one of the given rows holds it, and whether any does.
+                            function heldAcross(columnName, rows)
+                                local any, all = false, #rows > 0
+                                for _, row in ipairs(rows) do
+                                    if tableInfo[row] and tableInfo[row][columnName .. "Held"] then
+                                        any = true
+                                    else
+                                        all = false
+                                    end
+                                end
+                                return all, any
+                            end
+
+                            function setHeldOn(columnName, rows, held)
+                                for _, row in ipairs(rows) do
+                                    if type(tableInfo[row]) == "table" then
+                                        tableInfo[row][columnName .. "Held"] = held or nil
+                                    end
+                                end
+                                undo_redo.commit({tableInfo, mapping})
+                            end
+
+                            -- The box after a Note value. White while the note is held, grey
+                            -- while it is not, so a column can be read down at a glance.
+                            function heldBoxForRow(id, columnName, row)
+                                -- Whether the note beside it had the focus, asked before
+                                -- this takes the cursor. See where the row is selected.
+                                cellFieldFocused = reaper.ImGui_IsItemFocused(ctx)
+
+                                local _, fieldHeight = reaper.ImGui_GetItemRectSize(ctx)
+                                reaper.ImGui_SameLine(ctx, 0, 0)
+                                -- An item, not a drawn rectangle with a hand-rolled hit test: it
+                                -- claims the space the column is sized for, and ImGui is what
+                                -- decides whether it is hovered.
+                                reaper.ImGui_InvisibleButton(ctx, "##held" .. id, 20, fieldHeight)
+                                local bx, by = reaper.ImGui_GetItemRectMin(ctx)
+                                local bx2, by2 = reaper.ImGui_GetItemRectMax(ctx)
+
+                                local held = tableInfo[row] and tableInfo[row][columnName .. "Held"]
+                                local size = 16
+                                local left = bx2 - size
+                                local top = by + math.floor((by2 - by - size) / 2)
+                                local color = held and colorWhite or colorGrey
+                                reaper.ImGui_DrawList_AddRect(draw_list, left, top,
+                                    left + size, top + size, color, 3)
+                                local letterW, letterH = reaper.ImGui_CalcTextSize(ctx, "H", 0, 0)
+                                reaper.ImGui_DrawList_AddText(draw_list,
+                                    left + (size - letterW) / 2, top + (size - letterH) / 2,
+                                    color, "H")
+
+                                if reaper.ImGui_IsItemHovered(ctx) then
+                                    setToolTipFunc("Held: the keyswitch stays down instead of being\n" ..
+                                        "released straight after it is sent.\n" ..
+                                        "Sets every selected articulation at once.")
+                                end
+                                if reaper.ImGui_IsItemClicked(ctx) then
+                                    -- The selection when this row is in it, as everything else
+                                    -- that acts on a cell does.
+                                    setHeldOn(columnName, iconRowsFor(row), not held)
+                                end
+                            end
+
+
+                            -- A heading with nothing else to offer still opens a menu, so every
+                            -- column can be emptied from the same place.
+                            function columnHeadingMenu(column_name)
+                                if not reaper.ImGui_BeginPopup(ctx, "columnHeadingMenu" .. column_name) then
+                                    return
+                                end
+
+                                -- The Group heading also settles what a group IS: something
+                                -- the surfaces lay the articulations out by, or a word put
+                                -- in front of every articulation's name and sent as part of
+                                -- the notation data.
+                                --
+                                -- The same tick as the one on the Instrument settings tab,
+                                -- and the same value -- there is one setting, with two ways
+                                -- in. Offered here as well because the heading is where you
+                                -- are when the question comes up: you have just given a
+                                -- group a name and the names have grown.
+                                if column_name == "Group" then
+                                    local pressed, now = popupCheckbox("Only use Groups visually",
+                                        instrumentSettings.onlyUseGroupsVisually)
+                                    if pressed then
+                                        instrumentSettings.onlyUseGroupsVisually = now
+                                    end
+                                    setToolTipFunc("The surfaces draw a group together, under its own heading and\n" ..
+                                        "in its own colour, and nothing is added to the articulation.\n" ..
+                                        "Off, the group's name goes in front of every articulation in\n" ..
+                                        "it, and into the notation data with it.\n\n" ..
+                                        "The same setting as 'Only use Groups visually and not in note\n" ..
+                                        "names' on the Instrument settings tab.")
+                                end
+
+                                clearAllItem(column_name, column_name == "Group")
+                                if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+                                reaper.ImGui_EndPopup(ctx)
+                            end
+
+                            -- What the Icon heading offers: fill the column in, or empty it.
+                            -- Writing a set of new indexes onto the table, as one undoable step.
+                            local function applyStreamdeckIndexes(changed)
+                                if not changed or next(changed) == nil then return false end
+                                undo_redo.commit({tableInfo, mapping})
+                                for row, index in pairs(changed) do
+                                    if type(tableInfo[row]) == "table" then
+                                        tableInfo[row].SD = index
+                                    end
+                                end
+                                undo_redo.commit({tableInfo, mapping})
+                                return true
+                            end
+
+                            -- The Streamdeck heading's menu.
+                            --
+                            -- The heading is the only place that can act on the whole column at
+                            -- once, which is what both of these need: a number is only wrong
+                            -- relative to the others, and filling the gaps means knowing where
+                            -- they all are.
+                            function streamdeckColumnMenu()
+                                if not reaper.ImGui_BeginPopup(ctx, "streamdeckColumnMenu") then return end
+
+                                local _, clashCount = unique_slots.conflicts(
+                                    tableInfo, layerNameOf, rowIsAnArticulation)
+                                local missing = unique_slots.missingCount(tableInfo, rowIsAnArticulation)
+
+                                -- Greyed rather than hidden, so the menu says the same things in
+                                -- the same places whether there is anything to do or not.
+                                reaper.ImGui_BeginDisabled(ctx, clashCount == 0)
+                                if reaper.ImGui_Selectable(ctx, clashCount > 0
+                                        and ("Resolve conflicts (" .. clashCount .. ")")
+                                        or "Resolve conflicts") then
+                                    applyStreamdeckIndexes(unique_slots.resolve(
+                                        tableInfo, layerNameOf, rowIsAnArticulation))
+                                    reaper.ImGui_CloseCurrentPopup(ctx)
+                                end
+                                reaper.ImGui_EndDisabled(ctx)
+                                setToolTipFunc(clashCount > 0
+                                    and ("Two articulations on one button means only the first shows.\n" ..
+                                        "Going from the top down, each one that is in the way takes\n" ..
+                                        "the next free number, and whatever was on that number moves\n" ..
+                                        "up in its turn.\n\n" ..
+                                        "Articulations on joined layers are never shown together, so\n" ..
+                                        "they are left sharing.")
+                                    or "Every articulation is on a button of its own.")
+
+                                reaper.ImGui_BeginDisabled(ctx, missing == 0)
+                                if reaper.ImGui_Selectable(ctx, missing > 0
+                                        and ("Add missing indexes (" .. missing .. ")")
+                                        or "Add missing indexes") then
+                                    applyStreamdeckIndexes(unique_slots.fillMissing(
+                                        tableInfo, layerNameOf, rowIsAnArticulation))
+                                    reaper.ImGui_CloseCurrentPopup(ctx)
+                                end
+                                reaper.ImGui_EndDisabled(ctx)
+                                setToolTipFunc(missing > 0
+                                    and ("Gives a number to every articulation that has none, from\n" ..
+                                        "the top down, using the lowest one that is free.\n\n" ..
+                                        "Articulations on joined layers are given the same number,\n" ..
+                                        "since they are never shown together.")
+                                    or "Every articulation already has a number.")
+
+                                clearAllItem("SD", true)
+
+                                if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+                                reaper.ImGui_EndPopup(ctx)
+                            end
+
+                            -- The same, for the keyboard keys. Written onto the KT column, and
+                            -- asking unique_slots about the keys rather than the numbers.
+                            local function applyKeyboardTriggers(changed)
+                                if not changed or next(changed) == nil then return false end
+                                undo_redo.commit({tableInfo, mapping})
+                                for row, key in pairs(changed) do
+                                    if type(tableInfo[row]) == "table" then
+                                        tableInfo[row].KT = key
+                                    end
+                                end
+                                undo_redo.commit({tableInfo, mapping})
+                                return true
+                            end
+
+                            -- Writing a whole column of keys at once, as auto fill does.
+                            --
+                            -- Every articulation is written, not only the ones that got a key:
+                            -- one the keyboard ran out before is left without rather than keeping
+                            -- the key it happened to have, which by then is a key something else
+                            -- has been given.
+                            local function applyKeyboardFill(given)
+                                undo_redo.commit({tableInfo, mapping})
+                                for _, row in ipairs(articulationRows()) do
+                                    setNewTableValue(row, "KT", given[row])
+                                end
+                                undo_redo.commit({tableInfo, mapping})
+                            end
+
+                            -- The articulations as keyboard_fill wants them: in table order, each
+                            -- with the joined set it is in and the layer it is on.
+                            --
+                            -- The set is the lowest face of it, so two faces of one set answer the
+                            -- same thing and share a block of keys -- see keyboard_fill. It is the
+                            -- same question layerColorFor asks, and the same answer.
+                            local function keyboardFillItems()
+                                local layers = dynamic_layers.layersFrom(tableInfo)
+                                local setOf = {}
+                                local items = {}
+                                for _, row in ipairs(articulationRows()) do
+                                    local layer = tonumber(tableInfo[row].Layer) or 1
+                                    if not setOf[layer] then
+                                        local lowest = layer
+                                        for _, number in ipairs(dynamic_layers.connected(
+                                                layers, layer, layerDisplayName)) do
+                                            if number < lowest then lowest = number end
+                                        end
+                                        setOf[layer] = lowest
+                                    end
+                                    items[#items + 1] =
+                                        { row = row, set = setOf[layer], layer = layer }
+                                end
+                                return items
+                            end
+
+                            -- The Keyboard Trigger heading's menu.
+                            --
+                            -- The same two things the Stream Deck heading offers, for the same
+                            -- reasons: a key is only wrong relative to the others, and filling the
+                            -- gaps means knowing where they all are. The one difference is that
+                            -- keys run out, which both of these say when it happens.
+                            function keyboardTriggerColumnMenu()
+                                if not reaper.ImGui_BeginPopup(ctx, "keyboardTriggerColumnMenu") then return end
+
+                                local _, clashCount = unique_slots.conflicts(
+                                    tableInfo, layerNameOf, rowIsAnArticulation, keyboardSlots)
+                                local missing = unique_slots.missingCount(
+                                    tableInfo, rowIsAnArticulation, keyboardSlots)
+
+                                reaper.ImGui_BeginDisabled(ctx, clashCount == 0)
+                                if reaper.ImGui_Selectable(ctx, clashCount > 0
+                                        and ("Resolve conflicts (" .. clashCount .. ")")
+                                        or "Resolve conflicts") then
+                                    applyKeyboardTriggers(unique_slots.resolve(
+                                        tableInfo, layerNameOf, rowIsAnArticulation, keyboardSlots))
+                                    reaper.ImGui_CloseCurrentPopup(ctx)
+                                end
+                                reaper.ImGui_EndDisabled(ctx)
+                                setToolTipFunc(clashCount > 0
+                                    and ("Two articulations on one key means only the first is played.\n" ..
+                                        "Going from the top down, each one that is in the way takes\n" ..
+                                        "the next free key, and whatever was on that key moves along\n" ..
+                                        "in its turn.\n\n" ..
+                                        "Articulations on joined layers are never shown together, so\n" ..
+                                        "they are left sharing a key.")
+                                    or "Every articulation is on a key of its own.")
+
+                                reaper.ImGui_BeginDisabled(ctx, missing == 0)
+                                if reaper.ImGui_Selectable(ctx, missing > 0
+                                        and ("Add missing keys (" .. missing .. ")")
+                                        or "Add missing keys") then
+                                    applyKeyboardTriggers(unique_slots.fillMissing(
+                                        tableInfo, layerNameOf, rowIsAnArticulation, keyboardSlots))
+                                    reaper.ImGui_CloseCurrentPopup(ctx)
+                                end
+                                reaper.ImGui_EndDisabled(ctx)
+                                setToolTipFunc(missing > 0
+                                    and ("Gives a key to every articulation that has none, from the\n" ..
+                                        "top down, using the first one that is free.\n\n" ..
+                                        "Articulations on joined layers are given the same key, since\n" ..
+                                        "they are never shown together.\n\n" ..
+                                        "The keyboard has as many keys as it has: once they run out,\n" ..
+                                        "the articulations after that are left without one.")
+                                    or "Every articulation already has a key.")
+
+                                -- Laying the whole column out, rather than filling in its gaps.
+                                --
+                                -- Two ways round, because which one reads as a shape depends on
+                                -- how the keyboard is thought about: across the rows as they are
+                                -- written, or down the columns as they sit under one finger.
+                                reaper.ImGui_Separator(ctx)
+
+                                local enough = #articulationRows() > 0
+                                reaper.ImGui_BeginDisabled(ctx, not enough)
+                                if reaper.ImGui_Selectable(ctx, "Auto fill horizontally") then
+                                    applyKeyboardFill(keyboard_fill.horizontal(
+                                        keyboardTableRows, keyboardFillItems()))
+                                    reaper.ImGui_CloseCurrentPopup(ctx)
+                                end
+                                reaper.ImGui_EndDisabled(ctx)
+                                setToolTipFunc("Writes the whole column, across the rows of keys as\n" ..
+                                    "they are written: 1 2 3 along the top, then Q W E.\n\n" ..
+                                    "Each layer starts on a row of its own, so the layers stay\n" ..
+                                    "at the left rather than running on from where the one\n" ..
+                                    "before it stopped. Joined layers share their keys.")
+
+                                reaper.ImGui_BeginDisabled(ctx, not enough)
+                                if reaper.ImGui_Selectable(ctx, "Auto fill vertically") then
+                                    applyKeyboardFill(keyboard_fill.vertical(
+                                        keyboardTableRows, keyboardFillItems()))
+                                    reaper.ImGui_CloseCurrentPopup(ctx)
+                                end
+                                reaper.ImGui_EndDisabled(ctx)
+                                setToolTipFunc("Writes the whole column, down the keys as they sit\n" ..
+                                    "under one finger: 1 Q A Z, then 2 W S X.\n\n" ..
+                                    "Each layer starts at the top of a column of its own.\n" ..
+                                    "Joined layers share their keys.")
+
+                                clearAllItem("KT", true)
+
+                                if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+                                reaper.ImGui_EndPopup(ctx)
+                            end
+
+                            function iconColumnMenu()
+                                if not reaper.ImGui_BeginPopup(ctx, "iconColumnMenu") then return end
+
+                                if reaper.ImGui_Selectable(ctx, "Auto fill") then
+                                    undo_redo.commit({tableInfo, mapping})
+                                    for row = 1, #(tableInfo or {}) do
+                                        if rowIsAnArticulation(row) then
+                                            tableInfo[row].Icon = articulation_icons.guess(
+                                                tableInfo[row].Title, tableInfo[row].Group)
+                                        end
+                                    end
+                                    undo_redo.commit({tableInfo, mapping})
+                                    reaper.ImGui_CloseCurrentPopup(ctx)
+                                end
+                                setToolTipFunc("Guesses an icon for every articulation from its name,\n" ..
+                                    "and its group where the name says nothing.\n" ..
+                                    "Replaces icons already chosen. Undo puts them back.")
+
+                                -- This was "Remove all", which is what every other heading
+                                -- now calls "Clear all". One name for one thing.
+                                clearAllItem("Icon", true)
+
+                                if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+                                reaper.ImGui_EndPopup(ctx)
+                            end
+
+                            -- What the AA heading offers: filling the column in, the lengths
+                            -- and words that filling and the script both go by, and emptying
+                            -- the column.
+                            --
+                            -- The lengths and the words are the same ones the web surface
+                            -- shows under Auto articulation > Settings, read out of and
+                            -- written back to the same ExtState. The page cannot be told
+                            -- anything else -- an ExtState is all it can be told -- and a
+                            -- second set kept with the map would look exactly like the set
+                            -- the script was using while being a different one.
+                            --
+                            -- The fields keep what is typed in them between frames rather
+                            -- than being refilled from what is stored: refilled, a length
+                            -- typed as "0.2" would be read as 0 and written back as "0" at
+                            -- the decimal point, and the point could never be typed.
+                            -- What the AA heading offers: filling the column in, the lengths
+                            -- and words that filling and the script both go by, and emptying
+                            -- the column.
+                            --
+                            -- The lengths and the words are the same ones the surfaces show
+                            -- under Options, drawn by the same module and read out of the same
+                            -- ExtState: one set of lengths with two ways in, not two sets that
+                            -- look alike.
+                            function autoArticulationColumnMenu()
+                                if not reaper.ImGui_BeginPopup(ctx, "autoArticulationColumnMenu") then
+                                    auto_articulation_ui.closed()
+                                    return
+                                end
+
+                                if reaper.ImGui_Selectable(ctx, "Auto fill") then
+                                    fillAutoArticulation()
+                                    reaper.ImGui_CloseCurrentPopup(ctx)
+                                end
+                                setToolTipFunc("Works the numbers out again for every articulation, from its\n" ..
+                                    "icon and from its name where it has no icon.\n" ..
+                                    "Keeps the numbers already given. Undo puts them back.")
+
+                                reaper.ImGui_Separator(ctx)
+
+                                -- A submenu rather than the whole popup: four rows of typing
+                                -- under a heading that only has to be read once is more than
+                                -- the heading's menu should open with, and Auto fill and
+                                -- Clear all are what it is opened for most of the time.
+                                if reaper.ImGui_BeginMenu(ctx, "Settings") then
+                                    auto_articulation_ui.rows(ctx, {
+                                        grey = colorGrey,
+                                        tip = setToolTipFunc,
+                                        pushField = pushPopupFieldColors,
+                                        popField = popPopupFieldColors,
+                                        width = appSettings.fontSize,
+                                    })
+                                    reaper.ImGui_EndMenu(ctx)
+                                end
+
+                                clearAllItem("AutoArt", true)
+
+                                if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+                                reaper.ImGui_EndPopup(ctx)
+                            end
+
+                            -- The colour box beside an articulation's name, and the wheel it opens.
+                            --
+                            -- Drawn exactly as the Layer colour box is: the box takes no room of its
+                            -- own, so a Dummy claims the space it is drawn in or the column stops at
+                            -- the end of the field and the box hangs over the next one.
+                            function articulationColorSwatch(id, row)
+                                local stored = tableInfo[row] and tableInfo[row].Color
+                                local rgb = articulation_colors.rgb(stored)
+
+                                -- Whether the name beside it had the focus, asked before
+                                -- this takes the cursor. See where the row is selected.
+                                cellFieldFocused = reaper.ImGui_IsItemFocused(ctx)
+
+                                local _, fieldHeight = reaper.ImGui_GetItemRectSize(ctx)
+                                reaper.ImGui_SameLine(ctx, 0, 0)
+
+                                -- An InvisibleButton rather than a Dummy with a hand-rolled hit test.
+                                -- It claims the space the column has to size for, exactly as the Dummy
+                                -- did, but it is also a real item: ImGui decides whether it is hovered,
+                                -- which means it stops at the edge of the table and cannot be clicked
+                                -- through something drawn over it. Testing the mouse position against
+                                -- the rectangle instead -- which is what this did, and what the Layer
+                                -- box still did -- answers yes wherever the pointer is, so the box
+                                -- under "Add script to selected tracks" was reachable through it.
+                                reaper.ImGui_InvisibleButton(ctx, "##colorBox" .. id,
+                                    articulationColorSpace(), fieldHeight)
+                                local bx, by = reaper.ImGui_GetItemRectMin(ctx)
+                                local bx2, by2 = reaper.ImGui_GetItemRectMax(ctx)
+
+                                -- Up against the right of the space it claimed, rather than hard
+                                -- against the field: the gap belongs between the name and the box,
+                                -- not after the box.
+                                local size = 16
+                                local posX = bx2 - size
+                                local posY = by + math.floor((by2 - by - size) / 2)
+                                local posX2, posY2 = posX + size, posY + size
+                                if rgb then
+                                    reaper.ImGui_DrawList_AddRectFilled(draw_list, posX, posY, posX2, posY2,
+                                        (rgb << 8) | 0xFF, 4)
+                                else
+                                    -- An outline for a row with no colour, so the box is somewhere to
+                                    -- click rather than a gap beside the name.
+                                    reaper.ImGui_DrawList_AddRect(draw_list, posX, posY, posX2, posY2,
+                                        colorGrey, 4)
+                                end
+
+                                if reaper.ImGui_IsItemHovered(ctx) then
+                                    -- A name from an imported bank is worth saying out loud: it is why
+                                    -- the colour is what it is, and it is about to stop being a name.
+                                    if type(stored) == "string" and articulation_colors.named[stored:lower()] then
+                                        setToolTipFunc(stored .. "  (from the imported bank)\n" ..
+                                            "Choosing a colour here replaces the name with the colour.")
+                                    else
+                                        setToolTipFunc("Articulation colour")
+                                    end
+                                end
+                                if reaper.ImGui_IsItemClicked(ctx) then
+                                    reaper.ImGui_OpenPopup(ctx, "articulationColor" .. id)
+                                end
+                                articulationColorPopup(id, row)
+                            end
+
+                            -- The colour box beside a group's name, and the wheel it opens.
+                            --
+                            -- Drawn exactly as the articulation's is. What it sets is not: a group is
+                            -- a name rather than a row, so the colour goes on to every row carrying
+                            -- that name -- picking it on one row of "Shorts" colours the group.
+                            --
+                            -- A row with no group has nothing to colour, so the box is not drawn at
+                            -- all there rather than drawn as an empty outline.
+                            function groupColorSwatch(id, row)
+                                local group = tableInfo[row] and tableInfo[row].Group
+                                if type(group) ~= "string" or group:match("%S") == nil then return end
+
+                                local stored = tableInfo[row].GroupColor
+                                -- The colour the group has: the one chosen for it, or the one its
+                                -- name lands on. The box shows what the surfaces will show.
+                                local rgb = articulation_colors.forGroup(group, stored)
+
+                                -- Whether the group's name had the focus, asked before this
+                                -- takes the cursor. See where the row is selected.
+                                cellFieldFocused = reaper.ImGui_IsItemFocused(ctx)
+
+                                local _, fieldHeight = reaper.ImGui_GetItemRectSize(ctx)
+                                reaper.ImGui_SameLine(ctx, 0, 0)
+
+                                reaper.ImGui_InvisibleButton(ctx, "##groupColorBox" .. id,
+                                    articulationColorSpace(), fieldHeight)
+                                local bx, by = reaper.ImGui_GetItemRectMin(ctx)
+                                local bx2, by2 = reaper.ImGui_GetItemRectMax(ctx)
+
+                                local size = 16
+                                local posX = bx2 - size
+                                local posY = by + math.floor((by2 - by - size) / 2)
+                                local posX2, posY2 = posX + size, posY + size
+                                if rgb then
+                                    reaper.ImGui_DrawList_AddRectFilled(draw_list, posX, posY, posX2, posY2,
+                                        (rgb << 8) | 0xFF, 4)
+                                    -- A group that has not been given one is outlined as well, so a
+                                    -- colour worked out from the name is not mistaken for a choice.
+                                    if not articulation_colors.has(stored) then
+                                        reaper.ImGui_DrawList_AddRect(draw_list, posX, posY, posX2, posY2,
+                                            colorGrey, 4)
+                                    end
+                                else
+                                    reaper.ImGui_DrawList_AddRect(draw_list, posX, posY, posX2, posY2,
+                                        colorGrey, 4)
+                                end
+
+                                if reaper.ImGui_IsItemHovered(ctx) then
+                                    if articulation_colors.has(stored) then
+                                        setToolTipFunc(group .. " -- colour set by hand.\n" ..
+                                            "Set on every articulation in this group.")
+                                    else
+                                        setToolTipFunc(group .. " -- the colour its name is given.\n" ..
+                                            "Choose one here to set the group's colour by hand.")
+                                    end
+                                end
+                                if reaper.ImGui_IsItemClicked(ctx) then
+                                    reaper.ImGui_OpenPopup(ctx, "groupColor" .. id)
+                                end
+                                groupColorPopup(id, row)
+                            end
+
+                            -- Every row in the same group as this one, which is what a colour chosen
+                            -- here is written to.
+                            function groupRowsFor(row)
+                                local group = tableInfo[row] and tableInfo[row].Group
+                                local rows = {}
+                                if type(group) ~= "string" or group:match("%S") == nil then return rows end
+                                for r = 1, #(tableInfo or {}) do
+                                    if type(tableInfo[r]) == "table" and tableInfo[r].Group == group then
+                                        rows[#rows + 1] = r
+                                    end
+                                end
+                                return rows
+                            end
+
+                            function groupColorPopup(id, row)
+                                if not reaper.ImGui_BeginPopup(ctx, "groupColor" .. id) then return end
+
+                                local group = tableInfo[row] and tableInfo[row].Group
+                                local rows = groupRowsFor(row)
+                                local stored = tableInfo[row] and tableInfo[row].GroupColor
+                                local current = articulation_colors.forGroup(group, stored) or 0x666666
+
+                                reaper.ImGui_TextColored(ctx, colorGrey, tostring(group))
+
+                                local picked, rgb = reaper.ImGui_ColorPicker3(ctx, "##groupColor" .. id,
+                                    current, reaper.ImGui_ColorEditFlags_PickerHueWheel())
+                                if picked and rgb then
+                                    for _, rowKey in ipairs(rows) do
+                                        setNewTableValue(rowKey, "GroupColor", articulation_colors.toHex(rgb))
+                                    end
+                                end
+
+                                -- Back to the colour the name is given, which is not the same as no
+                                -- colour at all: a group always has one.
+                                if reaper.ImGui_Button(ctx, "Colour from the name##" .. id) then
+                                    for _, rowKey in ipairs(rows) do
+                                        setNewTableValue(rowKey, "GroupColor", nil)
+                                    end
+                                    reaper.ImGui_CloseCurrentPopup(ctx)
+                                end
+
+                                if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+                                reaper.ImGui_EndPopup(ctx)
+                            end
+
+                            function articulationColorPopup(id, row)
+                                if not reaper.ImGui_BeginPopup(ctx, "articulationColor" .. id) then return end
+
+                                local rows = iconRowsFor(row)
+                                local stored = tableInfo[row] and tableInfo[row].Color
+                                -- 0xRRGGBB, because that is what is stored: the importer writes
+                                -- "#RRGGBB" and a colour picked here is written the same way, so a map
+                                -- holds one kind of value however its colours got there.
+                                local current = articulation_colors.rgb(stored) or 0x666666
+
+                                local picked, rgb = reaper.ImGui_ColorPicker3(ctx, "##articColor" .. id,
+                                    current, reaper.ImGui_ColorEditFlags_PickerHueWheel())
+                                -- One step back for the whole drag, not one per frame of it:
+                                -- the wheel writes a colour on every frame a finger is on it,
+                                -- and a step each would make undo mean "a little less red".
+                                if reaper.ImGui_IsItemActivated(ctx) then
+                                    undo_redo.commit({tableInfo, mapping})
+                                end
+                                if picked and rgb then
+                                    for _, rowKey in ipairs(rows) do
+                                        setNewTableValue(rowKey, "Color", articulation_colors.toHex(rgb))
+                                    end
+                                end
+
+                                if reaper.ImGui_Button(ctx, "No color##" .. id) then
+                                    undo_redo.commit({tableInfo, mapping})
+                                    for _, rowKey in ipairs(rows) do
+                                        setNewTableValue(rowKey, "Color", nil)
+                                    end
+                                    reaper.ImGui_CloseCurrentPopup(ctx)
+                                end
+
+                                if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+                                reaper.ImGui_EndPopup(ctx)
+                            end
+
+                            -- The rows an icon chosen in this cell is written to.
+                            --
+                            -- Picking from a cell inside the selection sets the lot, which is how the
+                            -- colour popup behaves and what you want after selecting a band of shorts.
+                            -- Picking from a cell outside it sets that one row, because reaching past
+                            -- the selection to click a cell is a statement about that cell.
+                            function iconRowsFor(row)
+                                if selectedArticulations and selectedArticulations[row] then
+                                    return selectedArticulationsCountKeys
+                                end
+                                return { row }
+                            end
+
+                            -- How tall an icon is drawn in the table.
+                            --
+                            -- Against the text rather than in pixels, so the icons keep their
+                            -- proportion to the names when the window's own Size is moved, and the
+                            -- slider on top of that is what makes the rows taller.
+                            function iconCellHeight()
+                                return math.ceil(appSettings.fontSize / 100 * 15
+                                    * (appSettings.tableIconSize or 100) / 100)
+                            end
+
+                            -- How tall a row of the table is.
+                            --
+                            -- Nothing while the icons fit a line of text, which is the height a row
+                            -- has always had; the icon's height plus a margin once it does not. Asked
+                            -- for every row, so it is worked out rather than stored: the slider can
+                            -- move between one frame and the next.
+                            function tableRowHeight()
+                                if not (mapping and mapping.Icon) then return 0 end
+                                local icon = iconCellHeight()
+                                local text = reaper.ImGui_GetTextLineHeight(ctx)
+                                if icon <= text then return 0 end
+                                return math.ceil(icon + 4)
+                            end
+
+                            -- An icon's tooltip: the icon drawn large, with its name under it.
+                            --
+                            -- Its own tooltip rather than setToolTipFunc, because that one takes text
+                            -- and this has to draw. The icon in a cell is the height of a line, which
+                            -- is enough to tell two apart and not enough to read one you do not already
+                            -- know, so the tooltip is where it is actually shown.
+                            function iconTooltip(name)
+                                if not showToolTip then return end
+                                if not reaper.ImGui_BeginTooltip(ctx) then return end
+
+                                local height = math.ceil(appSettings.fontSize / 100 * 56)
+                                local width = math.ceil(articulation_icons.widthFor(height))
+                                local tipList = reaper.ImGui_GetWindowDrawList(ctx)
+
+                                -- The tooltip is as wide as the wider of the two, so both are
+                                -- centred in that width: centring only the name left the icon
+                                -- off to one side whenever the name was the longer.
+                                local nameWidth = reaper.ImGui_CalcTextSize(ctx, name, 0, 0)
+                                local across = math.max(width, nameWidth)
+
+                                -- Claimed with a Dummy so the tooltip sizes itself around the
+                                -- icon: what is drawn takes up no room of its own, and a tooltip
+                                -- holding only the name would be the width of the name.
+                                reaper.ImGui_Dummy(ctx, across, height)
+                                local x, y = reaper.ImGui_GetItemRectMin(ctx)
+                                articulation_icons.draw(tipList, name, x + (across - width) / 2, y,
+                                    height, reaper.ImGui_GetStyleColor(ctx, reaper.ImGui_Col_Text()))
+
+                                if nameWidth < across then
+                                    reaper.ImGui_SetCursorPosX(ctx,
+                                        reaper.ImGui_GetCursorPosX(ctx) + (across - nameWidth) / 2)
+                                end
+                                reaper.ImGui_TextColored(ctx, colorGrey, name)
+                                reaper.ImGui_EndTooltip(ctx)
+                            end
+
+                            -- The grid of icons, opened from a cell. Searchable, because 130 of them is
+                            -- more than anyone will scan, and the names say what they are.
+                            function iconPickerPopup(id, row)
+                                if not reaper.ImGui_BeginPopup(ctx, "iconPicker" .. id) then return end
+
+                                iconSearch = iconSearch or ""
+
+                                -- Where the keyboard is, as the script browser does it: in the search
+                                -- box, or on the grid, and never in both. The box is asked after it is
+                                -- drawn, so what is decided here is decided on last frame's answer;
+                                -- iconPickerFocus is a request for the next frame, because ImGui gives
+                                -- the keyboard to the item drawn after SetKeyboardFocusHere.
+                                local searchHadKeyboard = iconSearchActive
+                                iconSearchActive = nil
+
+                                if reaper.ImGui_IsWindowAppearing(ctx) then
+                                    iconPickerFocus = "search"
+                                    iconPickAt = 1
+                                    iconPickOnNone = false
+                                    iconPickMoved = false
+                                    -- Some of these are files on disk rather than cells of the sheet, and
+                                    -- one of the folders they come from is the user's own. Looked for
+                                    -- again each time this opens, so a picture dropped in there is in the
+                                    -- grid on the next open rather than after a restart. Once per open,
+                                    -- not once per frame: it is a folder walk.
+                                    articulation_icons.rescan()
+                                end
+
+                                local found = articulation_icons.search(iconSearch)
+                                local columns = articulation_icons.columns
+                                iconPickAt = math.max(1, math.min(iconPickAt or 1, math.max(#found, 1)))
+
+                                -- The arrows walk the grid rather than the caret in the search
+                                -- field: this popup is a grid of 130 things and walking it is how
+                                -- it is used. Round the ends, so holding right goes on through.
+                                local function moveBy(step)
+                                    iconPickMoved = true
+                                    if #found == 0 then return end
+                                    if iconPickOnNone then
+                                        -- coming back down out of No icon
+                                        iconPickOnNone = false
+                                        iconPickAt = step > 0 and 1 or #found
+                                        return
+                                    end
+                                    iconPickAt = ((iconPickAt - 1 + step) % #found) + 1
+                                end
+
+                                -- Up and down are the grid's whatever has the keyboard, and pressing
+                                -- one takes the keyboard off the search box: that is the one gesture
+                                -- that says "done typing, now I am picking". Left and right are the
+                                -- caret's while the box has it, or there would be no way of correcting
+                                -- a search, and the grid's once it does not.
+                                local gridHasKeyboard = not searchHadKeyboard
+                                if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_DownArrow()) then
+                                    moveBy(columns)
+                                    iconPickerFocus = "sink"
+                                elseif reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_UpArrow()) then
+                                    -- Up out of the first row reaches No icon, which is the only
+                                    -- thing above the grid.
+                                    if not iconPickOnNone and #found > 0 and iconPickAt <= columns then
+                                        iconPickOnNone = true
+                                        iconPickMoved = true
+                                    else
+                                        moveBy(-columns)
+                                    end
+                                    iconPickerFocus = "sink"
+                                elseif gridHasKeyboard then
+                                    if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_RightArrow()) then
+                                        moveBy(1)
+                                    elseif reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_LeftArrow()) then
+                                        moveBy(-1)
+                                    end
+                                end
+
+                                -- Typing goes back to the search, wherever the keyboard was. The
+                                -- character is put in by hand: the frame it arrives in is the frame
+                                -- before the box has the keyboard, so the box would never see it.
+                                -- It is appended rather than replacing what is there -- walking the
+                                -- grid and then adding a letter is narrowing the same search, not
+                                -- starting a new one.
+                                local function backToSearch()
+                                    iconPickerFocus = "search"
+                                    iconPickAt = 1
+                                    iconPickOnNone = false
+                                    iconPickMoved = false
+                                    -- Taking the keyboard selects everything in the box, so the next
+                                    -- letter would replace what was just typed. Two frames of clearing
+                                    -- the selection: the one it takes the keyboard in, and the one
+                                    -- after, by which time it has settled.
+                                    iconClearSelection = 2
+                                end
+
+                                if gridHasKeyboard then
+                                    local held = reaper.ImGui_GetKeyMods(ctx) ~= 0
+                                    -- Bounded, because this runs every frame: a queue that never said
+                                    -- it had ended would stop REAPER responding rather than give a
+                                    -- wrong answer, and nobody types sixteen characters in one frame.
+                                    for index = 0, 15 do
+                                        local got, char = reaper.ImGui_GetInputQueueCharacter(ctx, index)
+                                        if not got then break end
+                                        -- Printable, and not the space bar: a search never starts with
+                                        -- one, and the modifiers are left alone -- cmd+S is not an S.
+                                        if not held and char > 32 and char < 127 then
+                                            iconSearch = iconSearch .. string.char(char)
+                                            backToSearch()
+                                        end
+                                    end
+                                    -- And backspace takes the last character off, which is the other
+                                    -- half of the same thing: it would be odd for a letter to reach
+                                    -- the box and the key that undoes it not to.
+                                    if not held and reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Backspace())
+                                       and iconSearch ~= "" then
+                                        iconSearch = dropLastCharacter(iconSearch)
+                                        backToSearch()
+                                    end
+                                end
+
+                                reaper.ImGui_SetNextItemWidth(ctx, math.ceil(appSettings.fontSize / 100 * 220))
+                                if iconPickerFocus == "search" then
+                                    reaper.ImGui_SetKeyboardFocusHere(ctx)
+                                    iconPickerFocus = nil
+                                end
+
+                                -- The caret goes to the end of what is there rather than over it, for
+                                -- the frames just after the box takes the keyboard by somebody typing.
+                                local searchCallback = nil
+                                if iconClearSelection and iconClearSelection > 0 then
+                                    iconClearSelection = iconClearSelection - 1
+                                    if not reaper.ImGui_ValidatePtr(iconKeepTyped, "ImGui_Function*") then
+                                        iconKeepTyped = reaper.ImGui_CreateFunctionFromEEL(
+                                            "InputTextCallback_ClearSelection();")
+                                    end
+                                    searchCallback = iconKeepTyped
+                                end
+                                -- A popup paints no frame behind a field, so without this the box
+                                -- reads as the word "Search" sitting loose at the top of the picker
+                                -- rather than as somewhere to type. Same colours as the fields in the
+                                -- heading menus, so every field in a popup looks like one thing.
+                                if pushPopupFieldColors then pushPopupFieldColors() end
+                                local typed, text = reaper.ImGui_InputTextWithHint(ctx, "##iconSearch" .. id,
+                                    "Search", iconSearch,
+                                    searchCallback and reaper.ImGui_InputTextFlags_CallbackAlways() or nil,
+                                    searchCallback)
+                                if popPopupFieldColors then popPopupFieldColors() end
+                                if reaper.ImGui_IsItemActive(ctx) then iconSearchActive = true end
+
+                                -- A search narrows the grid, so whatever was picked out before is
+                                -- no longer where it was. The first of what is left is picked out
+                                -- instead, and stays the pick until an arrow is used: typing a few
+                                -- letters and pressing enter is the quick way through this.
+                                if typed then
+                                    iconSearch = text
+                                    iconPickAt = 1
+                                    iconPickOnNone = false
+                                    iconPickMoved = false
+                                    found = articulation_icons.search(iconSearch)
+                                    iconPickAt = math.max(1, math.min(iconPickAt, math.max(#found, 1)))
+                                end
+
+                                -- Somewhere for the keyboard to go when the grid wants it. There is no
+                                -- call that says "focus nothing": a text box keeps the keyboard until
+                                -- something else takes it, so the something else is this, a button of
+                                -- no size drawn where nothing visible is pushed about by it.
+                                reaper.ImGui_SameLine(ctx)
+                                if iconPickerFocus == "sink" then
+                                    reaper.ImGui_SetKeyboardFocusHere(ctx)
+                                    iconPickerFocus = nil
+                                end
+                                reaper.ImGui_InvisibleButton(ctx, "##iconFocusSink" .. id, 1, 1)
+
+                                -- Bigger and smaller from the keyboard, so the grid can be
+                                -- sized without reaching for the slider while walking it.
+                                local function sizeBy(step)
+                                    local size = (appSettings.pickerIconSize or 150) + step
+                                    appSettings.pickerIconSize = math.max(50, math.min(400, size))
+                                    saveAppSettings()
+                                end
+                                if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Equal())
+                                   or reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_KeypadAdd()) then
+                                    sizeBy(25)
+                                elseif reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Minus())
+                                       or reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_KeypadSubtract()) then
+                                    sizeBy(-25)
+                                end
+
+                                local pickedName = (not iconPickOnNone) and found[iconPickAt] or nil
+                                local accept = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Enter())
+                                             or reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_KeypadEnter())
+
+                                -- One step back, before the icon changes. Picking one is an
+                                -- edit like any other -- and it is one of the easier ones to
+                                -- make by accident, since a band of rows selected takes the
+                                -- lot. Taken before the write, so what goes on the stack is
+                                -- the table as it was.
+                                local function chooseNone()
+                                    undo_redo.commit({tableInfo, mapping})
+                                    for _, rowKey in ipairs(iconRowsFor(row)) do
+                                        setNewTableValue(rowKey, "Icon", nil)
+                                    end
+                                    reaper.ImGui_CloseCurrentPopup(ctx)
+                                end
+                                local function choose(name)
+                                    undo_redo.commit({tableInfo, mapping})
+                                    for _, rowKey in ipairs(iconRowsFor(row)) do
+                                        setNewTableValue(rowKey, "Icon", name)
+                                    end
+                                    reaper.ImGui_CloseCurrentPopup(ctx)
+                                end
+
+                                reaper.ImGui_SameLine(ctx)
+                                if iconPickOnNone then
+                                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(),
+                                        reaper.ImGui_GetStyleColor(ctx, reaper.ImGui_Col_ButtonActive()))
+                                end
+                                local noneClicked = reaper.ImGui_Button(ctx, "No icon##" .. id)
+                                if iconPickOnNone then reaper.ImGui_PopStyleColor(ctx) end
+
+                                -- How big they are drawn, beside the thing that clears them, because
+                                -- both are about the grid rather than about any one icon.
+                                reaper.ImGui_SameLine(ctx)
+                                reaper.ImGui_SetNextItemWidth(ctx, math.ceil(appSettings.fontSize / 100 * 110))
+                                if pushPopupFieldColors then pushPopupFieldColors() end
+                                local sized, iconSize = reaper.ImGui_SliderInt(ctx, "Size##iconPicker" .. id,
+                                    appSettings.pickerIconSize or 150, 50, 400)
+                                if popPopupFieldColors then popPopupFieldColors() end
+                                if sized then
+                                    appSettings.pickerIconSize = iconSize
+                                    saveAppSettings()
+                                end
+
+                                -- The way in for icons of the user's own. A folder nobody can find is
+                                -- a folder nobody uses, and the picker is where somebody is standing
+                                -- when they notice the icon they want is not here. The folder is made
+                                -- if it is not there yet, and the note on how to draw one is written
+                                -- into it, so what opens is never an empty window.
+                                reaper.ImGui_SameLine(ctx)
+                                if reaper.ImGui_Button(ctx, "Icon folder##" .. id) then
+                                    local userFolder = articulation_icons.prepareUserFolder()
+                                    if userFolder then
+                                        file_handling.openFolderInExplorer(userFolder)
+                                        -- Walked again straight away rather than within the second
+                                        -- the picker usually waits: somebody who went to the folder
+                                        -- went there to put something in it.
+                                        articulation_icons.rescan()
+                                    end
+                                end
+                                setToolTipFunc("Open the folder for your own icons in "
+                                    .. file_handling.fileManagerName() .. "."
+                                    .. "\n\nA PNG dropped in there is offered here by its file name."
+                                    .. "\nHow to draw one is in the note in the folder.")
+
+                                if #found == 0 then
+                                    reaper.ImGui_TextColored(ctx, colorGrey, "Nothing matches that")
+                                end
+
+                                -- 100 is a line of text, as in the table; these start half again
+                                -- bigger because they are being compared, not glanced at.
+                                local height = math.ceil(appSettings.fontSize / 100 * 26
+                                    * (appSettings.pickerIconSize or 150) / 100)
+                                local width = math.ceil(articulation_icons.widthFor(height))
+                                local tint = reaper.ImGui_GetStyleColor(ctx, reaper.ImGui_Col_Text())
+                                local popupList = reaper.ImGui_GetWindowDrawList(ctx)
+                                local current = tableInfo[row] and tableInfo[row].Icon
+
+                                for i, name in ipairs(found) do
+                                    -- The sheet's own 13, so a search that matches everything lays the
+                                    -- grid out the way the sheet reads.
+                                    if i % columns ~= 1 and i > 1 then
+                                        reaper.ImGui_SameLine(ctx)
+                                    end
+                                    -- What the arrows are on, or -- before they have been used --
+                                    -- the icon this articulation already has.
+                                    local marked = (name == pickedName)
+                                        or (not iconPickMoved and not pickedName and name == current)
+                                    if marked then
+                                        reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(),
+                                            reaper.ImGui_GetStyleColor(ctx, reaper.ImGui_Col_ButtonActive()))
+                                    end
+                                    local pressed = reaper.ImGui_Button(ctx, "##icon" .. id .. name,
+                                        width + 8, height + 4)
+                                    if marked then reaper.ImGui_PopStyleColor(ctx) end
+
+                                    local x, y = reaper.ImGui_GetItemRectMin(ctx)
+                                    articulation_icons.draw(popupList, name, x + 4, y + 2, height, tint)
+                                    if reaper.ImGui_IsItemHovered(ctx) then iconTooltip(name) end
+
+                                    if pressed then choose(name) end
+                                end
+
+                                -- cmd+N takes the icon off without having to walk up to the
+                                -- button that does it.
+                                local clearNow = cmd and reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_N())
+
+                                if noneClicked or clearNow or (accept and iconPickOnNone) then
+                                    chooseNone()
+                                elseif accept and pickedName then
+                                    choose(pickedName)
+                                end
+
+                                if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+                                reaper.ImGui_EndPopup(ctx)
+                            end
+
+                            -- The Icon cell: the icon as it stands, and a click to change it.
+                            --
+                            -- A button rather than a field, because the value is one of a fixed set and
+                            -- nobody is going to type "acciaccatura-quarter" by hand.
+                            function modifyIcon(id, columnName, row, column, size)
+                                local name = tableInfo[row] and tableInfo[row][columnName]
+                                local height = iconCellHeight()
+
+                                if reaper.ImGui_Button(ctx, "##iconCell" .. id, size, 0) then
+                                    reaper.ImGui_OpenPopup(ctx, "iconPicker" .. id)
+                                    iconSearch = ""
+                                end
+
+                                local x, y = reaper.ImGui_GetItemRectMin(ctx)
+                                local x2, y2 = reaper.ImGui_GetItemRectMax(ctx)
+                                local drawn = false
+                                if articulation_icons.has(name) then
+                                    -- Centred in the cell, which is the only way it reads as a value
+                                    -- rather than as decoration on a button.
+                                    local iconWidth = articulation_icons.widthFor(height)
+                                    drawn = articulation_icons.draw(draw_list, name,
+                                        x + (x2 - x - iconWidth) / 2, y + (y2 - y - height) / 2,
+                                        height, reaper.ImGui_GetStyleColor(ctx, reaper.ImGui_Col_Text()))
+                                end
+                                if drawn then
+                                    if reaper.ImGui_IsItemHovered(ctx) then iconTooltip(name) end
+                                elseif name ~= nil and name ~= "" then
+                                    -- A name the sheet does not have: say so rather than show an empty
+                                    -- cell that looks like no icon was ever chosen.
+                                    setToolTipFunc(tostring(name) .. "\nNot an icon this sheet has")
+                                end
+                                iconPickerPopup(id, row)
+                            end
+
+
                             ------------------------------------------------------------------------------------------
                             ------------------------------------------------------------------------------------------
                             ------------------------------------------------------------------------------------------
@@ -4050,7 +6443,10 @@ len > 0 ? (
                             tableWidth, tableSizes = mapping_handling.getTableSizes(appSettings.fontSize,
                                 appSettings.tableSizeTitle, appSettings.tableSizeGroup,
                                 longestColumnValues(),
-                                math.ceil((framePadX or 0) * 2) + math.ceil((cellPadX or 4) * 2))
+                                math.ceil((framePadX or 0) * 2) + math.ceil((cellPadX or 4) * 2),
+                                mapping and mapping.Color,
+                                columnNames,
+                                mapping and mapping.GroupColor)
                             
                     
                             tableWidth = tableWidth + ((#mappingType - 1) * 13) + (tableSizes.Play + 9) +20--+ 10 --+ 26-- + 24 + 24
@@ -4059,7 +6455,10 @@ len > 0 ? (
                             --reaper.ImGui_SetCursorPosX(ctx, tableX + 30)
                             
                             --if not windowW then windowW = 200; windowH = 1 end
+                            -- A surface is laid out to the window rather than to the
+                            -- table's columns, so it is given the whole width.
                             local childSizeW = windowW - 20 < tableWidth and windowW - 20 or tableWidth
+                            if not showingTheTable then childSizeW = windowW - 20 end
                             tableHeight = windowH - tableY - (bottomRowSpace() + 10)
                             if reaper.ImGui_BeginChild(ctx, "tablechild2", childSizeW, tableHeight) then
 
@@ -4072,7 +6471,24 @@ len > 0 ? (
 
                                                 | reaper.ImGui_TableFlags_Borders()
 
-                                if reaper.ImGui_BeginTable(ctx, 'table1', columnAmount + 1, tableFlags) then --, tableWidth - 10, windowH - tableY - 40) then -- ,reaper.ImGui_GetTextLineHeightWithSpacing(ctx) * 20) then
+                                -- The map as one of its surfaces, where that is what was
+                                -- asked for. Built from the map in hand, by the same pass
+                                -- the running script goes through, and rebuilt as it is
+                                -- typed into -- see surface_preview.tablesFor, which is
+                                -- told that this map is a live one.
+                                local previewData
+                                if not showingTheTable then
+                                    previewData = surface_preview.tablesFor(
+                                        { tableInfo = tableInfo, mapping = mapping,
+                                          layerInfo = layerInfo, mapName = mapName,
+                                          instrumentSettings = instrumentSettings },
+                                        "creator|" .. tostring(mapName), true)
+                                end
+
+                                if previewData then
+                                    surface_preview.draw(ctx, chosenPreview, previewData,
+                                        { grey = 0x777777FF, text = colorWhite })
+                                elseif reaper.ImGui_BeginTable(ctx, 'table1', columnAmount + 1, tableFlags) then --, tableWidth - 10, windowH - tableY - 40) then -- ,reaper.ImGui_GetTextLineHeightWithSpacing(ctx) * 20) then
                                     -- Group and Title both stay put when there is a Group
                                     -- column; it used to freeze a fixed two, so Group took
                                     -- the slot and the name scrolled away.
@@ -4163,27 +6579,96 @@ len > 0 ? (
                                         
                                         reaper.ImGui_Text(ctx, visualColumnName)
                                         --reaper.ImGui_TextWrapped(ctx, visualColumnName)
-                                        setToolTipFunc(tipTable[column_name])
+                                        if features.renameable(column_name) then
+                                            -- A Note or CC heading is a slot number and
+                                            -- says nothing about what the column is for,
+                                            -- so it is the one worth naming.
+                                            if reaper.ImGui_IsItemClicked(ctx) then
+                                                -- The name given, if there is one. A column with
+                                                -- none opens on an empty field, so the hint behind
+                                                -- it can say what the column is called instead.
+                                                columnRenameText =
+                                                    (columnNames and columnNames[column_name]) or ""
+                                                columnRenameOpening = true
+                                                reaper.ImGui_OpenPopup(ctx, "renameColumn" .. column_name)
+                                            end
+                                            setToolTipFunc((tipTable[column_name] and tipTable[column_name] .. "\n" or "")
+                                                .. "Click to name this column")
+                                            columnRenamePopup(column_name)
+                                        elseif column_name == "SD" then
+                                            if reaper.ImGui_IsItemClicked(ctx) then
+                                                reaper.ImGui_OpenPopup(ctx, "streamdeckColumnMenu")
+                                            end
+                                            setToolTipFunc((tipTable[column_name] and tipTable[column_name] .. "\n" or "")
+                                                .. "Click to sort the numbers out")
+                                            streamdeckColumnMenu()
+                                        elseif column_name == "KT" then
+                                            if reaper.ImGui_IsItemClicked(ctx) then
+                                                reaper.ImGui_OpenPopup(ctx, "keyboardTriggerColumnMenu")
+                                            end
+                                            setToolTipFunc((tipTable[column_name] and tipTable[column_name] .. "\n" or "")
+                                                .. "Click to sort the keys out")
+                                            keyboardTriggerColumnMenu()
+                                        elseif column_name == "AutoArt" then
+                                            -- The heading is the only place that holds the
+                                            -- whole column at once, and the only place with
+                                            -- room for the lengths the numbers stand for.
+                                            if reaper.ImGui_IsItemClicked(ctx) then
+                                                reaper.ImGui_OpenPopup(ctx, "autoArticulationColumnMenu")
+                                            end
+                                            setToolTipFunc((tipTable[column_name] and tipTable[column_name] .. "\n" or "")
+                                                .. "Click for the note lengths and the words they are found by")
+                                            autoArticulationColumnMenu()
+                                        elseif column_name == "Icon" then
+                                            -- The heading is the only place that can act on
+                                            -- the whole column at once, so it is where
+                                            -- filling it in and emptying it live.
+                                            if reaper.ImGui_IsItemClicked(ctx) then
+                                                reaper.ImGui_OpenPopup(ctx, "iconColumnMenu")
+                                            end
+                                            setToolTipFunc("Click to fill the column in or empty it")
+                                            iconColumnMenu()
+                                        else
+                                            if reaper.ImGui_IsItemClicked(ctx) then
+                                                reaper.ImGui_OpenPopup(ctx, "columnHeadingMenu" .. column_name)
+                                            end
+                                            setToolTipFunc((tipTable[column_name] and tipTable[column_name] .. "\n" or "")
+                                                .. (column_name == "Group"
+                                                    and "Click for how groups are used, and to empty this column"
+                                                    or "Click to empty this column"))
+                                            columnHeadingMenu(column_name)
+                                        end
                                         
-                                        -- for note held system
+                                        -- Held, on every Note column, whether or not the
+                                        -- column shows a box on each articulation.
+                                        --
+                                        -- The two are different things: the heading holds
+                                        -- the whole column at once, which is what most maps
+                                        -- want, and the boxes are for holding some notes and
+                                        -- not others. Hiding the heading with the boxes meant
+                                        -- the common case could only be reached by turning on
+                                        -- the uncommon one.
                                         if mapping_handling.getNoteNumber(column_name) then 
                                             local clean = mapping_handling.getNoteNumber(column_name)
                                             reaper.ImGui_SameLine(ctx)--, 38)
                                             reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(), colorTransparent) 
                                             reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonHovered(), colorGrey)
-                                            local isHeld = false
-                                            for row, v in ipairs(tableInfo) do
-                                                if tableInfo[row][column_name .. "Held"] then
-                                                    isHeld = true
-                                                end
-                                            end
-                                            
-                                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), isHeld and colorWhite or colorLightGrey)
+                                            -- All or nothing, rather than "any": with a
+                                            -- column half held, asking for held got the
+                                            -- half that were not, which read as the button
+                                            -- doing the opposite of what it said.
+                                            local rows = articulationRows()
+                                            local allHeld, anyHeld = heldAcross(column_name, rows)
+
+                                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(),
+                                                allHeld and colorWhite
+                                                or (anyHeld and colorGrey or colorLightGrey))
                                             if reaper.ImGui_Button(ctx, "Held##" .. clean) then  
-                                                for row, v in ipairs(tableInfo) do
-                                                    tableInfo[row][column_name .. "Held"] = not isHeld and true or nil
-                                                end
+                                                setHeldOn(column_name, rows, not allHeld)
                                             end
+                                            setToolTipFunc(allHeld
+                                                and "Every articulation holds this note. Click to release them all."
+                                                or "Click to hold this note on every articulation.")
                                             reaper.ImGui_PopStyleColor(ctx, 3)
                                             
                                             visualColumnName = visualColumnName .. " Held "
@@ -4382,14 +6867,43 @@ len > 0 ? (
                                     end
                                     
                                     
+                                    -- Worked out once for the whole table rather than per row: every
+                                    -- row is the same height, and this reads a style var and the font.
+                                    local rowHeight = tableRowHeight()
+                                    -- What a cell has to come down by to sit in the middle of a row
+                                    -- that has been grown. Fields are a frame tall whatever the row is,
+                                    -- so without this they sit along the top of a tall row while the
+                                    -- icons sit in the middle of it.
+                                    local cellDrop = 0
+                                    if rowHeight > 0 then
+                                        cellDrop = math.floor((rowHeight - reaper.ImGui_GetFrameHeight(ctx)) / 2)
+                                        if cellDrop < 0 then cellDrop = 0 end
+                                    end
+
+                                    -- Which articulations are on a button another one is
+                                    -- already on. Worked out once for the whole table
+                                    -- rather than once per row, and it asks the dynamic
+                                    -- layers: two articulations on joined layers are never
+                                    -- on screen together, so they may share a button and
+                                    -- that is not a clash.
+                                    local streamdeckClashes = unique_slots.conflicts(
+                                        tableInfo, layerNameOf, rowIsAnArticulation)
+                                    -- And the same for the keys, which is the same question
+                                    -- of a different column.
+                                    local keyboardClashes = unique_slots.conflicts(
+                                        tableInfo, layerNameOf, rowIsAnArticulation, keyboardSlots)
+
                                     for row = 1, #tableInfo do
                                         
                                         --reaper.ImGui_TableNextRow(ctx) 
                                         
-                                        reaper.ImGui_TableNextRow(ctx)
+                                        reaper.ImGui_TableNextRow(ctx, 0, rowHeight)
                                         
                                         
                                         reaper.ImGui_TableSetColumnIndex(ctx, 0)
+                                        if cellDrop > 0 then
+                                            reaper.ImGui_SetCursorPosY(ctx, reaper.ImGui_GetCursorPosY(ctx) + cellDrop)
+                                        end
                                         reaper.ImGui_InvisibleButton(ctx, "play" .. row, tableSizes.Play ,tableSizes.Play)
                                         local isHovered = reaper.ImGui_IsItemHovered(ctx)
                                         
@@ -4418,7 +6932,6 @@ len > 0 ? (
                                         reaper.ImGui_DrawList_AddCircle(draw_list, posXFix, posYFix, math.ceil(tableSizes.Play/20 * 8), color, 3, math.ceil(tableSizes.Play/20 * 2))
                                         --reaper.ImGui_DrawList_AddText(draw_list, posXFix, posYFix, colorLightGrey,row)
                                         
-                                        local usedStreamdeckIds = getUsed("SD")
                                         
                                         for column = 1, columnAmount do
                                         
@@ -4427,11 +6940,20 @@ len > 0 ? (
                                             id = row .. ":" .. column
                                             itemNumber = (row - 1) * (columnAmount) + column
                                             reaper.ImGui_TableSetColumnIndex(ctx, column)
+                                            if cellDrop > 0 then
+                                                reaper.ImGui_SetCursorPosY(ctx, reaper.ImGui_GetCursorPosY(ctx) + cellDrop)
+                                            end
                                             columnName = mappingType[column]
                                             modify = modifierSettings[columnName] and modifierSettings[columnName] or "same"
                                             --modify = tableInfo[row][columnName .. "Type"] and tableInfo[row][columnName .. "Type"] or "Same"
                                             if columnName == "Title" then 
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Title)
+                                                -- The colour box sits beside the name it colours rather
+                                                -- than in a column of its own, so the field gives up the
+                                                -- room for it and the column was widened by the same
+                                                -- amount. Nothing is given up while colours are off.
+                                                local showSwatch = mapping and mapping.Color
+                                                reaper.ImGui_SetNextItemWidth(ctx,
+                                                    tableSizes.Title - (showSwatch and articulationColorSpace() or 0))
                                                 --if isNotALane(columnName, row) then
                                                     if modify == "Same" then
                                                         modifyIncrement(id, columnName, row, column, true, true)
@@ -4439,10 +6961,18 @@ len > 0 ? (
                                                         modifyIncrement(id, columnName, row, column, false, true)
                                                     end
                                                 --end
+                                                if showSwatch and not tableInfo[row].isLane then
+                                                    articulationColorSwatch(id, row)
+                                                end
                                                 
                                                 dropFiles("articulation", row)
                                             elseif columnName == "Group" then
-                                                reaper.ImGui_SetNextItemWidth(ctx, tableSizes.Group)
+                                                -- The group's colour box sits beside the name it
+                                                -- colours, the same way the articulation's does, so
+                                                -- the field gives up exactly the room it takes.
+                                                local showGroupSwatch = mapping and mapping.GroupColor
+                                                reaper.ImGui_SetNextItemWidth(ctx,
+                                                    tableSizes.Group - (showGroupSwatch and articulationColorSpace() or 0))
                                                 --if isNotALane(columnName, row) then
                                                     if modify == "Same" then
                                                         modifyIncrement(id, columnName, row, column, true, true)
@@ -4450,6 +6980,9 @@ len > 0 ? (
                                                         modifyIncrement(id, columnName, row, column, false, true)
                                                     end
                                                 --end
+                                                if showGroupSwatch and not tableInfo[row].isLane then
+                                                    groupColorSwatch(id, row)
+                                                end
                                             elseif columnName == "Layer" then
                                                 
                                                 -- we insert color picker before to ensure navigation works
@@ -4465,41 +6998,65 @@ len > 0 ? (
                                                     
                                                     if not layerInfo then layerInfo = {} end
                                                     if not layerInfo[layerNumber] then layerInfo[layerNumber] = {} end
-                                                    local layerColor = layerColorFor(layerNumber)
                                                     local layerName = layerInfo[layerNumber].name or layerNumber
                                                     
                                                     modifyLayerName(id, row, column)
 
-                                                    local w, h = reaper.ImGui_GetItemRectSize(ctx)
-                                                    local x, y = reaper.ImGui_GetItemRectMin(ctx)
+                                                    -- Asked after the name has been typed, not before:
+                                                    -- the name is what decides which set the layer is in,
+                                                    -- and the set is what the colour follows. Read first,
+                                                    -- the box showed the colour the layer had before the
+                                                    -- keystroke.
+                                                    local layerColor = layerColorFor(layerNumber)
+
+                                                    -- Whether the NAME had the focus, asked
+                                                    -- before the box below takes the cursor.
+                                                    cellFieldFocused = reaper.ImGui_IsItemFocused(ctx)
+
+                                                    local _, fieldHeight = reaper.ImGui_GetItemRectSize(ctx)
+                                                    -- A map told to carry no layer colours has no box
+                                                    -- here. The field was given the room back above, so
+                                                    -- the name has the whole cell rather than leaving a
+                                                    -- gap where the box used to be; the settings behind
+                                                    -- the box are on the Dynamic layers tab as well, so
+                                                    -- nothing is only reachable from here.
+                                                    if layerColorsOn() then
 
                                                     -- The box is drawn, not laid out, so it takes up no
                                                     -- room of its own and the column -- which sizes itself
                                                     -- to the widest item in it -- stopped at the end of the
                                                     -- field, leaving the box hanging over the next column.
                                                     -- This claims the space it is drawn in.
+                                                    --
+                                                    -- An InvisibleButton rather than a Dummy, so that ImGui
+                                                    -- decides whether the box is hovered: the rectangle
+                                                    -- test this used instead answered yes wherever the
+                                                    -- pointer was, and the box could be reached through
+                                                    -- anything drawn over the table.
                                                     reaper.ImGui_SameLine(ctx, 0, 0)
-                                                    reaper.ImGui_Dummy(ctx, 20, 1)
-                                                    local posX = x + w
-                                                    local posY = y + 3
-                                                    local posX2 = posX + 16
-                                                    local posY2 = posY + 16
+                                                    reaper.ImGui_InvisibleButton(ctx, "##layerBox" .. id, 20, fieldHeight)
+                                                    local bx, by = reaper.ImGui_GetItemRectMin(ctx)
+                                                    local bx2, by2 = reaper.ImGui_GetItemRectMax(ctx)
+                                                    local size = 16
+                                                    local posX = bx2 - size
+                                                    local posY = by + math.floor((by2 - by - size) / 2)
+                                                    local posX2 = posX + size
+                                                    local posY2 = posY + size
     
                                                     reaper.ImGui_DrawList_AddRectFilled(draw_list, posX, posY, posX2, posY2, layerColor, 4)
-                                                    if mouse_pos_x >= posX and mouse_pos_x <= posX2 and mouse_pos_y >= posY and mouse_pos_y <= posY2 and mouseRelease then 
+                                                    if reaper.ImGui_IsItemClicked(ctx) then 
                                                         reaper.ImGui_OpenPopup(ctx, "layerSettings" .. id)
                                                     end
                                                     
                                                     layerSettingsPopup(id, layerNumber)
-                                                    
-                                                    
+                                                    end
                                                 
                                                 --end
                                                 
                                                 
                                             
                                             else
-                                                renderCellEditor(id, columnName, row, column, usedStreamdeckIds)
+                                                renderCellEditor(id, columnName, row, column, streamdeckClashes, keyboardClashes)
                                             end
                                             -- elseif column > 3 then 
                                             --  reaper.ImGui_SetNextItemWidth(ctx,90)
@@ -4615,7 +7172,28 @@ len > 0 ? (
                                                 end
                                             end
         
-                                            if reaper.ImGui_IsItemFocused(ctx) then 
+                                            -- Which item's focus selects the row.
+                                            --
+                                            -- IsItemFocused answers for the LAST item put
+                                            -- in the cell, and several cells end with a
+                                            -- box drawn beside their field -- the layer's
+                                            -- colour, the articulation's, the group's.
+                                            -- Asking the box got two things wrong: clicking
+                                            -- the field next to it did not select the row,
+                                            -- because the box is an InvisibleButton and is
+                                            -- never focused; and dismissing the box's popup
+                                            -- by clicking away gave the box the focus back,
+                                            -- which selected the row nobody had clicked.
+                                            --
+                                            -- So a box records whether the field it sits
+                                            -- beside had the focus, and that is the answer
+                                            -- where there is one.
+                                            local focusedHere = cellFieldFocused
+                                            if focusedHere == nil then
+                                                focusedHere = reaper.ImGui_IsItemFocused(ctx)
+                                            end
+                                            cellFieldFocused = nil
+                                            if focusedHere then 
                                                 focusedItem = itemNumber
                                                 focusedRow = row
                                                 focusedColumn = column
@@ -4695,6 +7273,38 @@ len > 0 ? (
                         setToolTipFunc("Use cmd+alt+5 to select tab")
                         scriptShared = false
 
+                        -- Opening the tab goes through the arrangement first and puts right
+                        -- whatever cannot be true: a set of layers with more than one of its
+                        -- faces ticked in a row, and a box about a layer the row has no say
+                        -- over. Neither is read by the surfaces, so nothing about the script
+                        -- changes -- but a tick nothing acts on reads exactly like a tick that
+                        -- works, and this is the moment before somebody reads them.
+                        --
+                        -- On opening and not every frame: it walks every row against every
+                        -- layer, and the table cannot be put back into either state while it
+                        -- is open -- every way of ticking a box goes through oneTickPerSet.
+                        if not dynamicLayersTabWasOpen then
+                            dynamicLayersTabWasOpen = true
+                            local openLayers = dynamic_layers.layersFrom(tableInfo)
+                            -- A map that has never said is given what the last one was set to:
+                            -- somebody working in one-dimensional libraries works in them for
+                            -- the next script as well. Said once, here, so that from now on the
+                            -- script's own answer is the only one anything reads.
+                            -- Written only where it is on: off is what a map that says
+                            -- nothing already means, so writing it would put a line in every
+                            -- map ever made to say what it was already saying.
+                            if (layerInfo == nil or layerInfo.oneDimensional == nil)
+                                and appSettings.dynamicLayersOneDimensional == true
+                                and #openLayers > 1 then
+                                layerInfo = layerInfo or {}
+                                layerInfo.oneDimensional = true
+                            end
+                            local fixed
+                            layerInfo, fixed = dynamic_layers.tidy(layerInfo, openLayers,
+                                                                   layerNameOf)
+                            dynamicLayersTidied = fixed
+                        end
+
                         -- The boxes are drawn rather than taken from ImGui_Checkbox.
                         --
                         -- A checkbox only reports a click once the button is let go, so a
@@ -4766,7 +7376,7 @@ len > 0 ? (
 
                         -- What a box says when the mouse is over it: the layer it lets
                         -- through, by its colour and its name, and then what is in it.
-                        local function dynamicLayerTip(layerNumber, name, colour, articulations)
+                        local function dynamicLayerTip(layerNumber, name, colour, articulations, note)
                             if reaper.ImGui_BeginTooltip(ctx) then
                                 local size = 12
                                 local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
@@ -4777,6 +7387,13 @@ len > 0 ? (
                                 reaper.ImGui_TextColored(ctx, colorGrey, name)
                                 for _, title in ipairs(articulations) do
                                     reaper.ImGui_Text(ctx, title)
+                                end
+                                -- Why the box cannot be ticked where it cannot. The layer and
+                                -- what it holds come first either way: the question the tip
+                                -- answers is which layer this column is.
+                                if note then
+                                    reaper.ImGui_Separator(ctx)
+                                    reaper.ImGui_TextColored(ctx, colorGrey, note)
                                 end
                                 reaper.ImGui_EndTooltip(ctx)
                             end
@@ -4832,14 +7449,25 @@ len > 0 ? (
                             reaper.ImGui_TextColored(ctx, colorGrey,
                                 "Tick a layer to let an articulation show it. Everything starts ticked.")
 
-                            if reaper.ImGui_Checkbox(ctx, "One dimensioned layers",
-                                    appSettings.dynamicLayersOneDimensional) then
-                                appSettings.dynamicLayersOneDimensional =
-                                    not appSettings.dynamicLayersOneDimensional
+                            -- The map's, not the Creator's. It changes what the map MEANS --
+                            -- which layers a given articulation shows -- so the surfaces have
+                            -- to read it, and they read the map. It is kept in appSettings
+                            -- besides, as what a map that has never said gets when the tab is
+                            -- opened: somebody who works in one-dimensional libraries works in
+                            -- them for the next map too.
+                            local oneDimensional = dynamic_layers.oneDimensional(layerInfo)
+                            if reaper.ImGui_Checkbox(ctx, "One dimensioned layers", oneDimensional) then
+                                layerInfo = layerInfo or {}
+                                layerInfo.oneDimensional = not oneDimensional
+                                appSettings.dynamicLayersOneDimensional = not oneDimensional
                                 saveAppSettings()
                             end
                             setToolTipFunc("A layer settles only the step after it, the way most of the\n" ..
-                                "Synchron libraries are built. Off, it speaks about everything that follows it.")
+                                "Synchron libraries are built. Off, it speaks about everything that follows it.\n\n" ..
+                                "On, an untick in the step that settles a layer is the whole answer: no layer\n" ..
+                                "further up can let it back through, because none of them speaks about it.\n" ..
+                                "This is kept with the script, so the surfaces read the layers the way this\n" ..
+                                "table shows them.")
 
                             reaper.ImGui_SameLine(ctx)
                             if reaper.ImGui_Checkbox(ctx, "Hide last layer from table",
@@ -4876,43 +7504,21 @@ len > 0 ? (
                             end
                             local cellPad = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding())
                             local pad = math.ceil((cellPad or 4) * 2) + 4
-                            local nameOf = function(number)
-                                local info = layerInfo and (layerInfo[number] or layerInfo[tostring(number)])
-                                return (info and info.name) or ("Layer " .. number)
-                            end
-
-                            -- Worked out once, not per cell: every cell asks about them.
-                            local groups = dynamic_layers.groups(layers, nameOf)
-
+                            local nameOf = layerNameOf
 
                             -- Which layers a given layer is allowed to speak about at all.
+                            --
+                            -- Asked of the module rather than worked out here, because the
+                            -- surfaces ask it of the module too: a box this table draws and a
+                            -- box the surfaces read have to be the same box, or the table
+                            -- would show a tick nothing acts on.
                             --
                             -- Two rules always: only the layers after it, and never another
                             -- face of its own set. One-dimensional adds a third -- no further
                             -- than the end of the step that follows its own.
-                            -- Asked once per layer per frame and then remembered: the walk
-                            -- below asks for the same layers again and again.
-                            local targetsCache = {}
+                            local says = dynamic_layers.says(layers, nameOf, oneDimensional)
                             local function targetsFor(layerNumber)
-                                if targetsCache[layerNumber] then return targetsCache[layerNumber] end
-                                local reach
-                                if appSettings.dynamicLayersOneDimensional then
-                                    reach = {}
-                                    for _, number in ipairs(dynamic_layers.oneDimensionalTargets(
-                                            layers, groups, layerNumber)) do
-                                        reach[number] = true
-                                    end
-                                end
-                                local allowed = {}
-                                for _, target in ipairs(columns) do
-                                    if target.number > layerNumber
-                                        and not dynamic_layers.joined(nameOf(layerNumber), nameOf(target.number))
-                                        and (reach == nil or reach[target.number]) then
-                                        allowed[target.number] = true
-                                    end
-                                end
-                                targetsCache[layerNumber] = allowed
-                                return allowed
+                                return says[layerNumber] or {}
                             end
 
                             local articulationCountOf = {}
@@ -5094,7 +7700,8 @@ len > 0 ? (
                                         end
                                         if hoveredRow and mouseDown then
                                             layerInfo = dynamic_layers.setLayerRow(layerInfo,
-                                                layer.number, articulationCount, allowedList, rowAny)
+                                                layer.number, articulationCount, allowedList, rowAny,
+                                                nameOf)
                                         end
                                         if hoveredRow then
                                             setToolTipFunc(rowAny
@@ -5180,13 +7787,40 @@ len > 0 ? (
                                                 dynamicLayersHoveredRow = layer.number .. ":" .. articulation
                                             end
                                             if hoveredRow and mouseDown then
+                                                -- nameOf, so showing every layer the row can
+                                                -- reach still shows one face of a set and not
+                                                -- all of them: two faces on show at once is not
+                                                -- a thing a surface can do.
                                                 layerInfo = dynamic_layers.setRow(layerInfo,
-                                                    layer.number, articulation, allowedList, rowAny)
+                                                    layer.number, articulation, allowedList, rowAny,
+                                                    nameOf)
                                             end
                                             if hoveredRow then
                                                 setToolTipFunc(rowAny
                                                     and "Click to hide every layer this articulation can reach"
                                                     or "Click to show every layer this articulation can reach")
+                                            end
+                                        end
+
+                                        -- Which face of each set this row already lets
+                                        -- through. Only one of a set is ever on show, so the
+                                        -- rest of that set has nothing to offer here: those
+                                        -- boxes are drawn as unavailable. Clicking one still
+                                        -- moves the tick to it, which is the only way there is
+                                        -- to change which face a row shows.
+                                        --
+                                        -- Worked out before the columns are drawn, because the
+                                        -- answer for the first column of a set depends on the
+                                        -- last.
+                                        local setShowing = {}
+                                        for _, target in ipairs(columns) do
+                                            if allowed[target.number] then
+                                                local set = dynamic_layers.baseName(nameOf(target.number))
+                                                if set and setShowing[set] == nil
+                                                    and not dynamic_layers.hides(layerInfo,
+                                                        layer.number, articulation, target.number) then
+                                                    setShowing[set] = target.number
+                                                end
                                             end
                                         end
 
@@ -5200,18 +7834,31 @@ len > 0 ? (
                                                 -- nothing.
                                                 local elsewhere = hidden and overriddenBetween(
                                                     layer.number, articulation, target.number)
+                                                local set = dynamic_layers.baseName(nameOf(target.number))
+                                                local sibling = set and setShowing[set]
+                                                    and setShowing[set] ~= target.number
+                                                    and setShowing[set] or nil
                                                 local hovered = dynamicLayerBox(
                                                     string.format("##dl_%d_%d_%d",
                                                         layer.number, articulation, target.number),
-                                                    not hidden, false, layerColor, false, elsewhere)
+                                                    not hidden, false, layerColor, false,
+                                                    elsewhere or sibling ~= nil)
                                                 if hovered then
                                                     dynamicLayersHoveredRow = layer.number .. ":" .. articulation
                                                 end
 
                                                 if hovered then
+                                                    local note
+                                                    if sibling then
+                                                        note = "One of " .. set .. " at a time, and this row shows "
+                                                            .. dynamic_layers.shownName(nameOf(sibling))
+                                                            .. ".\nClick to show this one instead."
+                                                    elseif elsewhere then
+                                                        note = "Unticked here, but a layer in between still lets it\nthrough, so this changes nothing."
+                                                    end
                                                     dynamicLayerTip(target.number, nameOf(target.number),
                                                         layerColorFor(target.number),
-                                                        articulationsIn[target.number])
+                                                        articulationsIn[target.number], note)
                                                 end
 
                                                 if hovered and mouseDown then
@@ -5281,6 +7928,10 @@ len > 0 ? (
                         reaper.ImGui_EndTabItem(ctx)
                     else
                         setToolTipFunc("Use cmd+alt+5 to select tab")
+                        -- Closed, so the next opening goes through the arrangement again.
+                        -- Which it has to: the rows and the layers' names can both change on
+                        -- another tab, and either of them can leave a tick nothing reads.
+                        dynamicLayersTabWasOpen = false
                     end
 
                     ----------------------------------------------------------------------
@@ -5428,6 +8079,19 @@ len > 0 ? (
 
                             _, instrumentSettings.onlyUseGroupsVisually = reaper.ImGui_Checkbox(ctx, "Only use Groups visually and not in note names", instrumentSettings.onlyUseGroupsVisually)
                             setToolTipFunc("Enabling this will use Groups only on the surfaces, and not as notation data.\nYou can use this for organizing, but without making notation data longer")
+
+                            -- On unless this map says otherwise: most maps are articulations
+                            -- of one instrument, where the length of a note is a fair way to
+                            -- choose between them. A map of mutes or of mic positions is not,
+                            -- and this is where it says so once instead of on every track it
+                            -- is put on.
+                            if instrumentSettings.autoArticulation == nil then instrumentSettings.autoArticulation = true end
+                            _, instrumentSettings.autoArticulation = reaper.ImGui_Checkbox(ctx, "Auto articulation", instrumentSettings.autoArticulation)
+                            setToolTipFunc("Let a note be given the articulation its length calls for:\n" ..
+                                "the short one for a short note, the long one for a long one.\n\n" ..
+                                "The AA column says which articulation is which, and the\n" ..
+                                "surface's own Auto articulation switch has to be on as well.\n" ..
+                                "A single track can overrule both, from that switch's menu.")
                             
 
                             if instrumentSettings.usePDC == nil then instrumentSettings.usePDC = true end                             
@@ -5799,6 +8463,7 @@ len > 0 ? (
                             if reaper.ImGui_Button(ctx, btnName, textInputWidth, textInputWidth / 7) then
                                 local text = json_text.getSimple()
                                 export.createObjectForExport() -- saves the file
+                                markMapSaved()
                                 if articulation_scripts_library.appendSharedLibraryInChunks(text) then
                                     scriptShared = true
                                     --last_shared_text = text
@@ -5882,7 +8547,8 @@ len > 0 ? (
         end
         
         if popupOkCancelTitle then
-            popupOkCancel(popupOkCancelTitle, popupOkCancelDescription,popupOkCancelFunc,popupOkCancelFuncVal)
+            popupOkCancel(popupOkCancelTitle, popupOkCancelDescription, popupOkCancelFunc,
+                          popupOkCancelFuncVal, popupOkCancelSaveLabel)
         end
         
         
@@ -5890,16 +8556,30 @@ len > 0 ? (
             popupOk(popupOkTitle, popupOkDescription)
         end
         
+        -- Nothing is open, so the next thing to open counts as newly opened.
+        if not popup then popupShowing = nil end
+
         if popup and popup ~= "Import Articulation Scripts" then 
             reaper.ImGui_OpenPopup(ctx, "popup")
-            popupFocus = true
+            -- Only on the frame it opens. This was set every frame, which put the
+            -- keyboard back in the first field on every one of them: with a single field
+            -- that could not be seen, and with two it would make the second unreachable.
+            if popupShowing ~= popup then
+                popupFocus = true
+                popupShowing = popup
+                popupSecondary = ""
+                popupStringValue = ""
+            end
             posX, posY = reaper.ImGui_GetWindowPos(ctx)
             sizeW, sizeH = reaper.ImGui_GetWindowSize(ctx)
             cursorX, cursorY = reaper.ImGui_GetCursorPos(ctx)
 
             reaper.ImGui_SetNextWindowBgAlpha(ctx, 0.8) -- Transparent background
             reaper.ImGui_SetNextWindowPos(ctx, posX + sizeW / 2 - 120, posY + sizeH / 2 - 10)
-            reaper.ImGui_SetNextWindowSize(ctx, 300, 80)
+            -- A height of 0 is ImGui's "as tall as what is in it", which is what the
+            -- popup with a second field in it wants: a figure typed by hand was taller
+            -- than its contents and left a band of empty below them.
+            reaper.ImGui_SetNextWindowSize(ctx, 300, popup == "CC" and 0 or 80)
 
             if reaper.ImGui_BeginPopupContextItem(ctx, "popup", reaper.ImGui_PopupFlags_NoReopen()) then
 
@@ -5921,13 +8601,56 @@ len > 0 ? (
                     popupFocus = false
                 end
 
+                -- No EnterReturnsTrue on these.
+                --
+                -- With it, the field answers true only when enter is pressed, and the
+                -- text it hands back is the text it was given on every other frame --
+                -- so writing that text back kept nothing, and what was typed lived only
+                -- inside ImGui until the keyboard left the field and it was dropped.
+                -- That is what lost the CC number on tabbing down to the name.
+                --
+                -- Without it the field hands back what is in it every frame, which is
+                -- kept here and given back on the next one, and enter is asked about
+                -- separately below -- so it works from either field.
                 reaper.ImGui_SetNextItemWidth(ctx, 220)
                 if popup == "Name" then
-                    newInput, inputString = reaper.ImGui_InputText(ctx, "##cc", popupStringName, reaper.ImGui_InputTextFlags_EnterReturnsTrue())
+                    _, inputString = reaper.ImGui_InputText(ctx, "##cc", popupStringName or "")
+                    if inputString ~= nil then popupStringName = inputString end
                 else
-                    newInput, inputString = reaper.ImGui_InputText(ctx, "##cc", popupStringValue, reaper.ImGui_InputTextFlags_CharsDecimal() | reaper.ImGui_InputTextFlags_EnterReturnsTrue())
+                    _, inputString = reaper.ImGui_InputText(ctx, "##cc", popupStringValue or "",
+                        reaper.ImGui_InputTextFlags_CharsDecimal())
+                    if inputString ~= nil then popupStringValue = inputString end
                 end
-                if not reaper.ImGui_IsItemFocused(ctx) then
+                local anyFieldFocused = reaper.ImGui_IsItemFocused(ctx)
+
+                -- A CC column is named as it is added, which is the moment anyone knows
+                -- what they are adding it for. The same name can be given later from the
+                -- heading; this just saves going back for it.
+                if popup == "CC" then
+                    reaper.ImGui_Text(ctx, "Column called:")
+                    reaper.ImGui_SetNextItemWidth(ctx, 220)
+                    -- The name the column gets if this is left alone, which is the name
+                    -- it would have had anyway -- number and all, as it is typed.
+                    local hint = "CC" .. (popupStringValue or "")
+                    local _, nameText = reaper.ImGui_InputTextWithHint(ctx, "##ccname",
+                        hint, popupSecondary or "")
+                    if nameText ~= nil then popupSecondary = nameText end
+                    if reaper.ImGui_IsItemFocused(ctx) then anyFieldFocused = true end
+
+                    -- A number already in the table would be added twice, and the second
+                    -- one does nothing. Said here rather than left to be discovered.
+                    local wanted = tonumber(popupStringValue)
+                    if wanted and mapping and mapping["CC" .. wanted] then
+                        reaper.ImGui_TextColored(ctx, 0xFF5555FF,
+                            "CC " .. wanted .. " is already used")
+                    end
+                end
+
+                -- Enter accepts, from whichever field has the keyboard.
+                newInput = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Enter())
+                        or reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_KeypadEnter())
+
+                if not anyFieldFocused then
                     if not firstPopupFocus then 
                         firstPopupFocus = true
                     else
@@ -5948,7 +8671,10 @@ len > 0 ? (
                     elseif popup == "Art" then
                         if newInput and inputStringNumber > 0 and inputStringNumber < 128 then 
                             lastRowsAmount = #tableInfo + 1
-                            addArticulation(inputStringNumber)
+                            -- Where the button's own menu said, when it was asked that
+                            -- way, and where a plain press puts them otherwise.
+                            addArticulation(inputStringNumber, popupInsertWhere)
+                            popupInsertWhere = nil
                         end
                     elseif popup == "CC" or popup == "CC realtime" then
                         -- ensure to not add the same CC twice
@@ -5967,6 +8693,12 @@ len > 0 ? (
                                 mapping[setFocusOnNewMapping] = true
                                 modifierSettings[setFocusOnNewMapping] = "Same"
                                 tableInfo[setFocusOnNewMapping] = {}
+                                -- The name it was given as it was added, if it was given one.
+                                local given = tostring(popupSecondary or ""):match("^%s*(.-)%s*$")
+                                if given ~= "" then
+                                    columnNames = columnNames or {}
+                                    columnNames[setFocusOnNewMapping] = given
+                                end
                             end
                         elseif popup == "CC realtime" then
                             if not instrumentSettings.realtimeTrigger then instrumentSettings.realtimeTrigger = {} end
@@ -6113,6 +8845,7 @@ len > 0 ? (
                 for _, bank in ipairs(banksForImport) do
                     importReabankFromTbl(bank)
                     export.createObjectForExport()
+                    markMapSaved()
                 end
                 resetCreator()
                 openArticulationFolder()

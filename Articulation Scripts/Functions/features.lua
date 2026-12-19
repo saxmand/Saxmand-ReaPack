@@ -45,24 +45,28 @@ export.groups = {
 --                         file knows what a column is and not what is in it, and so is
 --                         the padding a field puts around its text.
 export.list = {
-    { key = "Group",  group = "identity", order = 110, width = { setting = "tableSizeGroup" },
+    { key = "Group",  group = "identity", order = 110,
+      width = { setting = "tableSizeGroup", extraWhen = { setting = "groupSwatch", scale = 20 } },
       pinned = true,
-      button = { panel = "extras", at = 10, name = "Group", key = "G", ctrl = true,
-        tip = "Add a Group name to the front of the articulations.\nCan also be used to group articulations types across a script, like; long, shorts ect." },
+      button = { panel = "look", at = 10, column = 1, name = "Group", key = "G", ctrl = true,
+        adds = { "GroupColor" }, 
+        tip = "Add a Group name to the front of the articulations.\nCan also be used to group articulations types across a script, like; long, shorts ect.\n\nOr for nothing but the look of it: the surfaces draw a group together, under\nits own heading and in its own colour, without the name being added to\nanything. See Only use groups visually." },
       selection = { kind = "options",  modifiers = { "Same", "Increment" }, default = "Same" },
     },
-    { key = "Title",  group = "identity", order = 120, width = { setting = "tableSizeTitle" },
+    { key = "Title",  group = "identity", order = 120,
+      width = { setting = "tableSizeTitle", extraWhen = { setting = "colorSwatch", scale = 20 } },
       always = true, pinned = true, long = "Name of the articulation",
       selection = { kind = "options",  modifiers = { "Same", "Increment" }, default = "Same" },
     },
     { key = "Layer",  group = "identity", order = 130,
       width = { sample = "Layer  X", longest = 20 },
-      button = { panel = "extras", at = 20, name = "Layer", key = "L", ctrl = true,
+      button = { panel = "look", at = 30, column = 1, name = "Layer", key = "L", ctrl = true,
+        adds = { "LayerColor" },
         tip = "Add Layers to triggers, to have multilayered articulations.\nMultiple layers will be triggered based on articulation name." },
       selection = { kind = "options",  modifiers = { "Same", "Increment" }, default = "Same" },
     },
     { key = "Notation", group = "identity", order = 140, width = { sample = "Notation     X" },
-      button = { panel = "extras", at = 80, name = "Notation", key = "O", ctrl = true,
+      button = { panel = "extras", at = 10, column = 1, name = "Notation", key = "O", ctrl = true,
         tip = "Use notation articulations for triggering" },
       editor = { kind = "exactFromTable", width = "set", options = "notation" },
       selection = { kind = "dropDown", label = "Notation", options = "notation" },
@@ -105,7 +109,13 @@ export.list = {
           { "velNumber1 = -1;" },
           { "velNumber2 = -1;", after = 1 },
       } } },
-      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" }, default = "Fixed" },
+      -- "Even Divided" is the same thing the CC column has: with several articulations
+      -- selected it spreads the values evenly across them, which is how a velocity-
+      -- switched library is set up. It sits last because it is the only one of the six
+      -- that is about a group of articulations rather than about one.
+      selection = { kind = "velocity",
+        modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside", "Even Divided" },
+        default = "Fixed" },
       spacer = false,
     },
     { key = "Channel",   group = "note", order = 415, width = { sample = "Channel X" },
@@ -123,12 +133,27 @@ export.list = {
       },
       selection = { kind = "options",  modifiers = { "Same", "Increment" }, default = "Increment" },
     },
+    -- A number here is how many milliseconds EARLY the note goes out, which is what a
+    -- sample with a slow attack needs: the attack starts before the beat so the note
+    -- lands on it. A negative number is the other way round -- the note goes out that
+    -- many milliseconds LATE -- which is why the range reaches below zero.
     { key = "Delay",     label = "N.Delay", group = "note", order = 420,
       width = { sample = "N.Delay  X" }, lanes = true,
       button = { panel = "mappings", at = 70, name = "Negative Delay", key = "D", ctrl = true,
-        tip = "Delay articulation and note in miliseconds.\nUsually used together with a negative track delay." },
-      editor = { kind = "increment", width = "set", min = 0, max = 4000, sameOnly = true },
+        tip = "Delay articulation and note in miliseconds.\nUsually used together with a negative track delay.\n\nA number with a minus in front of it goes the other way:\nthe note is played that many milliseconds late." },
+      editor = { kind = "increment", width = "set", min = -4000, max = 4000, sameOnly = true },
       selection = { kind = "options",  modifiers = { "Same" }, default = "Same" },
+      -- How late this note was sent, so its note off goes out the same distance after it
+      -- and the note keeps the length it was written at. Only the late case: a note sent
+      -- early is an attack that starts before the beat and still stops where written.
+      state = {
+          { phase = "afterArticulationTracking", at = 20, lines = {
+              { buffer = "noteTrackingDelay" },
+          } },
+          { phase = "clear", at = 50, lines = {
+              { "noteTrackingDelay[i] = 0;" },
+          } },
+      },
     },
     { key = "Pitch",     group = "note", order = 425, width = { sameAs = "FilterVelocity" },
       lanes = true,
@@ -144,7 +169,7 @@ export.list = {
     },
     { key = "Transpose", group = "note", order = 430, width = { sample = "Traspose   X" },
       lanes = true,
-      button = { panel = "extras", at = 30, name = "Transpose", key = "T", ctrl = true,
+      button = { panel = "extras", at = 20, column = 1, name = "Transpose", key = "T", ctrl = true,
         tip = "Transpose notes when articulation is selected." },
       editor = { kind = "increment", width = "set", min = -127, max = 127, default = 0 },
       state = { { phase = "afterChannelOutput", at = 10, lines = {
@@ -154,7 +179,7 @@ export.list = {
     },
     { key = "Interval",  group = "note", order = 435, width = { sample = "Interval   X" },
       lanes = true,
-      button = { panel = "extras", at = 40, name = "Interval Trigger", key = "I", ctrl = true,
+      button = { panel = "extras", at = 30, column = 1, name = "Interval Trigger",
         tip = "Add trill note to articulations." },
       editor = { kind = "increment", width = "set", min = -127, max = 127 },
       state = {
@@ -233,6 +258,28 @@ export.list = {
       selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" } },
       spacer = false,
     },
+    -- How long the note is, in milliseconds.
+    --
+    -- The one filter that cannot be answered when the note arrives: a note's length is not
+    -- known until it ends. The script reads the whole chain ahead instead -- PDC pulls
+    -- every event in by the longest length in the map, so a note that ends inside that
+    -- window has ended before it has to sound -- and the articulation is chosen then.
+    -- A note still held when the window runs out is as long as the window, which is as
+    -- long as any threshold in the map, so that answer is already settled.
+    --
+    -- Ignored while playing: a note being played has not ended, and there is nothing to
+    -- wait with.
+    { key = "FilterLength",   label = "F.Length",   group = "filter", order = 527,
+      width = { sample = "F.Length  X" }, lanes = true,
+      button = { panel = "filters", at = 55, name = "Filter Length", key = "L", ctrl = true, shift = true,
+        tip = "Filter based on how long a note is, in miliseconds.\nThe map is read ahead by the longest length here, so this\nonly applies to notes being played back, not played live." },
+      editor = { kind = "velocity", width = "arg", min = 0, max = 4000, plain = true },
+      -- What a waiting note keeps is NOT declared here, unlike every other column's
+      -- state: one of those buffers is per layer, and the registry cannot know how many
+      -- layers a map has. All of it is in InitSection instead, in one place.
+      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" } },
+      spacer = false,
+    },
     { key = "FilterInterval", label = "F.Interval", group = "filter", order = 530,
       width = { sample = "F.Interval  X" }, lanes = true,
       button = { panel = "filters", at = 60, name = "Filter Interval", key = "I", ctrl = true, shift = true,
@@ -257,14 +304,14 @@ export.list = {
     },
 
     { key = "KT", group = "extra", order = 610, width = { sample = "KT X" },
-      button = { panel = "extras", at = 50, name = "Keyboard Trigger", key = "K", ctrl = true,
+      button = { panel = "extras", at = 40, column = 1, name = "Keyboard Trigger", key = "K", ctrl = true,
         tip = "Set Computer Keyboard Articulation controller keys how you like." },
       editor = { kind = "keyboardTrigger", width = "set" },
       selection = { kind = "keyboardTriggers", label = "Keyboard Triggers" },
       spacer = false,
     },
     { key = "SD", group = "extra", order = 620, width = { sample = "SD X" },
-      button = { panel = "extras", at = 60, name = "Streamdeck Index", key = "S", ctrl = true,
+      button = { panel = "look", at = 70, column = 1, name = "Streamdeck Index", key = "S", ctrl = true,
         tip = "Set which Streamdeck index to use." },
       editor = { kind = "uniqueNumber", width = "set" },
       selection = { kind = "uniqueNumber", label = "Streamdeck index" },
@@ -272,7 +319,7 @@ export.list = {
     },
     { key = "LiveArticulation", label = "Live", group = "extra", order = 630,
       width = { sample = "Live X" },
-      button = { panel = "extras", at = 70, name = "Live Articulation", key = "Q", ctrl = true,
+      button = { panel = "extras", at = 50, column = 1, name = "Live Articulation", key = "Q", ctrl = true,
         tip = "Send note keyswitches and CCs when clicking articulation instead of attaching it to a note.\nThis will not use 'Delay' and 'Layer' or mappings who's relate to incoming notes" },
       editor = { kind = "exact", width = "set", options = "live" },
       selection = { kind = "info", options = "live" },
@@ -280,9 +327,114 @@ export.list = {
     { key = "UIText", group = "extra", order = 640,
       width = { sample = "UIText  X", longest = 0 },
       lanes = true,
-      button = { panel = "extras", at = 90, name = "UI Text", key = "U", ctrl = true,
+      button = { panel = "look", at = 80, column = 1, name = "UI Text", key = "U", ctrl = true,
         tip = "Add user defined text on the script UI" },
       editor = { kind = "increment", width = "set", text = true, default = "position" },
+      selection = { kind = "options",  modifiers = { "Same" } },
+    },
+    -- A notation icon, drawn before the articulation name on the surfaces. The value is
+    -- a name from the sheet, e.g. "staccato": articulation_icons.lua holds the list and
+    -- knows where each one sits. Nothing is emitted into the generated script for it --
+    -- the icons are an interface thing and the script has no idea they exist -- so this
+    -- has no state block.
+    --
+    -- No shortcut key: every letter that suggests itself is taken, I by Interval
+    -- Trigger, and quietly reusing one would shadow it.
+    -- The colour an articulation is drawn in on the surfaces. Unlike every other entry
+    -- here it has no column: the box sits in the Title cell, beside the name it colours,
+    -- and Title widens to hold it. The entry is still here because this is where a
+    -- column's button, its value and its place in a map are described, and Color has all
+    -- three -- it is only the column it does without.
+    --
+    -- A map can already carry one of these without ever having been near this button:
+    -- the reabank importer writes it from a Reaticulate bank's c= attribute. See
+    -- articulation_colors.lua for what those values can be.
+    { key = "Color", label = "Color", group = "extra", order = 645, inCell = "Title",
+      -- The width of the box itself, which is what Title grows by: declared here, beside
+      -- the thing it belongs to, rather than being a 20 in two files that have to agree.
+      width = { scale = 20 },
+      long = "Colour for the articulation on the surfaces",
+      button = { panel = "look", at = 50, column = 1, name = "Art. color",
+        key = "A", ctrl = true,
+        tip = "Give each articulation a colour, shown on the surfaces" },
+      selection = { kind = "options",  modifiers = { "Same" } },
+    },
+    -- A group's colour, in the Group cell for the same reasons the articulation's is in
+    -- the Title cell.
+    --
+    -- A group is a name, not a row, so this is held on every row carrying that name and
+    -- set on all of them at once. Without one, a group still has a colour -- worked out
+    -- from its name, see articulation_colors.derivedGroupColor -- and this is the override.
+    { key = "GroupColor", label = "Group color", group = "extra", order = 646,
+      inCell = "Group",
+      width = { scale = 20 },
+      long = "Colour for the group on the surfaces",
+      -- Directly under Group, the name it colours, rather than next to the
+      -- articulation's own colour: the pair that belongs together is the group and its
+      -- colour, not the two colours.
+      button = { panel = "look", at = 20, column = 1, name = "Group color",
+        key = "G", ctrl = true, shift = true, needs = "Group",
+        tip = "Set a group's colour by hand, instead of the one its name is given" },
+      selection = { kind = "options",  modifiers = { "Same" } },
+    },
+    -- A layer's colour, in the Layer cell for the same reason the group's is in the Group
+    -- cell: it belongs beside the thing it colours.
+    --
+    -- Nothing is held on the rows for it. A layer is a number rather than a row, and its
+    -- colour lives in layerInfo beside its name, set for every face of a joined set at
+    -- once -- see the Creator's setLayerColor. What this entry carries is the one thing
+    -- the rows cannot: whether the map uses layer colours at all.
+    --
+    -- defaultOn, and read as "not false". Every map written before this had its layer
+    -- colours and says nothing here, so saying nothing has to mean on; taking it off is
+    -- therefore written down as false rather than left out, or a map would come back
+    -- with the colours it was told to drop.
+    { key = "LayerColor", label = "Layer color", group = "extra", order = 647,
+      inCell = "Layer",
+      width = { scale = 20 },
+      long = "Colour for the layer on the surfaces",
+      -- Directly under Layer, as the group's colour sits under Group.
+      -- No shortcut. ctrl+shift+L, which is what Group color's ctrl+shift+G would say
+      -- this should be, belongs to Filter Length, and binding a letter that says nothing
+      -- about layers is worse than binding none.
+      button = { panel = "look", at = 40, column = 1, name = "Layer color",
+        defaultOn = true, needs = "Layer",
+        tip = "Each layer carries its colour onto the surfaces: round the articulations\n" ..
+              "in the list, along the top of a key, and behind a button on the web\n" ..
+              "surface.\n\n" ..
+              "Remove it and the layers carry no colour there at all. The Dynamic layers\n" ..
+              "tab still colours them, which is how it tells one layer from another." },
+    },
+    -- Which of the four note lengths this articulation is for: 1 the shortest, 4 the
+    -- longest. One of each, and a number given to one articulation is taken off whoever
+    -- held it -- there are only four slots, so there is nowhere to move a clashing one
+    -- along to, which is what the Stream Deck index and the Keyboard Trigger do instead.
+    --
+    -- Nothing is emitted into the generated script for it: which articulation is the short
+    -- one is something the surfaces act on, and the script has no idea it exists. It
+    -- travels in the map's own description, as the icons and the colours do.
+    --
+    -- A map that says nothing here is not left out of it: auto_articulation.lua reads the
+    -- icons, and the names where there are no icons. This column is for saying so outright
+    -- where the guess is wrong or where two articulations would both answer.
+    { key = "AutoArt", label = "AA", group = "extra", order = 655,
+      width = { sample = "AA X" },
+      long = "Which note length this articulation is for: 1 shortest to 4 longest",
+      button = { panel = "extras", at = 60, column = 1, name = "Auto articulation",
+        key = "A", ctrl = true, shift = true, fillOnAdd = true,
+        tip = "Say which articulation is the short one, the long one and the two between,\n"
+            .. "and the script gives a note the one its length calls for.\n\n"
+            .. "The numbers are filled in from the icons, and from the names where there\n"
+            .. "are no icons, when the column is added. Click the heading to do it again." },
+      editor = { kind = "autoNumber", width = "set" },
+      spacer = false,
+    },
+    { key = "Icon", group = "extra", order = 650,
+      width = { sample = "Icon  X" },
+      button = { panel = "look", at = 60, column = 1, name = "Icon",
+        key = "I", ctrl = true,
+        tip = "Put a notation icon before the articulation name on the surfaces" },
+      editor = { kind = "icon", width = "set" },
       selection = { kind = "options",  modifiers = { "Same" } },
     },
 }
@@ -333,7 +485,6 @@ export.derived = {
 -- Columns that are part of the table but never part of a mapping.
 export.furniture = {
     Play  = { width = { scale = 20 } },
-    Color = { width = { scale = 20 } },
 }
 
 export.fallbackWidth = { scale = 90 }
@@ -377,6 +528,17 @@ function export.label(columnName)
         return entry.label or entry.family
     end
     return entry.label or entry.key
+end
+
+-- Whether a column can be given a name of its own.
+--
+-- Only the numbered families. "CC11" says which controller a value goes out on and
+-- nothing about what CC11 does in this map, and "Note2" is only which keyswitch slot it
+-- is -- those are exactly the headings worth naming. Every other column already says
+-- what it is, and renaming "Delay" would make a map harder to read, not easier.
+function export.renameable(columnName)
+    local entry = export.find(columnName)
+    return entry ~= nil and entry.family ~= nil
 end
 
 -- How many columns stay put when the table is scrolled sideways, counting the play column
@@ -425,7 +587,10 @@ function export.order(mapping)
     for name, used in pairs(mapping or {}) do
         if used then
             local entry, number = export.find(name)
-            if entry then
+            -- inCell: carried in another column's cell rather than in one of its own,
+            -- so it is part of the map and of the buttons but never part of the table's
+            -- layout. Colour boxes: the articulation's in Title, the group's in Group.
+            if entry and not entry.inCell then
                 columns[#columns + 1] = { name = name, order = entry.order, number = number or 0 }
             end
         end
@@ -492,7 +657,21 @@ function export.buttons(panel)
         if button and button.panel == panel then
             found[#found + 1] = {
                 at          = button.at or 0,
+                column      = button.column or 1,
                 name        = button.name,
+                -- Whether adding the column fills it in. The Creator does the filling --
+                -- it is the one holding the map -- and this says which column asks for it.
+                fillOnAdd   = button.fillOnAdd,
+                -- Which other columns come with this one. Adding Group adds the group's
+                -- colour with it, because a group that is drawn together is drawn in
+                -- something, and a colour nobody asked for is one tick to take off.
+                adds        = button.adds,
+                -- The column this one is about. Without it there is nothing for this to
+                -- colour or to number, so the button is offered but cannot be pressed.
+                needs       = button.needs,
+                -- Whether a map that says nothing about this column has it anyway: see
+                -- columnOn.
+                defaultOn   = button.defaultOn,
                 triggerName = entry.key or entry.family,
                 key         = button.key,
                 ctrl        = button.ctrl,
@@ -505,11 +684,55 @@ function export.buttons(panel)
         end
     end
     table.sort(found, function(a, b)
+        if a.column ~= b.column then return a.column < b.column end
         if a.at ~= b.at then return a.at < b.at end
         return a.triggerName < b.triggerName
     end)
     for _, b in ipairs(found) do b.at = nil end
     return found
+end
+
+-- Whether a map has a column, for the entries where saying nothing does not mean no.
+--
+-- Almost every column is in a map only where the map says so, and nil is the answer. An
+-- entry marked defaultOn is in it unless the map says otherwise: it was added to maps
+-- that already had the thing it governs, so saying nothing has to read as on, and taking
+-- it off is written down as false. This is the one place that knows the difference, so
+-- the Creator, the generator and the script reader all ask it rather than each deciding.
+function export.columnOn(mapping, name)
+    local entry = export.find(name)
+    local button = entry and entry.button
+    -- A column that is about another column is in the map only while that one is. A
+    -- colour for a group the map does not have is no part of the map either, which is
+    -- what makes Layer color read exactly as Group color does: offered while there is
+    -- nothing to colour, added with the column it colours, and taken off on its own.
+    if button and button.needs and not export.columnOn(mapping, button.needs) then
+        return false
+    end
+    local value = (mapping or {})[name]
+    if value ~= nil then return value ~= false end
+    return (button and button.defaultOn) == true
+end
+
+-- The same buttons, gathered into the columns they are laid out in.
+--
+-- A panel that never said which column anything was in has one, holding all of them, so
+-- a caller can draw every panel the same way.
+function export.buttonColumns(panel)
+    local columns = {}
+    for _, button in ipairs(export.buttons(panel)) do
+        -- buttons() has already defaulted this, so there is nothing to default here
+        local which = button.column
+        if not columns[which] then columns[which] = {} end
+        local into = columns[which]
+        into[#into + 1] = button
+    end
+    -- closed up, so a panel numbering its columns 1 and 3 still gives two of them
+    local packed = {}
+    for i = 1, #columns + 10 do
+        if columns[i] then packed[#packed + 1] = columns[i] end
+    end
+    return packed
 end
 
 -- The columns of one band of the table, in the order the table puts them in. The Creator
@@ -601,6 +824,13 @@ function export.widthOf(columnName, measure, scale, settings)
         end
     end
     if width.extra then size = size + scale(width.extra) end
+    -- Space given up to something drawn beside the field, but only while that something
+    -- is there. Title grows by a colour box when articulation colours are switched on,
+    -- so the field keeps the width it was set to instead of losing part of it to the
+    -- box -- and goes back to that width when they are switched off again.
+    if width.extraWhen and (settings or {})[width.extraWhen.setting] then
+        size = size + scale(width.extraWhen.scale)
+    end
     return size
 end
 

@@ -1,7 +1,7 @@
 -- @description Articulation Scripts
 -- @author Saxmand
 -- @package Articulation Scripts
--- @version 1.7.1
+-- @version 1.8.0
 -- @about
 --   A complete system for the MOST advanced articulation system
 -- @provides
@@ -9,8 +9,13 @@
 --   Functions/*.lua
 --   Functions/*.dat
 --   Functions/Helpers/*.lua
+--   Functions/Importers/*.lua
 --   Functions/pre_delay_lib/*.lua
 --   Functions/streamdeck/*.streamDeckPlugin
+--   Icons/*.png
+--   Icons/*.txt
+--   Icons/*.md
+--   Icons/Extra/*.png
 --   [main] Saxmand_Articulation_Script Creator.lua
 --   [main] Saxmand_Articulation_License Window.lua
 --   [main] Saxmand_Articulation_Background Server.lua
@@ -19,36 +24,80 @@
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_List Overview Surface.lua
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Popup List Overview Surface.lua
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Converter.lua
+--   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Instrument X Setup.lua
+--   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Instrument X Articulations.lua
 -- @changelog
---   Scripts need regenerating for the fixes below to take effect.
+--   Scripts need regenerating for the changes to the generated script to take effect.
+--   Added
+--   + Dynamic Layers. A tab in the Script Creator where each articulation says which of
+--     the layers after it are on offer. A layer nothing lets through is off, and its
+--     slider, its popup entries and its buttons on every surface go with it; a note's
+--     text then names only the layers that were actually on show, and is read back the
+--     same way.
+--   + Layers can be joined by name. "Extra:Type" and "Extra:Beater" are two faces of one
+--     set, shown as Type and Beater: one header folds them together in the Creator, a
+--     tick applies across the set, and in the generated script neither face hides the
+--     other.
+--   + One dimensioned layers, where everything a row does not let through is off rather
+--     than only what it unticks.
+--   + Auto articulation. A new "AA" column takes 1 to 4, and a note that was just
+--     recorded or inserted retrospectively is given an articulation chosen by how long it
+--     is. The four time slots and the names each one looks for can be edited; there is a
+--     switch per script and per track, and one in the instrument settings for all of
+--     them. It steps aside as soon as you set an articulation yourself.
+--   + Articulation icons. A picker on every articulation, a guess from the name, and
+--     twenty-three icons beyond the ones on the sheet. Your own icons live in a folder of
+--     your own -- the picker's "Icon folder" button opens it -- and an update never
+--     overwrites them. "How to add your own icons.txt" in there says what one has to look
+--     like, in terms an image generator can follow.
+--   + Importers for Cubase and Nuendo expression maps, Logic, Studio One, Cakewalk,
+--     Digital Performer and Dorico, beside the Reaticulate converter.
+--   + Instrument X: link a track to an instrument, add a dummy instrument, or add an
+--     ARA+plugin with 4, 8 or 16 instruments multi-out. The bridge is registered with
+--     Instrument X as "Articulation System Bridge". The options are hidden where
+--     Instrument X is not installed.
+--   + Filter Length: filter on how long a note is, in milliseconds, with Fixed, Minimum,
+--     Maximum, Within and Outside like the other filters. The chain is read ahead through
+--     PDC and the note is placed with a delay.
+--   + Preview in the Script Browser. A map as its Setup table, Web surface, Keyboard
+--     trigger or List overview. The web surface is drawn at an iPad's 4:3 inside an
+--     outline of the device, so the wrapping shown is the real wrapping, and the layout
+--     options sit on the preview -- select several scripts and set them all at once.
+--   + Web surface: an options menu with Horizontally, Vertically, Rows horizontally and
+--     Rows vertically; group and layer names beside each row or column; "Keep size on
+--     dynamic layers"; "New row/column on new layer"; group and layer colours on the
+--     buttons and, if asked for, on the names; a transport bar; and arrows for the next
+--     and previous track, which move REAPER's own focus with them.
+--   + Undo and redo now cover an articulation's icon and its colour.
+--   + Right-clicking Add Articulation offers Add Multiple Articulations.
 --   Changed
---   + The articulation shown on a script's own display now follows the note instead of its
---     arrival. A negative delay is the attack, so a note is only really heard once it
---     reaches the position it was written at, and that is where the articulation appears.
---     A new slider, "Show articulation at", chooses between that and the play position,
---     and a new instrument setting says which it starts on.
---   + "Max time to reset legato" is shown last, after the PDC options.
---   + "Negative delay when start playing too close to note" is withdrawn for now and the
---     full negative delay is always used. It had never been doing what it said: every map
---     that had ever set it was left on "Do not delay".
---   + "Drop PDC when a note has no articulation" is withdrawn. It dropped PDC a block too
---     late to help: the note sounded early anyway, and REAPER delivered it a second time
---     at its real position. "Use JSFX on input FX to register MIDI input" is the answer to
---     that now -- it knows what was played and what came off the timeline, so a note with
---     no articulation plays where it is written and a note you play goes straight out.
---   + The two options under "Use PDC" are disabled while it is off.
+--   + The web surface's view settings are stored per articulation script and read back
+--     when that script is the one on the device.
+--   + The web surface's title is centred across the screen, and the navigation and
+--     transport buttons are the size of the settings button.
+--   + OCR recognises numbers. Right-click the OCR button in the Creator to change what it
+--     will accept.
+--   + The Keyboard Trigger keeps its proportions as the key-size slider moves, and icon
+--     size follows the key size.
+--   + Keys a US keyboard does not have now trigger articulations on the Keyboard Trigger
+--     surface.
+--   + The Creator's Extra column is split, with the visual settings under "Organize and
+--     look", and "Layer colors" can be removed and added back the way Group can.
+--   + Every column header opens a popup, and every popup ends with "Clear all".
+--   + The colour bars at the top and bottom of a key on the Keyboard Trigger are drawn
+--     behind its text and icon.
 --   Fixed
---   + Windows: blank lines across the top of the articulation popup. The menu began with
---     an empty entry, which Windows draws as a line and macOS does not show at all.
---   + Legato: after loading a project, the first note on a pitch could be taken for a
---     continuation instead of the start of a phrase. The script tracks which notes a
---     Position articulation claimed, and that tracking was never cleared, so every note
---     looked claimed until something had written to it.
---   + Keyswitches and CC switches now go out in a settled order -- CCs by controller
---     number, keyswitches by slot. Regenerating a script could change the order they were
---     sent in, and two CCs on the same controller meant the last one won.
---   + Maps saved by creator version 0.2 and earlier now open the same way every time.
---     Which keyswitch became Note 1 was left to chance, and a note's velocity could end
---     up on a different note than the one it was written for.
---   + A CC whose value is not a number is no longer written into the script. One converted
---     map had a lane's title sitting in a CC column, and REAPER refused the whole script.
+--   + "Layer colors" could not be removed in the Creator.
+--   + The Creator could stop with "excessive creation of short-lived resources" once
+--     enough icons had been drawn.
+--   + Rolling the Keyboard Trigger window up into its header reported a missing
+--     PopStyleVar on every frame.
+--   + The background server removed any input FX used for live marking, including ones
+--     that have nothing to do with the articulation system.
+--   + "Click to edit script" in the List Overview opened the Creator on a new script
+--     rather than the one clicked.
+--   + The web surface did not wrap its buttons to fill the screen, and "No Map" took up
+--     only part of it.
+--   + Group colours were used on the surfaces even where the script does not enable them.
+--   + The Keyboard Trigger could leave a layer out, and a key pressed twice in a row sent
+--     its articulation only once.

@@ -1,0 +1,83 @@
+HOW TO ADD YOUR OWN ARTICULATION ICONS
+======================================
+
+Every PNG in this folder is offered in the icon picker, under its own file name. The
+folder is read again about once a second, so a file dropped in while the Creator is
+open shows up without anything being restarted.
+
+These sit beside the icons that ship with the scripts, and win over them: a file named
+after one of those replaces it, which is how an icon you do not like gets changed
+without editing anything inside the scripts.
+
+
+WHAT A FILE HAS TO BE
+---------------------
+
+1.  A PNG, with an alpha channel.
+
+2.  Drawn 32 x 28, or a whole multiple of that: 64 x 56, 128 x 112, 256 x 224.
+    Every icon is drawn into a box of that shape whatever the file measures, so one
+    drawn square comes out squeezed. 128 x 112 is a good size to work at.
+
+3.  WHITE artwork on a FULLY TRANSPARENT background. Nothing is drawn as it is: the
+    script tints every icon to whatever colour the text beside it is, which is what
+    lets one icon serve a light theme and a dark one. A black drawing comes out
+    invisible, a coloured one comes out wrong, and a white background comes out as a
+    white block.
+
+4.  Named for the icon. The file name without .png is the name a mapping carries, the
+    name the picker searches, and the name the web surface asks the server for.
+    No spaces and no colons -- the script skips any file that has either. Lower case
+    with hyphens matches the ones that ship: con-sordino.png, metal-beater.png.
+
+5.  Room around the edge. The icons that ship leave about a tenth of the height clear
+    on every side, so a row of them lines up and none of them touches the next.
+
+
+HOW TO ADD ONE
+--------------
+
+1.  Draw it, or have something draw it -- the prompt below is written for that.
+2.  Save it into this folder, named for the icon.
+3.  In the Creator, open the icon picker on any articulation and search for the name.
+    If it is not there, press Icon folder in the picker, which looks again.
+4.  The web surface serves these as files of their own. It picks a new one up the next
+    time the map is published, which is as soon as anything in it changes.
+
+
+A PROMPT TO HAND TO AN AI THAT CAN DRAW
+---------------------------------------
+
+Copy this, put what you want where it says so, and save what comes back into this
+folder under the name you chose.
+
+    Draw a single musical articulation icon.
+
+    SUBJECT: <say what the icon should show -- for example, a quarter note with a
+    short horizontal line above its head, or the word "loco" in italic serif>
+
+    Size: 128 x 112 pixels exactly (a 32:28 ratio -- slightly wider than tall).
+    Background: fully transparent. No background colour, no card, no border, no frame.
+    Artwork: pure white (#FFFFFF), fully opaque, flat. No grey, no gradient, no
+    shading, no outline, no drop shadow, no anti-aliased halo of another colour.
+    Style: flat solid shapes, like a notation symbol in a font. Not a photograph, not
+    3D, not sketched, not hand-drawn.
+    Composition: one symbol, centred, filling most of the frame but leaving an even
+    margin of about 10% on all four sides. Nothing else in the picture -- no text
+    unless the subject above is text, no staff lines, no key signature, no notation
+    paper, no decoration.
+    Save as PNG with an alpha channel.
+
+If what comes back has a white or coloured background rather than a transparent one,
+it is the wrong file: ask again, saying the background must be transparent. A picture
+with a white background fills the whole cell with the text colour and shows nothing.
+
+
+TEXT RATHER THAN A PICTURE
+--------------------------
+
+Some articulations are written rather than drawn -- loco, c.sord, secco. For those,
+say so as the subject: the word in a classical music serif, italic where a score would
+print it in italic, white, filling the frame. Keep it short: three or four letters
+read at the size these are drawn, a whole word does not.
+

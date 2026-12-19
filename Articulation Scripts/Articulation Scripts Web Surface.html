@@ -3,19 +3,25 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Articulation Scripts Web Surface</title>
     <style>
         html, body {
             font-family: Arial, sans-serif;
             text-align: center;
-            /* margin-top: 10px; */
             background-color: #333;
             overflow: hidden; /* Prevent scrolling */
             height: 100vh; /* Set full height */
             margin: 0; /* Remove default margins */
         }
-      
+
+        /* A button is a thing to press, not a thing to select, and on iOS a long press
+           on either offers to copy it and cancels the touch. */
+        button, buttons, instrumentText {
+            -webkit-touch-callout: none;
+            -webkit-user-select: none;
+            user-select: none;
+        }
 
         button {
             font-size: 20px;
@@ -26,6 +32,7 @@
             border: 6px;
             border-radius: 30px;
             background: #888;
+            touch-action: manipulation;
         }
 
         stopButton {
@@ -44,16 +51,260 @@
             cursor: pointer;
         }
 
+        /* Rows vertically: the columns stand at the left, as the lines across do, so a
+           column keeps its place whether the layers beside it are on show or not. A block
+           of its own, because an inline box has no alignment of its own to give them --
+           they would take the page's, which is centred, as the surface itself is. */
+        buttons.leftward {
+            display: block;
+            text-align: left;
+        }
+
+        /* A layer's own rows: it fills them left to right and wraps inside them, and the
+           next layer starts a row of its own underneath rather than filling in beside it. */
+        .block {
+            display: block;
+            text-align: left;
+            line-height: 0;
+        }
+
+        /* A line of keys: one layer laid across the surface. The nought line height is
+           what keeps the line as high as the keys on it: a row of inline boxes is
+           otherwise at least as high as a line of text, and on a dense map that is
+           higher than the key, which would push the last layers off the surface. */
+        .line {
+            display: block;
+            /* From the left, not from the middle: a layer of three keys and a layer of ten
+               are read as rows of one surface, so their keys have to stand in the same
+               columns. The surface itself is centred, as everything else on the page is. */
+            text-align: left;
+            white-space: nowrap;
+            line-height: 0;
+        }
+
+        /* A column of keys: one layer laid down the surface. As wide as one key, so the
+           keys in it fall one under the other. */
+        .column {
+            display: inline-block;
+            vertical-align: top;
+            white-space: normal;
+            line-height: 0;
+        }
+
+        /* What a line is called -- which group, or which layer -- written beside it.
+           Taken out of the flow, into the room the line keeps for it as padding, so a
+           long name cannot push a key out of the column its line shares with the others.
+           Not a thing to press: a touch on it goes through to nothing. */
+        .lineName {
+            position: absolute;
+            color: #999;
+            line-height: 1.15;
+            overflow: hidden;
+            white-space: nowrap;
+            text-overflow: ellipsis;
+            pointer-events: none;
+            /* Across the room it is given rather than against one edge of it, so a short
+               name and a long one are both read as belonging to the line and not to the
+               edge they happen to start at. */
+            text-align: center;
+        }
+
+        /* Beside a line, down the middle of the FIRST of its rows -- the rows are as high
+           as their keys, so that is the middle of the writing on them. Which row is said
+           in the placing rather than here: a line wrapped onto several rows is named
+           against the one it starts at, not down the middle of all of them. */
+        .lineName.beside {
+            left: 2px;
+            transform: translateY(-50%);
+        }
+
+        /* Above a line, along the top of the strip kept over the keys and no wider than
+           the first of its columns, which is also set in the placing. */
+        .lineName.above {
+            left: 2px;
+            top: 0;
+        }
+
+        /* The options button, and the menu it opens. */
+        #options {
+            float: left;
+            font-size: 18px;
+            padding: 2px 10px;
+            margin: 4px;
+            color: #ccc;
+            border: 2px solid #666;
+            border-radius: 3px;
+            background: #444;
+        }
+
+        /* The transport, and the two arrows that step from one track to the next, in the
+           row the options button is in. Small: the surface is for the keys, and this is
+           for the hand that is not playing. */
+        #transport {
+            float: left;
+        }
+
+        /* The same box as the options button beside them. They stand in one row and are
+           pressed by the same hand, and three sizes of button in a row reads as three
+           kinds of thing when they are one. */
+        #transport button {
+            font-size: 18px;
+            padding: 2px 10px;
+            margin: 4px 1px;
+            color: #ccc;
+            border: 2px solid #666;
+            border-radius: 3px;
+            background: #444;
+        }
+
+        #transport button.record { color: #e55; }
+        /* The track arrows are not the transport, however near they stand to it. */
+        #transport button.apart { margin-left: 12px; }
+
+        #optionsMenu {
+            display: none;
+            position: absolute;
+            top: 44px;
+            left: 6px;
+            z-index: 10;
+            text-align: left;
+            background: #262626;
+            border: 1px solid #555;
+            border-radius: 6px;
+            padding: 6px 0;
+            min-width: 190px;
+            font-size: 17px;
+            color: #ddd;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+
+        #optionsMenu .heading {
+            padding: 4px 14px;
+            color: #888;
+            font-size: 13px;
+            text-transform: uppercase;
+        }
+
+        #optionsMenu .item {
+            padding: 7px 14px;
+            cursor: pointer;
+            touch-action: manipulation;
+        }
+
+        #optionsMenu .item.on { color: #fff; }
+        /* The same switch for one track, under the one for all of them. */
+        #optionsMenu .item.sub { padding-left: 32px; }
+        /* Shown, but with nothing to say in this mode. */
+        #optionsMenu .item.dim { color: #666; cursor: default; }
+        #optionsMenu .item:active { background: #3a3a3a; }
+        #optionsMenu .separator {
+            margin: 6px 0;
+            border-top: 1px solid #444;
+        }
 
 
+        /* Centred on the screen rather than on the room the buttons leave, which is what
+           it was: taken out of the flow and laid across the whole width, so the name sits
+           in the middle of the surface whatever stands to the left of it. Behind the
+           buttons in the stack and deaf to the finger, so a long name reaching under them
+           cannot take a press meant for one. */
         instrumentText {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            display: block;
+            text-align: center;
+            line-height: 40px;
             font-size: 30px;
             color: #fff;
+            pointer-events: none;
+            z-index: 1;
+            /* A name longer than the screen is cut rather than wrapped: a second line
+               would push the keys down and the surface is laid out for one. */
+            overflow: hidden;
+            white-space: nowrap;
+            text-overflow: ellipsis;
+        }
+
+        /* Over the title, so a name long enough to reach them is drawn under. */
+        #options, #transport { position: relative; z-index: 2; }
+
+        /* An articulation's key, laid out as the Keyboard Trigger lays one out: the icon
+           above the group's name above the title, the lot centred, with the marks drawn
+           over the key itself rather than inside the text's margins. */
+        button.art {
+            position: relative;
+            overflow: hidden;
+            /* Inline, so the keys flow along the row and wrap onto the next one and the
+               lot fills the surface. A plain flex box is block level: every key took a
+               row of its own and the surface became one tall column. The column here is
+               the icon, the group and the name INSIDE a key, not the keys themselves. */
+            display: inline-flex;
+            vertical-align: top;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            border-radius: 10px;
+            border: 2px solid transparent;
+            box-sizing: border-box;
+            line-height: 1.1;
+        }
+
+        /* Under everything written on the key. A strip is positioned, so without this it
+           is painted after the name and the icon however early it is put on the key, and
+           on a small key -- where the name reaches the edges -- it would cover them. */
+        button.art > .strip {
+            position: absolute;
+            left: 0;
+            right: 0;
+            display: none;
+            z-index: 0;
+        }
+
+        button.art > .icon,
+        button.art > .group,
+        button.art > .title {
+            position: relative;
+            z-index: 1;
+        }
+
+        button.art > .strip.top { top: 0; }
+        button.art > .strip.bottom { bottom: 0; }
+
+        /* The glyph is a cell of one sheet, taken as a mask so it can be drawn in a
+           colour: a background image cannot be tinted, and the icons are tinted. */
+        button.art > .icon {
+            display: none;
+            background-color: #000;
+            -webkit-mask-repeat: no-repeat;
+            mask-repeat: no-repeat;
+            flex: none;
+        }
+
+        button.art > .group {
+            display: none;
+            max-width: 100%;
+            overflow-wrap: anywhere;
+        }
+
+        button.art > .title {
+            max-width: 100%;
+            overflow-wrap: anywhere;
         }
     </style>
     <script src="main.js"></script>
 
     <script type="text/javascript">
+        // The icon sheet, the same one every other surface draws from: 13 cells across,
+        // 10 down, each 64 by 56 at this density. An articulation is sent the number of
+        // the cell it sits in -- see read_articulation_script's webStyle -- and the sums
+        // below are the same ones articulation_icons does.
+        const ICON_SHEET = "data:image/png;base64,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";
+        const ICON_COLUMNS = 13;
+        const ICON_ROWS = 10;
+        const ICON_RATIO = 32 / 28;  // a cell is wider than it is tall
 
         function setTextForObject(obj, text) { // thx cfillion
             if (obj.lastChild) obj.lastChild.nodeValue = text;
@@ -69,180 +320,1134 @@
             }
         }
 
-        function createButtonsFromResponse(data) {
-            const colorSpectrum = [
-                '#cc6666', // Soft Red
-                '#cc9966', // Soft Orange
-                '#cccc66', // Soft Yellow
-                '#99cc66', // Soft Green
-                '#66cc99', // Soft Cyan
-                '#6699cc', // Soft Blue
-                '#9966cc', // Soft Purple
-                '#cc66cc', // Soft Magenta
-                '#99cc66', // Soft Lime
-                '#cc6699'  // Soft Pink
-            ];
+        // What the script says about how the surfaces are drawn, shared with the Keyboard
+        // Trigger: nought and one in a fixed order, and the icon size last. Until the
+        // script has said, everything but the group's name is on, which is what those
+        // switches default to there.
+        let surface = {
+            layerColor: true, groupColor: true, artColor: true,
+            groupName: false, groupNameInColor: true, icons: true, iconSize: 150,
+        };
+
+        function readSurfaceSettings(text) {
+            const p = String(text).split(":");
+            if (p.length < 7) return false;
+            const next = {
+                layerColor: p[0] === "1",
+                groupColor: p[1] === "1",
+                artColor: p[2] === "1",
+                groupName: p[3] === "1",
+                groupNameInColor: p[4] === "1",
+                icons: p[5] === "1",
+                iconSize: parseInt(p[6], 10) || 150,
+            };
+            let changed = false;
+            for (const k in next) { if (next[k] !== surface[k]) changed = true; }
+            surface = next;
+            return changed;
+        }
+
+        // Everything the page was last drawn from, so it is drawn again only when one of
+        // them has actually moved.
+        //
+        // iOS Safari does not deliver touchend to an element that left the document while
+        // the touch was on it, so rebuilding the buttons on every poll -- which this did
+        // -- made any hold longer than a tick invisible to the handlers. Nothing is
+        // rebuilt unless the thing it is built from changed.
+        let lastArticulations = null;
+        let lastStyle = null;
+        // Which layers the arrangement in the Creator is letting through, for what the
+        // script is set to right now. The script works it out -- the same question the
+        // keyboard trigger and the List Overview ask -- and says it in a few bytes.
+        let visibleLayers = "";
+        // The most layers that can ever be on show at once, which only the script can say:
+        // which layers are two faces of one thing is in the names it carries. The modes
+        // that give a layer a line of its own are sized by this rather than by what is
+        // showing, so the keys keep their size and their places as layers come and go.
+        let maxLayers = 0;
+        // And how many keys that comes to: the most that can be on show at once, and the
+        // most that any one layer holds. Two faces of one set never show together, so the
+        // script counts a set once, by its fullest face.
+        let maxKeys = 0;
+        let maxInLayer = 0;
+        // And line by line, in layer order: how many rows a line needs cannot be worked out
+        // from a total, so the modes that give a layer rows of its own are laid out from
+        // this. The k-th layer on show is the k-th line here, a line being a set of faces
+        // of which only one is ever on show.
+        let maxPerLayer = [];
+        // And the same again cut a group at a time, for the surface laid out that way: a
+        // layer holds groups, so a line there is one group of one layer and the counts
+        // come line by line in the same order the groups appear in.
+        let maxPerGroup = [];
+        // What the layers are called, in layer order. The group of every articulation
+        // comes with the articulation; a layer's name is the script's own, so it is sent
+        // on its own, and only a line that says which layer it is has any use for it.
+        let layerNames = [];
+        // Said by the script, and read at the bottom of every reply whether it has been
+        // said yet or not: undeclared, that read is an error rather than an empty name.
+        let mapName = "";
+        let trackName = "";
+        let lastDrawn = null;
+        let lastSelected = "";
+        // The action the start button presses. REAPER settles the name of a script's
+        // action when the script is installed, so it is not the same on two machines: a
+        // name written into the page is right on the one it was taken from and nothing at
+        // all on the next, which is why the button did nothing. The script writes its own
+        // name down where the page can read it instead, and REAPER keeps it on disk, so it
+        // is there even while nothing of ours is running to be asked. The name below is
+        // the one this page and the Stream Deck plugin have always used, kept for a
+        // machine whose script has not run since the script started saying.
+        const START_COMMAND_FALLBACK = "_RSeedd38f0dcb0bb0f0e04e3a6ce2c2d0769246386";
+        let startCommand = "";
+        // The size the start button was built for. It is built once and left alone, as the
+        // keys are: iOS drops a touch on an element that left the document under it, and
+        // this one was built again on every reply, a hundred times a second, so a press on
+        // a phone never arrived.
+        let startButtonMark = null;
+        let articulationsFound = false;
+        let dataVersion = null;
+        let askedForVersion = null;
+
+        // How the keys are laid out. The colours, the icons and the group's name come from
+        // the script and are shared with the Keyboard Trigger; this is the surface's own.
+        //
+        // It belongs to the articulation script, not to this device: a map is laid out the
+        // way its own articulations want to be read, so every track carrying that script
+        // looks the same, and the second track somebody opens is not set up again. It is
+        // stored in REAPER under the map's name rather than in this browser -- a browser is
+        // one device's memory, and a phone is not the only thing that will ever show this.
+        const LAYOUTS = [
+            { id: "horizontal", name: "Horizontally" },
+            { id: "vertical", name: "Vertically" },
+            { id: "rows-horizontal", name: "Rows horizontally" },
+            { id: "rows-vertical", name: "Rows vertically" },
+        ];
+        // The surface the way it arrives, before any script has been laid out. One place,
+        // so what the page starts at and what a half-written layout falls back to cannot
+        // drift apart -- a layout stored before a switch existed says nothing about it, and
+        // what it says nothing about is left as it arrives.
+        const LAYOUT_DEFAULTS = { mode: "horizontal", size: "1", layer: "0", group: "1",
+                                  names: "0", namecolor: "0" };
+        let layout = LAYOUT_DEFAULTS.mode;
+        // Whether the keys keep their size as the layers come and go. On, the surface is
+        // laid out for every key that can ever be on show at once rather than for the ones
+        // on show now, so a layer appearing or going does not resize and move the keys
+        // under the finger. On from the start: a key that stays where it was is what makes
+        // the surface playable.
+        let keepSize = LAYOUT_DEFAULTS.size === "1";
+        // Whether a new layer starts a new row (laid out across) or a new column (laid out
+        // down). Off, the keys of one layer run straight on into the next, which is how the
+        // surface has always been laid out; the two Rows modes are the strict form of this,
+        // where a layer is one line however many keys it has.
+        let newLineOnLayer = LAYOUT_DEFAULTS.layer === "1";
+        // And the same a group at a time, which is the finer of the two: a layer holds
+        // groups, so where this is on a line is one group of one layer. On from the start,
+        // because a group is what a player reads the surface by -- the shorts together,
+        // the longs together -- and a line of them is easier to find than a run of keys
+        // that happen to sit next to each other.
+        let newLineOnGroup = LAYOUT_DEFAULTS.group === "1";
+        // Whether each line says which group, or which layer, it is: above the column
+        // where the surface is laid out downwards, beside the row where it is laid out
+        // across. Off until it is asked for -- it costs the keys the room it takes.
+        let showLineNames = LAYOUT_DEFAULTS.names === "1";
+        // Whether those names are written in the colour of the group or layer they name,
+        // rather than in the colour the rest of the surface is written in. Off until it is
+        // asked for: the names are small and a dark group colour is hard to read at that
+        // size, and a surface where the keys are already edged in those colours says it
+        // twice. Only ever as far as the script allows -- a map with its group colours
+        // turned off has none to write a group's name in.
+        let nameColors = LAYOUT_DEFAULTS.namecolor === "1";
+        // The layout as one line of name=value, which is what is stored and what comes
+        // back. A line rather than a field each, so a map is read and written in one go;
+        // named rather than ordered, so a switch added later does not change the meaning of
+        // what is already stored.
+        function layoutText() {
+            return ["mode=" + layout,
+                    "size=" + (keepSize ? 1 : 0),
+                    "layer=" + (newLineOnLayer ? 1 : 0),
+                    "group=" + (newLineOnGroup ? 1 : 0),
+                    "names=" + (showLineNames ? 1 : 0),
+                    "namecolor=" + (nameColors ? 1 : 0)].join(",");
+        }
+
+        // What was last asked for, until the script says it has it. The ask and the answer
+        // pass each other: a reply already on its way carries the layout as it was before
+        // the ask, and applied it would put the switch back under the finger that moved it.
+        let layoutSent = null;
+        // And when it was sent. An ask that is never echoed would otherwise leave the page
+        // ignoring every layout the script sends, for good: the echo is how the page knows
+        // its ask landed, and nothing else ever clears it. Half a second is many passes of
+        // a poll that runs ten times a second.
+        let layoutSentAt = 0;
+        const LAYOUT_ECHO_WAIT = 500;
+        // The script's own name for the map on screen, to hand back with the ask. The map
+        // is what a layout belongs to, and by the time an ask arrives the script may be
+        // looking at another one -- a track changed while a finger was on the menu. An
+        // opaque key rather than the name itself: it travels in a web address.
+        let layoutKey = "";
+
+        // Asked for rather than stored from here: this page is sent the map's name to write
+        // in its title, not a thing to file under, and which map the keys came from is the
+        // script's to say. So the script's background server is asked, and it files it under
+        // whatever map the surface is showing.
+        function keepLayout() {
+            layoutSent = layoutText();
+            layoutSentAt = Date.now();
+            wwr_req("SET/EXTSTATE/articulationMapOnDevice/surfaceLayoutSet/"
+                    + layoutKey + "|" + layoutSent);
+        }
+
+        // A layout as the script hands it back. An empty one is a map nobody has laid out,
+        // which is the surface the way it arrives -- including a map opened after one that
+        // was laid out, which must not inherit it.
+        function applyLayout(text) {
+            const said = {};
+            String(text || "").split(",").forEach(function (pair) {
+                const at = pair.indexOf("=");
+                if (at > 0) said[pair.slice(0, at)] = pair.slice(at + 1);
+            });
+            const asked = (name) => said[name] === undefined ? LAYOUT_DEFAULTS[name]
+                                                             : said[name];
+            const mode = asked("mode");
+            layout = LAYOUTS.some(one => one.id === mode) ? mode : LAYOUT_DEFAULTS.mode;
+            keepSize = asked("size") === "1";
+            newLineOnLayer = asked("layer") === "1";
+            newLineOnGroup = asked("group") === "1";
+            showLineNames = asked("names") === "1";
+            nameColors = asked("namecolor") === "1";
+        }
+
+        // What the script says this map is laid out like. Ignored while an ask of ours is
+        // still in the air, and the ask is let go of as soon as it comes back said.
+        function readLayout(text) {
+            const given = String(text || "");
+            if (layoutSent !== null) {
+                if (given === layoutSent) {
+                    layoutSent = null;
+                } else if (Date.now() - layoutSentAt < LAYOUT_ECHO_WAIT) {
+                    return;
+                } else {
+                    // Long enough that an ask of ours would have come back by now. It did
+                    // not, so it is let go of: a page that waits for ever stops hearing
+                    // the script at all, and a layout on screen that the script does not
+                    // have is worse than one the script does.
+                    layoutSent = null;
+                }
+                if (layoutSent !== null) return;
+            }
+            if (given === layoutText()) return;
+            applyLayout(given);
+        }
+
+        function setLayout(id) {
+            layout = id;
+            keepLayout();
+            closeOptions();
+            redrawIfNeeded();
+        }
+
+        function setKeepSize(on) {
+            keepSize = on;
+            keepLayout();
+            closeOptions();
+            redrawIfNeeded();
+        }
+
+        function setNewLineOnLayer(on) {
+            newLineOnLayer = on;
+            keepLayout();
+            closeOptions();
+            redrawIfNeeded();
+        }
+
+        function setNewLineOnGroup(on) {
+            newLineOnGroup = on;
+            keepLayout();
+            closeOptions();
+            redrawIfNeeded();
+        }
+
+        function setNameColors(on) {
+            nameColors = on;
+            keepLayout();
+            closeOptions();
+            redrawIfNeeded();
+        }
+
+        function setShowLineNames(on) {
+            showLineNames = on;
+            keepLayout();
+            closeOptions();
+            redrawIfNeeded();
+        }
+
+        // The two Rows modes are this already: there a layer is one line whatever it holds,
+        // so there is nothing for the switch to say and it is shown but not offered.
+        function layerBreaksApply() {
+            return layout === "horizontal" || layout === "vertical";
+        }
+
+        // A group on a line of its own, in the mode the surface is in now. A group
+        // belongs to a layer, so this starts a new layer as well: the lines are cut inside
+        // the layers and a group never reaches across two of them.
+        function groupLines() {
+            return newLineOnGroup && layerBreaksApply();
+        }
+
+        // Either break, in the mode the surface is in now: whether the keys are laid out
+        // line by line at all, rather than as one flow.
+        function lineBreaks() {
+            return layerBreaksApply() && (newLineOnGroup || newLineOnLayer);
+        }
+
+        // Whether the surface has lines at all, which is what a name can be written
+        // beside. The two Rows modes always do; the other two only once one of the breaks
+        // above is on, and without either of them the keys are one flow with nothing in
+        // it to name.
+        function lineNamesApply() {
+            return layout === "rows-horizontal" || layout === "rows-vertical"
+                || lineBreaks();
+        }
+
+        // What a layer is called, for a line that says which layer it is. The script sends
+        // the names in layer order; a layer it has nothing to say about has its number.
+        function layerTitle(number) {
+            const at = parseInt(number, 10);
+            const name = (at > 0 && layerNames[at - 1]) ? layerNames[at - 1] : "";
+            return name !== "" ? name : ("Layer " + (at > 0 ? at : number));
+        }
+
+        // Which way the lines run, which decides where their names go: above a column, or
+        // beside a row.
+        function linesRunDown() {
+            return layout === "rows-vertical" || layout === "vertical";
+        }
+
+        function closeOptions() {
+            const menu = document.getElementById("optionsMenu");
+            if (menu) menu.style.display = "none";
+        }
+
+        function toggleOptions() {
+            const menu = document.getElementById("optionsMenu");
+            const open = menu.style.display === "block";
+            menu.style.display = open ? "none" : "block";
+            if (!open) drawOptions();
+        }
+
+        // Built when it is opened rather than kept up to date behind the surface: it is a
+        // handful of elements, and the tick has to follow whatever was chosen.
+        function drawOptions() {
+            const menu = document.getElementById("optionsMenu");
+            menu.innerHTML = "";
+
+            const heading = document.createElement("div");
+            heading.className = "heading";
+            setTextForObject(heading, "Layout");
+            menu.appendChild(heading);
+
+            for (var i = 0; i < LAYOUTS.length; ++i) {
+                const one = LAYOUTS[i];
+                const item = document.createElement("div");
+                item.className = "item" + (one.id === layout ? " on" : "");
+                item.id = "layout-" + one.id;
+                setTextForObject(item, (one.id === layout ? "\u2022 " : "\u2003 ") + one.name);
+                item.onclick = (function (id) {
+                    return function () { setLayout(id); };
+                })(one.id);
+                menu.appendChild(item);
+            }
+
+            // Groups first, layers under them: a group is part of a layer, so the switches
+            // read from the finer line to the coarser one, in that order down the menu.
+            const groupBreaks = document.createElement("div");
+            groupBreaks.className = "item" + (newLineOnGroup ? " on" : "")
+                + (layerBreaksApply() ? "" : " dim");
+            groupBreaks.id = "newLineOnGroup";
+            setTextForObject(groupBreaks, (newLineOnGroup ? "\u2713 " : "\u2003 ")
+                             + "New row/column on new group");
+            if (layerBreaksApply()) {
+                groupBreaks.onclick = function () { setNewLineOnGroup(!newLineOnGroup); };
+            }
+            menu.appendChild(groupBreaks);
+
+            const breaks = document.createElement("div");
+            breaks.className = "item" + (newLineOnLayer ? " on" : "")
+                + (layerBreaksApply() ? "" : " dim");
+            breaks.id = "newLineOnLayer";
+            setTextForObject(breaks, (newLineOnLayer ? "\u2713 " : "\u2003 ")
+                             + "New row/column on new layer");
+            if (layerBreaksApply()) {
+                breaks.onclick = function () { setNewLineOnLayer(!newLineOnLayer); };
+            }
+            menu.appendChild(breaks);
+
+            // What the lines are called, under the two switches that make them: with
+            // neither of them on, and in neither Rows mode, there are no lines to name.
+            const names = document.createElement("div");
+            names.className = "item" + (showLineNames ? " on" : "")
+                + (lineNamesApply() ? "" : " dim");
+            names.id = "lineNames";
+            setTextForObject(names, (showLineNames ? "\u2713 " : "\u2003 ")
+                             + "Write group/layer names next to row/column");
+            if (lineNamesApply()) {
+                names.onclick = function () { setShowLineNames(!showLineNames); };
+            }
+            menu.appendChild(names);
+
+            // Under the switch that writes them, because it says nothing on its own.
+            const nameColor = document.createElement("div");
+            const colorsApply = lineNamesApply() && showLineNames;
+            nameColor.className = "item sub" + (nameColors ? " on" : "")
+                + (colorsApply ? "" : " dim");
+            nameColor.id = "lineNameColors";
+            setTextForObject(nameColor, (nameColors ? "\u2713 " : "\u2003 ")
+                             + "Use group/layer colors on the names");
+            if (colorsApply) {
+                nameColor.onclick = function () { setNameColors(!nameColors); };
+            }
+            menu.appendChild(nameColor);
+
+            const sizeSeparator = document.createElement("div");
+            sizeSeparator.className = "separator";
+            menu.appendChild(sizeSeparator);
+
+            const size = document.createElement("div");
+            size.className = "item" + (keepSize ? " on" : "");
+            size.id = "keepSize";
+            setTextForObject(size, (keepSize ? "\u2713 " : "\u2003 ")
+                             + "Keep size on dynamic layers");
+            size.onclick = function () { setKeepSize(!keepSize); };
+            menu.appendChild(size);
+
+            // Nothing to stop while it is not running, the surface offering to start it
+            // instead.
+            if (!scriptIsRunning) return;
+
+            const separator = document.createElement("div");
+            separator.className = "separator";
+            menu.appendChild(separator);
+
+            const stop = document.createElement("div");
+            stop.className = "item";
+            stop.id = "menuStop";
+            setTextForObject(stop, "Stop background script");
+            stop.onclick = function () {
+                document.getElementById("optionsMenu").style.display = "none";
+                stopScript();
+            };
+            menu.appendChild(stop);
+        }
+
+        // Nought or one per layer, in layer order. A layer the text is too short for is
+        // shown: a layer that is no part of the arrangement, the live articulations' one
+        // among them, is never hidden by it -- which is how a key with no layer of its own
+        // reads on the keyboard trigger.
+        function layerIsShown(layer) {
+            if (!visibleLayers) return true;
+            const number = parseInt(layer, 10);
+            if (!number) return true;
+            return visibleLayers.split(":")[number - 1] !== "0";
+        }
+
+        function colorOf(hex) {
+            return (hex && hex.length === 6) ? "#" + hex : null;
+        }
+
+        // One articulation, as the script sends it: its group, its name, the layer it is
+        // on and the fixed number the Stream Deck knows it by.
+        //
+        // The name is in the middle, and it is the one field that can carry a colon of its
+        // own: a live articulation is named "LT: C1". So the fields are counted in from
+        // both ends and whatever is left between them is the name, colons and all. Read
+        // from the front, a live articulation was called "LT" and its layer came out as
+        // the note's name, which the layer mask then made nothing of.
+        function recordAt(text) {
+            const parts = String(text || "").split(":");
+            if (parts.length < 4) {
+                return { group: parts[0] || "", title: parts[1] || "", layer: parts[2] || "",
+                         index: parts[3] || "" };
+            }
+            return { group: parts[0], title: parts.slice(1, parts.length - 2).join(":"),
+                     layer: parts[parts.length - 2], index: parts[parts.length - 1] };
+        }
+
+        // One articulation's style record: layer, group and articulation colours, and its
+        // icon. Sent beside the names, in the same order.
+        //
+        // The icon is either a cell of the sheet, as a number counting from one, or the
+        // name of an icon that is a file of its own -- the sheet holds a hundred and
+        // thirty and is full, so anything added after it is one PNG, which the script
+        // leaves in articulation-icons/ for the web server to serve. Kept as the string
+        // it arrived as and told apart below by whether it reads as a number.
+        function styleAt(records, index) {
+            const parts = (records[index] || "").split(":");
+            return {
+                layer: colorOf(parts[0]),
+                group: colorOf(parts[1]),
+                art: colorOf(parts[2]),
+                icon: parts[3] || "",
+            };
+        }
+
+        // The mask that draws one icon, as the properties to set on the span: the whole
+        // of a file, or one cell of the sheet. Nothing for an icon there is none of,
+        // which is also what an unknown name reads as.
+        function iconMask(icon, iconWidth, iconHeight) {
+            const cell = /^[0-9]+$/.test(icon) ? parseInt(icon, 10) : 0;
+            if (cell > 0) {
+                const at = cell - 1;
+                const column = at % ICON_COLUMNS;
+                const row = Math.floor(at / ICON_COLUMNS);
+                return {
+                    image: "url(" + ICON_SHEET + ")",
+                    size: (iconWidth * ICON_COLUMNS) + "px " + (iconHeight * ICON_ROWS) + "px",
+                    at: (-column * iconWidth) + "px " + (-row * iconHeight) + "px",
+                };
+            }
+            if (!icon) { return null; }
+            // The name is the file's, so it is spelt for a URL rather than pasted in: a
+            // name the script would not have sent cannot reach out of the folder.
+            return {
+                image: 'url("articulation-icons/' + encodeURIComponent(icon) + '.png")',
+                size: "100% 100%",
+                at: "0 0",
+            };
+        }
+
+        function createButtonsFromResponse(data, styleData, placeholder) {
             const buttonContainer = document.getElementById("buttons");
             // Clear any existing buttons
             buttonContainer.innerHTML = "";
+            // A column per layer stands at the left; the keys are centred in every other
+            // mode, as everything on the page is.
+            buttonContainer.className =
+                (layout === "rows-vertical" || (lineBreaks() && layout === "vertical"))
+                ? "leftward" : "";
 
             const dataParts = data.split(';')
-            const sqrt = Math.sqrt(dataParts.length);
-            const w = Math.floor(100 / Math.ceil(sqrt)) + "%"
-            const h = Math.floor(100 / Math.floor(sqrt)) + "%"
-            const marginAmount = 20 + 8 * (Math.ceil(sqrt))
-            const marginAmountH = 20 + 8 * (Math.round(sqrt))
+            const styleParts = String(styleData || "").split(';')
 
+            // "No Map" is not an articulation of anything, so it is not kept to the size
+            // a map's keys have: what the script last said a map holds would leave the one
+            // key there is as a cell of a grid with nothing else in it.
+            const keeping = keepSize && !placeholder;
 
-            const width = (window.innerWidth - marginAmount) / Math.ceil(sqrt) + "px";
-            const height = (window.innerHeight - (60 + marginAmountH)) / Math.round(sqrt) + "px";
-            const colorsAssigned = {}
-            const buttons = []
-            for (var b = 0; b < dataParts.length; ++b) {
-                var buttonLabel = dataParts[b]
-                group = buttonLabel.split(':')[0]
-                title = buttonLabel.split(":")[1]
-                layer = buttonLabel.split(":")[2]                
-                if (layer) {
-                    if (layer && title && colorsAssigned[group + layer] == undefined) {
-                        colorsAssigned[group + layer] = colorSpectrum[Object.keys(colorsAssigned).length % colorSpectrum.length]
+            // The map is sent whole and the layers to draw are said separately, so an
+            // articulation keeps the number it is pressed by whether its layer is on show
+            // or not. A hidden one is left out rather than emptied: a key here is not a
+            // place on a keyboard, so the rest close the gap and fill the surface.
+            const shown = [];
+            for (var s = 0; s < dataParts.length; ++s) {
+                if (layerIsShown(recordAt(dataParts[s]).layer)) shown.push(s);
+            }
+
+            // The keys of each layer, in the order they are sent. The two modes that give
+            // a layer a line of its own are laid out from this; the other two never ask.
+            const perLayer = [];
+            const layerAt = {};
+            const layerOf = [];
+            for (var s = 0; s < shown.length; ++s) {
+                const layer = recordAt(dataParts[shown[s]]).layer;
+                if (layerAt[layer] === undefined) {
+                    layerAt[layer] = perLayer.length;
+                    perLayer.push([]);
+                    layerOf.push(layer);
+                }
+                perLayer[layerAt[layer]].push(shown[s]);
+            }
+
+            // And the lines. A line is a layer, or -- where a group starts one -- one
+            // group of one layer: the finer break is cut inside the coarser one, so a
+            // group can never pull a key out of its layer. The keys of a group come out
+            // of this together, which is the sorting groupedTogether does for the lines
+            // that are whole layers.
+            const perLine = [];
+            const lineLabel = [];
+            for (var l = 0; l < perLayer.length; ++l) {
+                const named = layerTitle(layerOf[l]);
+                if (groupLines()) {
+                    const runs = [];
+                    const runAt = {};
+                    for (var i = 0; i < perLayer[l].length; ++i) {
+                        const of = recordAt(dataParts[perLayer[l][i]]).group || "";
+                        if (runAt[of] === undefined) {
+                            runAt[of] = runs.length;
+                            runs.push({ group: of, keys: [] });
+                        }
+                        runs[runAt[of]].keys.push(perLayer[l][i]);
+                    }
+                    for (var g = 0; g < runs.length; ++g) {
+                        perLine.push(runs[g].keys);
+                        // A key in no group at all is still in a layer, and that is what
+                        // its line is then called.
+                        lineLabel.push(runs[g].group || named);
                     }
                 } else {
-                    if (group && title && colorsAssigned[group + layer] == undefined) {
-                        colorsAssigned[group + layer] = colorSpectrum[Object.keys(colorsAssigned).length % colorSpectrum.length]
-                    }
+                    perLine.push(perLayer[l]);
+                    lineLabel.push(named);
                 }
-                color = colorsAssigned[group + layer] ? colorsAssigned[group + layer] : ""
+            }
 
+            // How big the lines can ever get, which is what the keys are sized by where
+            // the size is being kept. Counted by the script, because only it knows which
+            // layers are two faces of one set -- and counted both ways, one list for lines
+            // that are layers and one for lines that are groups.
+            const maxLine = (groupLines() && maxPerGroup.length) ? maxPerGroup : maxPerLayer;
+            var maxLineCount = maxLine.length;
+            var maxInOneLine = 0;
+            for (var m = 0; m < maxLine.length; ++m) {
+                maxInOneLine = Math.max(maxInOneLine, maxLine[m]);
+            }
+            // The two the script sends as plain numbers count a line the way maxPerLayer
+            // does, so they are only an answer to lines that are layers. They are taken
+            // alongside the list rather than instead of it: they are what the page went by
+            // before the list was sent at all.
+            if (!groupLines() || !maxPerGroup.length) {
+                maxLineCount = Math.max(maxLineCount, maxLayers || 0);
+                maxInOneLine = Math.max(maxInOneLine, maxInLayer || 0);
+            }
 
+            // A line for every line that can ever be on show, not only for the ones on
+            // show now, so the keys keep their size and their places as layers come and
+            // go.
+            const lines = keeping ? Math.max(1, maxLineCount, perLine.length)
+                                   : Math.max(1, perLine.length);
+            // How many keys each line is laid out for: what it holds now, or the most it
+            // can ever hold where the size is being kept. Every line the script counted,
+            // not only the ones on show, so a line appearing does not resize the rest.
+            const lineSizes = [];
+            const sized = keeping ? Math.max(perLine.length, maxLine.length)
+                                   : perLine.length;
+            for (var l = 0; l < sized; ++l) {
+                lineSizes.push(Math.max(perLine[l] ? perLine[l].length : 0,
+                                        keeping ? (maxLine[l] || 0) : 0, 1));
+            }
+            var longest = keeping ? Math.max(1, maxInOneLine) : 1;
+            for (var l = 0; l < perLine.length; ++l) {
+                longest = Math.max(longest, perLine[l].length);
+            }
 
-                // Create a new button
+            // As square a grid as the count allows, or a line per layer. In the square
+            // grid the rows are the count divided by the columns, which is the same
+            // number round(sqrt) gave -- it is written this way because it is the number
+            // of rows the browser will draw, which is what the keys have to be sized for.
+            var columns, rows;
+            if (layout === "rows-horizontal") {
+                columns = longest;
+                rows = lines;
+            } else if (layout === "rows-vertical") {
+                columns = lines;
+                rows = longest;
+            } else {
+                // Every key that can be on show at once, not only the ones on show, so
+                // the grid is the same grid whichever layers are through.
+                const count = keeping ? Math.max(shown.length, maxKeys || 0) : shown.length;
+                const sqrt = Math.sqrt(count);
+                columns = Math.max(1, Math.ceil(sqrt));
+                rows = Math.max(1, Math.ceil(count / columns));
+                // A layer taking rows of its own leaves part of its last row empty, so the
+                // surface needs as many rows as the layers need between them -- and as
+                // many columns, where it is laid out down rather than across.
+                if (lineBreaks()) {
+                    var need = 0;
+                    for (var l = 0; l < lineSizes.length; ++l) {
+                        need += Math.ceil(lineSizes[l]
+                                          / (layout === "vertical" ? rows : columns));
+                    }
+                    if (layout === "vertical") columns = Math.max(1, need);
+                    else rows = Math.max(1, need);
+                }
+            }
+
+            // The room kept above the keys for the track's name and the stop button.
+            const HEADER = 80;
+            // And the room the lines' names take: a gutter down the left of the rows, or a
+            // strip across the top of the columns. Taken off here, before the keys are
+            // sized, so asking for the names shrinks the keys rather than pushing the last
+            // of them off the surface.
+            const naming = showLineNames && lineNamesApply();
+            const down = linesRunDown();
+            const nameW = (naming && !down)
+                ? Math.max(38, Math.min(110, Math.round(window.innerWidth * 0.17))) : 0;
+            const nameH = (naming && down)
+                ? Math.max(11, Math.min(22, Math.round((window.innerHeight - HEADER) * 0.035))) : 0;
+            // The gap between two keys is a margin on each of them. Four pixels either
+            // side of a key six pixels high is more gap than key, so on the biggest maps
+            // the gap gives way to the keys.
+            const roughHeight = (window.innerHeight - HEADER - nameH) / rows - 8;
+            const gap = Math.max(1, Math.min(4, Math.round(roughHeight * 0.06)));
+
+            // Nothing held back across the width beyond a pixel: a key and its gaps that
+            // divide the window exactly leave the browser no room to fit one more on the
+            // row, which is what keeps the rows the page sized for the rows it draws.
+            const widthPx = (window.innerWidth - 2 - nameW) / columns - 2 * gap;
+            const heightPx = (window.innerHeight - HEADER - nameH) / rows - 2 * gap;
+            const width = widthPx + "px";
+            const height = heightPx + "px";
+
+            // Thin, and at least two pixels, as on a key: a strip is a marker beside the
+            // name rather than a thing to read, and it has to read as a strip at any size.
+            const strip = Math.max(2, Math.floor(heightPx * 0.08)) + "px";
+            // Against the button rather than against the text, so an icon does not end up
+            // a speck on a big surface. The 0.14 is the Keyboard Trigger's own figure.
+            const iconHeight = Math.round(heightPx * 0.14 * surface.iconSize / 100);
+            const iconWidth = Math.round(iconHeight * ICON_RATIO);
+            // The name scales with the button, as everything else on it does, but never
+            // past the size it has always been drawn at: a map of a thousand
+            // articulations on a phone gives each of them a key a few millimetres high,
+            // and twenty pixels of text on it was a name with its first word showing.
+            const fontPx = Math.max(9, Math.min(20, Math.round(heightPx * 0.16)));
+
+            const buttons = []
+            const buttonOfIndex = {};
+            for (var i = 0; i < shown.length; ++i) {
+                const b = shown[i];
+                const record = recordAt(dataParts[b]);
+                const group = record.group
+                const title = record.title
+                const style = styleAt(styleParts, b);
+
                 const button = document.createElement("button");
-                button.innerText = group ? group + ":\n" + title : title; //buttonLabel.replace(":", ":\n")
+                button.className = "art";
                 button.style.width = width;
                 button.style.height = height;
+                button.style.margin = gap + "px";
+                button.style.fontSize = fontPx + "px";
                 button.id = b;
-                button.style.border = "6px solid " + color;
                 button.group = group ? group : "NA";
 
+                // The border is the layer's colour, as it is on a key.
+                if (surface.layerColor && style.layer) {
+                    button.style.borderColor = style.layer;
+                }
+
+                // The icon above the name, centred, rather than before it: a button is
+                // nearly square and has room above the text.
+                const icon = document.createElement("span");
+                icon.className = "icon";
+                const mask = surface.icons && iconHeight > 0
+                    ? iconMask(style.icon, iconWidth, iconHeight) : null;
+                if (mask) {
+                    icon.style.width = iconWidth + "px";
+                    icon.style.height = iconHeight + "px";
+                    icon.style["-webkit-mask-image"] = mask.image;
+                    icon.style.maskImage = mask.image;
+                    icon.style["-webkit-mask-size"] = mask.size;
+                    icon.style.maskSize = mask.size;
+                    icon.style["-webkit-mask-position"] = mask.at;
+                    icon.style.maskPosition = mask.at;
+                    icon.style.display = "block";
+                }
+                button.appendChild(icon);
+
+                // Beside the name rather than instead of it: showing the group's name and
+                // colouring it are two switches, so a group can be said by either or both.
+                const groupText = document.createElement("span");
+                groupText.className = "group";
+                if (surface.groupName && group) {
+                    setTextForObject(groupText, group + ":");
+                    // Only where the script is showing group colours at all: "Group name
+                    // use group color" says where the colour goes, not whether the group
+                    // has one on the key. With group colours off the name is written in
+                    // the same colour as the articulation's, as on the Keyboard Trigger.
+                    if (surface.groupColor && surface.groupNameInColor && style.group) {
+                        groupText.style.color = style.group;
+                    }
+                    groupText.style.display = "block";
+                }
+                button.appendChild(groupText);
+
+                const titleText = document.createElement("span");
+                titleText.className = "title";
+                setTextForObject(titleText, title);
+                button.appendChild(titleText);
+
+                // The marks: the articulation along the bottom, the group across the top.
+                const top = document.createElement("i");
+                top.className = "strip top";
+                if (surface.groupColor && style.group) {
+                    top.style.background = style.group;
+                    top.style.height = strip;
+                    top.style.display = "block";
+                }
+                button.appendChild(top);
+
+                const bottom = document.createElement("i");
+                bottom.className = "strip bottom";
+                if (surface.artColor && style.art) {
+                    bottom.style.background = style.art;
+                    bottom.style.height = strip;
+                    bottom.style.display = "block";
+                }
+                button.appendChild(bottom);
+
                 button.ontouchstart = mouseDownEventHandler("SET/EXTSTATE/articulationMapOnDevice/setArticulationFromDevicePressed/" + (b));
+                button.onmousedown = mouseDownEventHandler("SET/EXTSTATE/articulationMapOnDevice/setArticulationFromDevicePressed/" + (b));
 
                 if (title == "No Map") {
                     button.style.background = "#555";
                 }
 
                 buttons.push(button)
-                // Append the button to the container
+                buttonOfIndex[b] = button;
             };
 
-            const sortedButtons = [];
-            const buttonsUsed = {};
-            for (var b = 0; b < buttons.length; ++b) {
-                if (buttonsUsed[b] !== true) {
-                    currentButtonGroup = buttons[b].group
-                    for (var b2 = b; b2 < buttons.length; ++b2) {
-                        if (buttonsUsed[b2] !== true && buttons[b2].group == currentButtonGroup) {
-                            buttonsUsed[b2] = true;
-                            sortedButtons.push(buttons[b2])
+            // Same-group articulations sit together. Where a layer has a line of its own
+            // the sorting happens inside the line, so a group cannot pull an articulation
+            // out of its layer.
+            function groupedTogether(list) {
+                const sortedButtons = [];
+                const buttonsUsed = {};
+                for (var b = 0; b < list.length; ++b) {
+                    if (buttonsUsed[b] !== true) {
+                        const currentButtonGroup = list[b].group
+                        for (var b2 = b; b2 < list.length; ++b2) {
+                            if (buttonsUsed[b2] !== true && list[b2].group == currentButtonGroup) {
+                                buttonsUsed[b2] = true;
+                                sortedButtons.push(list[b2])
+                            }
                         }
+                    }
+                }
+                return sortedButtons;
+            }
+
+            // Down the columns rather than along the rows: the browser only ever wraps
+            // left to right, so the keys are put in the order that lands them where reading
+            // down would. The columns are made as even as the count allows and the long
+            // ones come first, which leaves the empty places at the end of the last row,
+            // where they shift nothing.
+            function fillDown(into, sorted, down, across) {
+                const base = Math.floor(sorted.length / across);
+                const extra = sorted.length % across;
+                const start = [];
+                const high = [];
+                var at = 0;
+                for (var c = 0; c < across; ++c) {
+                    start.push(at);
+                    high.push(base + (c < extra ? 1 : 0));
+                    at += high[c];
+                }
+                for (var r = 0; r < down; ++r) {
+                    for (var c = 0; c < across; ++c) {
+                        if (r < high[c]) into.appendChild(sorted[start[c] + r]);
                     }
                 }
             }
 
-            for (var b = 0; b < sortedButtons.length; ++b) {
-                const button = sortedButtons[b]
-                buttonContainer.appendChild(button);
-            };
+            function keysOfLine(l) {
+                const of = [];
+                for (var i = 0; i < perLine[l].length; ++i) {
+                    of.push(buttonOfIndex[perLine[l][i]]);
+                }
+                return groupedTogether(of);
+            }
+
+            // What a line is called, written in the room the line keeps for it: above the
+            // keys where the lines run down, beside them where they run across.
+            //
+            // The room is the line's own padding and the name is taken out of the flow
+            // into it, so however long the name is it cannot move a key -- and the keys
+            // start where every other line's keys start, which is what lets the surface be
+            // read down a column.
+            const nameFont = down ? Math.max(8, Math.min(14, nameH - 3))
+                                  : Math.max(9, Math.min(15, Math.round(heightPx * 0.2)));
+            //
+            // A line is not always one row, or one column: where the lines take whole rows
+            // of their own a long line wraps onto several, and a line laid down the
+            // surface can be several columns wide. The name belongs to the first of them.
+            // Named across the whole of a line instead, it would stand beside a key that
+            // is not the one it starts at, or read as a heading for the surface rather
+            // than for its own keys.
+            //
+            // So the key's own room, margins and all, is what the name is placed against.
+            const keyAcross = widthPx + 2 * gap;
+            const keyDown = heightPx + 2 * gap;
+            // The colour a line's name is written in: the group's where the lines are
+            // groups, the layer's where they are layers, and nothing at all where the
+            // script has that colour turned off -- a map that does not use group colours
+            // has no group colour to write a name in, and the colour it would fall back to
+            // belongs to another group.
+            function lineColor(l) {
+                if (!nameColors) return null;
+                const first = (perLine[l] || [])[0];
+                if (first === undefined) return null;
+                const style = styleAt(styleParts, first);
+                if (groupLines()) return surface.groupColor ? style.group : null;
+                return surface.layerColor ? style.layer : null;
+            }
+
+            function nameTheLine(into, text, color) {
+                if (!naming) return;
+                into.style.position = "relative";
+                if (down) into.style.paddingTop = nameH + "px";
+                else into.style.paddingLeft = nameW + "px";
+                const label = document.createElement("div");
+                label.className = "lineName " + (down ? "above" : "beside");
+                label.style.fontSize = nameFont + "px";
+                if (down) {
+                    // Over the line's first column, centred on it.
+                    label.style.width = Math.max(10, keyAcross - 4) + "px";
+                } else {
+                    // Across the gutter, centred in it, and down the middle of the line's
+                    // first row.
+                    label.style.width = Math.max(10, nameW - 4) + "px";
+                    label.style.top = Math.round(keyDown / 2) + "px";
+                }
+                if (color) label.style.color = color;
+                setTextForObject(label, text || "");
+                into.appendChild(label);
+            }
+
+            if (layout === "rows-horizontal" || layout === "rows-vertical") {
+                // A layer to a line: across the surface, or down it. The line across is
+                // told not to wrap, and the line down is made one key wide, so each of
+                // them holds its layer and nothing else.
+                for (var l = 0; l < perLine.length; ++l) {
+                    const line = document.createElement("div");
+                    line.className = layout === "rows-horizontal" ? "line" : "column";
+                    line.id = "line" + l;
+                    if (layout === "rows-vertical") {
+                        line.style.width = (widthPx + 2 * gap) + "px";
+                    }
+                    nameTheLine(line, lineLabel[l], lineColor(l));
+                    const sorted = keysOfLine(l);
+                    for (var i = 0; i < sorted.length; ++i) {
+                        line.appendChild(sorted[i]);
+                    }
+                    buttonContainer.appendChild(line);
+                }
+            } else if (lineBreaks()) {
+                // A line takes whole rows, or whole columns, of its own: it fills them as
+                // the surface is laid out and the next line starts a new one rather than
+                // filling in beside it. The keys are sized for that, so the surface still
+                // holds them.
+                for (var l = 0; l < perLine.length; ++l) {
+                    const sorted = keysOfLine(l);
+                    const block = document.createElement("div");
+                    block.id = "line" + l;
+                    if (layout === "vertical") {
+                        // As wide as the columns this line needs, so its keys wrap inside
+                        // it and the next line starts beside it.
+                        const across = Math.max(1, Math.ceil(sorted.length / rows));
+                        block.className = "column";
+                        block.style.width = (across * (widthPx + 2 * gap)) + "px";
+                        nameTheLine(block, lineLabel[l], lineColor(l));
+                        fillDown(block, sorted, rows, across);
+                    } else {
+                        block.className = "block";
+                        nameTheLine(block, lineLabel[l], lineColor(l));
+                        for (var i = 0; i < sorted.length; ++i) block.appendChild(sorted[i]);
+                    }
+                    buttonContainer.appendChild(block);
+                }
+            } else if (layout === "vertical") {
+                // The same grid, read down rather than across. The browser only ever
+                // wraps left to right, so the keys are put in the order that lands them
+                // where reading down the columns would. The columns are made as even as
+                // the count allows and the long ones come first, which leaves the empty
+                // places at the end of the last row, where they shift nothing.
+                fillDown(buttonContainer, groupedTogether(buttons), rows, columns);
+            } else {
+                const sorted = groupedTogether(buttons);
+                for (var b = 0; b < sorted.length; ++b) {
+                    buttonContainer.appendChild(sorted[b]);
+                };
+            }
+
+            // The buttons are new, so whatever was lit is not lit any more, and the
+            // start button is off the surface whether it was on it or not.
+            lastSelected = "";
+            startButtonMark = null;
         }
 
+        // Which of them are on, without rebuilding anything: only the ones that came on
+        // or went off are touched.
+        function showSelected(list) {
+            if (list === lastSelected) return;
+            const wasOn = lastSelected ? lastSelected.split(';') : [];
+            for (var i = 0; i < wasOn.length; ++i) {
+                const el = document.getElementById(Math.floor(wasOn[i]));
+                if (el) el.style.background = "";
+            }
+            lastSelected = list;
+            if (!articulationsFound) return;
+            const isOn = list ? list.split(';') : [];
+            for (var i = 0; i < isOn.length; ++i) {
+                const number = isOn[i];
+                if (number !== "" && number >= 0) {
+                    const el = document.getElementById(Math.floor(number));
+                    if (el) el.style.background = "#ccc";
+                }
+            }
+        }
 
+        // Draws from what is held, and only when something it is drawn from has changed.
+        function redrawIfNeeded() {
+            const mark = [lastArticulations, lastStyle, visibleLayers, maxLayers,
+                          maxKeys, maxInLayer, maxPerLayer.join(":"),
+                          maxPerGroup.join(":"), layerNames.join(";"),
+                          layout, keepSize, newLineOnLayer, newLineOnGroup, showLineNames,
+                          nameColors,
+                          window.innerWidth, window.innerHeight,
+                          JSON.stringify(surface)].join("|");
+            if (mark === lastDrawn) return;
+            lastDrawn = mark;
+            if (lastArticulations) {
+                createButtonsFromResponse(lastArticulations, lastStyle)
+                articulationsFound = true
+            } else {
+                createButtonsFromResponse(":No Map", "", true)
+                articulationsFound = false
+            }
+        }
 
         function createStartButton() {
+            const mark = window.innerWidth + "x" + window.innerHeight;
+            if (mark === startButtonMark) return;
+            startButtonMark = mark;
             const buttonContainer = document.getElementById("buttons");
             // Clear any existing buttons
             buttonContainer.innerHTML = "";
+            buttonContainer.className = "";
             // Create a new button
             const button = document.createElement("button");
-            button.innerText = "Start Script";
+            button.id = "start";
+            setTextForObject(button, "Start Script");
             button.style.width = window.innerWidth / 2 + "px";
             button.style.height = window.innerHeight / 2 + "px";
-            button.onclick = mouseDownEventHandler('SET/EXTSTATEPERSIST/articulationMapOnDevice/useOnlyOnDevice/1;_RSeedd38f0dcb0bb0f0e04e3a6ce2c2d0769246386');
+            // The name is read when the button is pressed, not when it is built: the
+            // script says it in the same breath as it says it is not running, and the
+            // button is built from the line before that one.
+            button.onclick = function (e) {
+                if (typeof e == "undefined") e = event;
+                if (e && e.preventDefault) e.preventDefault();
+                wwr_req("SET/EXTSTATEPERSIST/articulationMapOnDevice/useOnlyOnDevice/1;"
+                        + (startCommand || START_COMMAND_FALLBACK));
+                return false;
+            };
             button.style.border = "6px solid #0f0";
             button.style.color = "#0f0";
             button.style["font-size"] = "50px";
             buttonContainer.appendChild(button);
+            // What is on screen is no longer the articulations, so it is drawn again
+            // from scratch once the script is running.
+            lastDrawn = null;
         }
 
-        function createNoMapButton() {
-            const buttonContainer = document.getElementById("buttons");
-            // Clear any existing buttons
-            buttonContainer.innerHTML = "";
-            buttonContainer.appendChild({});
+        // REAPER's own actions, by the numbers REAPER knows them by: the transport.
+        function runAction(command) {
+            wwr_req(String(command));
+        }
+
+        // Stepping from one track to the next, which is what changes the map on the
+        // surface -- the script follows the selected track.
+        //
+        // REAPER moves the selection with its own action, so folders and the ends of the
+        // track list behave here the way they do in the arrange view. What goes with it is
+        // a word to the script, and that is the part that matters: the script reads the
+        // selected track off REAPER's own focus, and only while REAPER's window has that
+        // focus, which is exactly what this surface is for not needing. Without it a step
+        // would move the selection in REAPER and leave the surface showing the track it
+        // was already on. The two travel in one request, in this order, so the selection
+        // has moved by the time the script is told to go and look.
+        function stepTrack(step) {
+            wwr_req((step < 0 ? "40286" : "40285")
+                    + ";SET/EXTSTATE/articulationMap/followSelectedTrack/1");
         }
 
         function stopScript() {
             wwr_req('SET/EXTSTATE/articulationMap/stopScript/1')
         }
 
-
         function wwr_onreply(results) {
             var ar = results.split("\n");
+            var selected = null;
             for (var i = 0; i < ar.length; ++i) {
                 var tok = ar[i].split("\t");
                 if (tok && tok.length > 0) {
                     if (tok[1] == "articulationMap") {
                         if (tok[2] == "running") {
                             scriptIsRunning = tok[3] == "1"
-                            if (scriptIsRunning == false) {
-                                createStartButton()
-                                // not the best way, but "hides" the stop button when not running
-                                setTextForObject(document.getElementById("stop"), "");
-                                document.getElementById("stop").style.border = "0px solid #000";
-                            }
-                            else {
-
-                                // not the best way, but "sets" the stop button when not running
-                                setTextForObject(document.getElementById("stop"), "Stop");
-                                document.getElementById("stop").style.float = "right";
-                                document.getElementById("stop").style.color = "#600";
-                                document.getElementById("stop").style.border = "2px solid #f00";
-                                document.getElementById("stop").style["border-radius"] = "3px";
-                            }
+                            // The stop is on the menu now, so there is nothing to show and
+                            // hide up here: either the keys are on the surface, or the
+                            // start button is.
+                            if (scriptIsRunning == false) createStartButton();
                         }
+                    }
+                    // Read whether the script is running or not, this one being how it
+                    // is started: it is the name REAPER gave the script's own action.
+                    if (tok[1] == "articulationMapOnDevice" && tok[2] == "startCommand"
+                        && tok[3]) {
+                        startCommand = tok[3];
                     }
                     if (scriptIsRunning) {
                         if (tok[1] == "articulationMapOnDevice") {
+                            // The description of a map is the heavy part of this -- a
+                            // hundred kilobytes of it for a big one -- so it is not in
+                            // the recurring poll. The script moves a token when it
+                            // changes and that is what is watched; the description is
+                            // asked for once, when the token has moved.
+                            if (tok[2] == "version") {
+                                if (tok[3] !== dataVersion && tok[3] !== askedForVersion) {
+                                    askedForVersion = tok[3];
+                                    wwr_req("GET/EXTSTATE/articulationMapOnDevice/articulations;" +
+                                            "GET/EXTSTATE/articulationMapOnDevice/style");
+                                }
+                            }
                             if (tok[2] == "articulations") {
-                                if (tok[3]) {
-                                    createButtonsFromResponse(tok[3])
-                                    articulationsFound = true
+                                lastArticulations = tok[3] ? tok[3] : null;
+                                dataVersion = askedForVersion;
+                            }
+                            if (tok[2] == "style") {
+                                lastStyle = tok[3] ? tok[3] : "";
+                            }
+                            if (tok[2] == "maxLayers") {
+                                maxLayers = parseInt(tok[3], 10) || 0;
+                            }
+                            if (tok[2] == "maxPerLayer") {
+                                maxPerLayer = [];
+                                const each = String(tok[3] || "").split(":");
+                                for (var m = 0; m < each.length; ++m) {
+                                    const one = parseInt(each[m], 10);
+                                    if (one > 0) maxPerLayer.push(one);
                                 }
-                                else {
-                                    createButtonsFromResponse(":No Map")
-                                    articulationsFound = false
+                            }
+                            if (tok[2] == "maxPerGroup") {
+                                maxPerGroup = [];
+                                const each = String(tok[3] || "").split(":");
+                                for (var m = 0; m < each.length; ++m) {
+                                    const one = parseInt(each[m], 10);
+                                    if (one > 0) maxPerGroup.push(one);
                                 }
-                                //var row = host.insertRow(addtop);
-                                //setTextForObject(document.getElementById("buttons"), tok[3]);
-                                //setTextForObject(document.getElementById("buttons"), dataPart);
+                            }
+                            if (tok[2] == "layerNames") {
+                                layerNames = tok[3] ? String(tok[3]).split(";") : [];
+                            }
+                            if (tok[2] == "maxArticulations") {
+                                const both = String(tok[3] || "").split(":");
+                                maxKeys = parseInt(both[0], 10) || 0;
+                                maxInLayer = parseInt(both[1], 10) || 0;
+                            }
+                            if (tok[2] == "visibleLayers") {
+                                visibleLayers = tok[3] ? tok[3] : "";
+                            }
+                            if (tok[2] == "surface") {
+                                readSurfaceSettings(tok[3]);
                             }
                             if (tok[2] == "selectedArticulationIdx") {
-                                const dataParts = tok[3].split(';')
-                                
-                                for (var b = 0; b < dataParts.length; ++b) {
-                                    const buttonNumber = dataParts[b]
-                                    if (buttonNumber != "" && buttonNumber >= 0 && document.getElementById(Math.floor(buttonNumber)) && articulationsFound) {
-                                        document.getElementById(Math.floor(buttonNumber)).style.background = "#ccc";
-                                    }
-                                }
-                                //document.getElementById(Math.floor(tok[3]) + 1).style["border-radius"] = "30px";
-                                //document.getElementById(Math.floor(tok[3]) + 1).style["border"] = "6px solid #222";
-                                //setTextForObject(document.getElementById("buttons"), dataPart);
+                                selected = tok[3] || "";
                             }
-
+                            if (tok[2] == "surfaceLayoutKey") {
+                                layoutKey = tok[3] || "";
+                            }
+                            if (tok[2] == "surfaceLayout") {
+                                readLayout(tok[3]);
+                            }
                             if (tok[2] == "mapName") {
                                 mapName = tok[3]
                             }
-
                             if (tok[2] == "trackName") {
                                 trackName = tok[3]
                             }
@@ -250,8 +1455,13 @@
                     }
                 }
             }
-            //setTextForObject(document.getElementById("test"), "tok[3]");
-            const fullName = ""
+
+            if (scriptIsRunning) {
+                redrawIfNeeded();
+                if (selected !== null) showSelected(selected);
+            }
+
+            let fullname = "Articulation Map Surface"
             if (scriptIsRunning) {
                 if (mapName && trackName) {
                     fullname = mapName == trackName ? mapName : (trackName + " (" + mapName + ")")
@@ -266,13 +1476,29 @@
             setTextForObject(document.getElementById("trackName"), fullname);
         }
 
+        // The surface is redrawn when the window changes size, which the button sizes and
+        // the icon sizes are worked out from.
+        window.addEventListener("resize", function () {
+            if (scriptIsRunning) redrawIfNeeded();
+            else createStartButton();
+        });
 
         scriptIsRunning = true;
         wwr_start();
         wwr_req_recur(
         "GET/EXTSTATE/articulationMap/running;" +
         "GET/EXTSTATE/articulationMapOnDevice/fx_is_bypassed;" +
-        "GET/EXTSTATE/articulationMapOnDevice/articulations;" +
+        "GET/EXTSTATE/articulationMapOnDevice/startCommand;" +
+        "GET/EXTSTATE/articulationMapOnDevice/version;" +
+        "GET/EXTSTATE/articulationMapOnDevice/surface;" +
+        "GET/EXTSTATE/articulationMapOnDevice/visibleLayers;" +
+        "GET/EXTSTATE/articulationMapOnDevice/maxLayers;" +
+        "GET/EXTSTATE/articulationMapOnDevice/maxArticulations;" +
+        "GET/EXTSTATE/articulationMapOnDevice/maxPerLayer;" +
+        "GET/EXTSTATE/articulationMapOnDevice/maxPerGroup;" +
+        "GET/EXTSTATE/articulationMapOnDevice/layerNames;" +
+        "GET/EXTSTATE/articulationMapOnDevice/surfaceLayoutKey;" +
+        "GET/EXTSTATE/articulationMapOnDevice/surfaceLayout;" +
         "GET/EXTSTATE/articulationMapOnDevice/selectedArticulationIdx;" +
         "GET/EXTSTATE/articulationMapOnDevice/mapName;" +
         "GET/EXTSTATE/articulationMapOnDevice/trackName",
@@ -283,8 +1509,16 @@
 </head>
 
 <body>
+    <button id="options" onclick="toggleOptions()">&#9776;</button>
+    <span id="transport">
+        <button id="play" onclick="runAction(1007)">&#9654;</button>
+        <button id="transportStop" onclick="runAction(1016)">&#9632;</button>
+        <button id="record" class="record" onclick="runAction(1013)">&#9679;</button>
+        <button id="previousTrack" class="apart" onclick="stepTrack(-1)">&#9650;</button>
+        <button id="nextTrack" onclick="stepTrack(1)">&#9660;</button>
+    </span>
+    <div id="optionsMenu"></div>
     <instrumentText id="trackName"></instrumentText>
-    <button id="stop" onclick="stopScript()">Stop Script</button>
     <br>
     <br>
     <buttons id="buttons"></buttons>

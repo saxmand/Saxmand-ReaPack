@@ -6,6 +6,9 @@ local export = {}
 local file_handling = require("file_handling")
 -- For visible(), which says which layers the dynamic-layer rules leave on show.
 local dynamic_layers = require("dynamic_layers")
+-- For the "LT: " a live articulation is written with on a note, the MIDI it sends, and
+-- the program change that lets a recording of it be named afterwards.
+local live_articulations = require("live_articulations")
 
 local takeClickState = { name = nil, time = 0, count = 0 }
 
@@ -115,6 +118,26 @@ function split_exact(str, sep)
     return t
 end
 
+-- A note's text, split into the layer parts and the live articulation named at the end of
+-- it, if there is one.
+--
+-- Everything that reads the text back counts the parts off against the layers in order. A
+-- live articulation is not one of them, so it has to come out first -- left in, it would
+-- be read as the part belonging to whichever layer it lines up with, and that layer would
+-- then be reported as naming an articulation it does not have.
+local function splitNoteText(currentText)
+    local parts, live = {}, nil
+    for _, part in ipairs(split_exact(currentText)) do
+        local name = live_articulations.nameFromNote(part)
+        if name then
+            live = name
+        else
+            parts[#parts + 1] = part
+        end
+    end
+    return parts, live
+end
+
 -- A layer's name as it was typed, joins and all. Not what a surface shows -- that drops
 -- the ":N", which is exactly the part that says which layers are faces of one thing.
 local function rawNameOf(layerInfo)
@@ -165,6 +188,30 @@ local function getArtNameFromSliders(track, artSliders, layerInfo)
 end
 
 
+-- The name a note gets when one layer's articulation was chosen for that note rather than
+-- taken from the slider -- which is what auto articulation does, every note of a take
+-- getting the one its own length calls for.
+--
+-- Every other layer reads as it stands, so a note named this way says the same about the
+-- rest of the map as a note named any other way does.
+function export.nameWithArticulation(track, artSliders, layerInfo, layerNumber, articulation)
+    local shown = shownLayers(track, artSliders, layerInfo)
+    local parts = {}
+    for i, slider in ipairs(artSliders or {}) do
+        local layer = slider.layer or i
+        if layer == layerNumber then
+            parts[#parts + 1] = articulation
+        elseif not slider.live and shown[layer] ~= false then
+            local idx, min, max = reaper.TrackFX_GetParam(track, slider.fxNumber, slider.param)
+            local inLayer = triggerTableLayers and triggerTableLayers[i]
+            if idx > -1 and idx <= max and inLayer and inLayer[math.floor(idx) + 1] then
+                parts[#parts + 1] = inLayer[math.floor(idx) + 1].articulation
+            end
+        end
+    end
+    return table.concat(parts, " / ")
+end
+
 -- wanted is the articulation the caller means, where it knows: the entry a surface was
 -- clicking, which carries the layer it is in.
 --
@@ -212,11 +259,9 @@ local function updateSliderFromArticulation(track, articulation, wanted)
                 local sliderVal = isAToggle and (isToggleOn and 1 or 0) or art.artInLayer
                 reaper.TrackFX_SetParam(track, artSliders[art.layer].fxNumber, artSliders[art.layer].param, sliderVal)
 
-                if live_articulations then 
-                    local liveArticulationMidiMap = live_articulations.buildArticulationMidiMap(triggerTableLayers)
-                    live_articulations.sendArticulationProgramChanges(track, artSliders, liveArticulationMidiMap,
-                        art.layer, math.floor(selectedArticulationIdx))
-                end
+                local liveArticulationMidiMap = live_articulations.buildArticulationMidiMap(triggerTableLayers)
+                live_articulations.sendArticulationProgramChanges(track, artSliders, liveArticulationMidiMap,
+                    art.layer, math.floor(selectedArticulationIdx))
 
                 existsInScript = art
                 break;
@@ -257,7 +302,7 @@ local function setNotationText(take, articulation, allNotes, forceInsert, wanted
                 
                 if not cmd and not forceInsert then
                     if currentText then
-                        local arts = split_exact(currentText)
+                        local arts, liveOnNote = splitNoteText(currentText)
                         --[[ for i, a in ipairs(arts) do
                             for _, t in ipairs(triggerTableLayers[existsInScript.layer]) do
                                 if a == t.articulation then
@@ -327,6 +372,13 @@ local function setNotationText(take, articulation, allNotes, forceInsert, wanted
                         -- table.insert(arts, "")
                         --    end
                         --end
+
+                        -- A live articulation already named on this note is not
+                        -- one of the layers and so was not rebuilt with them. Choosing an
+                        -- articulation does not take it off the note.
+                        if liveOnNote then
+                            newArtsTbl[#newArtsTbl + 1] = live_articulations.nameOnNote(liveOnNote)
+                        end
 
                         newName = table.concat(newArtsTbl, " / ")
                     else
@@ -567,7 +619,7 @@ function export.updateArticulationJSFX(take)
 
     local currentText = getNoteText(take, noteChannel, notePpqpos, notePitch)
     if currentText then
-        local arts = split_exact(currentText)
+        local arts = splitNoteText(currentText)
         -- Which part belongs to which layer, settled from the top: the text leaves out the
         -- layers that were not on show, so counting parts off against layers in step does
         -- not work, and a name that is in two layers would land in whichever came first.
@@ -596,6 +648,69 @@ function export.updateArticulationJSFX(take)
     end
 end
 
+-- Every MIDI take the editor is working on, which is the selected items when there are
+-- any and the editor's own take when there are not. The same takes the articulation of a
+-- layer is written to; pulled out so a live articulation reaches exactly those.
+local function forEachEditorTake(fn)
+    local midiEditor = reaper.MIDIEditor_GetActive()
+    if not midiEditor then return end
+
+    local numItems = reaper.CountSelectedMediaItems(0)
+    if numItems > 0 then
+        for i = 0, numItems - 1 do
+            local item = reaper.GetSelectedMediaItem(0, i)
+            if reaper.IsMediaItemSelected(item) then
+                for j = 0, reaper.CountTakes(item) - 1 do
+                    local take = reaper.GetMediaItemTake(item, j)
+                    if take and reaper.TakeIsMIDI(take) then fn(take) end
+                end
+            end
+        end
+    else
+        local editor_take = reaper.MIDIEditor_GetTake(midiEditor)
+        if editor_take then fn(editor_take) end
+    end
+end
+
+-- Naming a live articulation on the notes that are selected.
+--
+-- It is not one of the layers, so it does not take one of their places in the name: it is
+-- written as an extra part at the end with "LT: " in front of it, which is what tells it
+-- apart when the text is read back. A note that already names one has that one replaced,
+-- rather than ending up naming two.
+local function nameLiveArticulationOnNotes(take, articulation)
+    if not take or not reaper.TakeIsMIDI(take) then return end
+    local onNote = live_articulations.nameOnNote(articulation)
+    if not onNote then return end
+
+    local takeTrack = reaper.GetMediaItemTake_Track(take)
+    if not takeTrack then return end
+    local _, _, _, artSliders, _, _, layerInfo = readArticulationScript(takeTrack)
+
+    local _, numNotes = reaper.MIDI_CountEvts(take)
+    local wrote = false
+    for noteidx = 0, numNotes - 1 do
+        local retval, selected, muted, notePpqpos, _, noteChannel, notePitch =
+            reaper.MIDI_GetNote(take, noteidx)
+        if retval and selected then
+            -- The live articulation alone, with no layer named beside it.
+            --
+            -- A note that fires a live articulation is not playing an articulation of the
+            -- layers: it is not sounding at all -- see the generated script, which sends
+            -- the trigger and swallows the note -- so naming a layer on it would claim
+            -- something that is not happening. Whatever the note said before is replaced.
+            local text = file_handling.noteText(noteChannel, notePitch, onNote)
+            reaper.MIDI_InsertTextSysexEvt(take, selected, muted, notePpqpos, 15, text, true)
+            wrote = true
+        end
+    end
+
+    if wrote then
+        reaper.MIDI_Sort(take)
+        mirror_notation_to_unique_text_events(take)
+    end
+end
+
 function export.changeArticulation(art, articulation, focusIsOn, forceInsert, liveArticulationOff)
     --trackArticulationScripts = {}
     -- make this only happen if the selected track and item is the same
@@ -603,8 +718,32 @@ function export.changeArticulation(art, articulation, focusIsOn, forceInsert, li
     -- use this if in recording mode
     -- change this with keyswitches etc
     -- make auto articaultion naming after recording stops
-    if art and art.live then 
-        -- this is a live articulation, and we just need to send the articulation.  
+    -- An articulation of the Instrument X track this one is linked to. Nothing is sent to
+    -- an instrument and no slider moves: it is a mark on the selected notes, which
+    -- Instrument X reads back. Answered here rather than at each surface's click, so
+    -- every one of them -- the List Overview, the Keyboard Trigger, the web surface and
+    -- the Stream Deck, which all come through here -- does the same thing.
+    --
+    -- On the press only. A surface calls this twice for one click, once as the mouse goes
+    -- down and again as it comes up (which is what lets a live articulation stop its
+    -- note), and a toggle asked twice is a toggle that never happened.
+    if art and art.ix then
+        if liveArticulationOff then return end
+        -- The track the surfaces are showing, which is what the rest of this file reads
+        -- it from as well.
+        require("instrument_x_articulations").apply(art.track or track, art)
+        return
+    end
+
+    if art and art.live then
+        -- this is a live articulation, and we just need to send the articulation.
+        --
+        -- With a program change in front of it, which is the only thing that says which
+        -- live articulation a recording of this was: the trigger itself is whatever MIDI
+        -- the instrument wants, and says nothing about what it is for.
+        if not liveArticulationOff then
+            live_articulations.sendLiveTriggerProgramChange(art)
+        end
         for key, val in ipairs(art.liveTriggers) do
             local msg1, msg2, msg3 = val[1], val[2], val[3]
             if liveArticulationOff then 
@@ -619,6 +758,14 @@ function export.changeArticulation(art, articulation, focusIsOn, forceInsert, li
                 reaper.StuffMIDIMessage(0, msg1, msg2, msg3 )    
                 --reaper.ShowConsoleMsg(msg1 .. " - ".. msg2 .. " - ".. msg3 .. "\n")
             end
+        end
+        -- And where the focus is on the music rather than on the track, the selected
+        -- notes are named for it as well, so it can be played back from where it is
+        -- written instead of only by hand.
+        if not liveArticulationOff and focusIsOn == "editor" then
+            forEachEditorTake(function(take)
+                nameLiveArticulationOnNotes(take, articulation)
+            end)
         end
         return 
     end

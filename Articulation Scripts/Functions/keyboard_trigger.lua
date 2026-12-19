@@ -39,9 +39,45 @@ local keyboardTableKeysOrder = keyboard_tables.order
 
 local allRows = keyboard_tables.table
 
+-- Which physical key each place on the surface is, whatever the label on it says.
+--
+-- ImGui names a key by where it is on a US keyboard -- "LeftBracket", "Comma" -- while the
+-- surface's labels are whatever the keyboard in front of the user types there: "[" on a US
+-- one, "Å" on a Danish one. Matching the label against the name only ever worked for the
+-- letters and the digits, where the two happen to read the same; every other key on the
+-- surface answered to nothing the keyboard sent.
+--
+-- Laid out as the keyboard is, so the key is found by where it sits rather than by what it
+-- is called. The labels can be changed and swapped around; the place on the keyboard
+-- cannot.
+local imguiKeyAt = {
+    { "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Minus", "Equal" },
+    { "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "LeftBracket", "RightBracket" },
+    { "A", "S", "D", "F", "G", "H", "J", "K", "L", "Semicolon", "Apostrophe", "Backslash" },
+    -- The key between the left shift and Z, which a keyboard without one does not have.
+    { "Oem102", "Z", "X", "C", "V", "B", "N", "M", "Comma", "Period", "Slash" },
+}
+
+-- Which keys the keyboard has down, under the name ImGui gives a key and under the
+-- character it types -- including the keys a US keyboard has not got, which ImGui does not
+-- name at all and which arrive as nothing but a character. Both are asked of every key
+-- below: the label catches a key moved somewhere else on the surface, the place catches a
+-- keyboard that types something else there.
+local key_presses = require("key_presses")
+local keyState = key_presses.newState()
+
 -- Load the pass through function of keycommands
-local passThroughCommand = require("pass_through_command").passThroughCommand
+local pass_through = require("pass_through_command")
+local passThroughCommand = pass_through.passThroughCommand
 local buttons = require("special_buttons")
+local dynamic_layers = require("dynamic_layers")
+-- The same two things the List Overview shows beside an articulation: the colour it
+-- was given and the notation icon for it.
+local articulation_colors = require("articulation_colors")
+local articulation_icons = require("articulation_icons")
+-- For the "LT: " a live articulation is named with, which is one definition shared by the
+-- surfaces and by the text written onto a note.
+local live_articulations = require("live_articulations")
 require("imgui_colors")
 
 function getExtState(name, default)
@@ -72,6 +108,9 @@ end
 
 function setupLocalSurface()    
     firstFrame = true
+    -- What REAPER answers about a shortcut is remembered while the surface is up, so a
+    -- shortcut assigned in REAPER since last time is picked up here.
+    pass_through.clearShortcutCache()
     ctx = reaper.ImGui_CreateContext(contextName)
     -- font = reaper.ImGui_CreateFont('Arial', 30, reaper.ImGui_FontFlags_Bold())
     font = reaper.ImGui_CreateFont('Arial')
@@ -141,6 +180,24 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
     local buttonWidth = settings.keyboardTrigger_size
     local buttonHeight = buttonWidth 
     local buttonSpacer = math.ceil(buttonWidth/10)
+
+    -- The margins and the gap under the menu, in the keys' own units.
+    --
+    -- The window has no size of its own -- it is sized to what is drawn in it -- so the
+    -- room around the keys is part of its shape. Left at a fixed number of pixels, that
+    -- room is a large share of a small surface and a small share of a large one, and the
+    -- window changed proportion as the Size slider moved: wider and wider as the keys
+    -- grew. Scaled with the keys, every part of the picture grows together and the surface
+    -- keeps its shape wherever the slider is left.
+    --
+    -- 100 is the size the surface was drawn at, which is what the numbers below were
+    -- chosen against. Floored rather than rounded, and never under a couple of pixels: at
+    -- the smallest sizes the margin is there to keep the keys off the frame, and nothing
+    -- more is wanted.
+    local keyScale = buttonWidth / 100
+    startPosX = math.max(2, math.floor(10 * keyScale))
+    startPosY = math.max(2, math.floor(10 * keyScale))
+    local underMenu = math.max(6, math.floor(36 * keyScale))
     local fontSize = math.ceil(buttonWidth/100 * 16)
     local keep_open = settings.keyboard_trigger_keep_open --getExtState("keyboard_trigger_keep_open", "false")
     local keep_focused = settings.keyboard_trigger_keep_focused--getExtState("keyboard_trigger_keep_focused", "true")
@@ -185,7 +242,15 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
 
         reaper.ImGui_SetNextFrameWantCaptureKeyboard(ctx, 1)
         retval, unicode_char = reaper.ImGui_GetInputQueueCharacter(ctx, 0)
-        keyInput = string.char(unicode_char & 0xFF)
+        unicode_char = unicode_char or 0
+        -- A search field of ours is open: what is typed into it is a search, not a
+        -- trigger. The field is drawn at the end of this window and the keys are read at
+        -- the top of it, so the question is asked here rather than there.
+        if require("instrument_picker").showing() then retval, unicode_char = false, 0 end
+        -- A character past Latin-1 is not in the list below, and one byte of it is not the
+        -- character at all: utf8.char is what it is.
+        keyInput = unicode_char > 255 and utf8.char(unicode_char)
+                   or string.char(unicode_char & 0xFF)
         --keyInput = (utf8.char(unicode_char)):upper()--string.char(unicode_char & 0xFF):upper()
         
         ctrl = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Mod_Super())
@@ -197,48 +262,12 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
         delete = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Delete())
         enter = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Enter())
         
-        function getAllImguiKeys()
-            local enum = "Key"
-            local enum_cache = cache[enum]
-            if not enum_cache then
-                enum_cache = {}
-                cache[enum] = enum_cache
-
-                for func_name, value in pairs(ImGui) do
-                local enum_name = func_name:match(('^%s_(.+)$'):format(enum))
-                if enum_name then
-                    enum_cache[#enum_cache + 1] = {value, enum_name}
-                end
-                end
-                table.sort(enum_cache, function(a, b) return a[1] < b[1] end)
-            end
-
-            local i = 0
-            return function()
-                i = i + 1
-                if not enum_cache[i] then return end
-                return table.unpack(enum_cache[i])
-            end
-        end
-
         local imgui_key_pressed
         local imgui_key_released
-        if not keyname_pressed then keyname_pressed = {} end
         if not keyname_pressed_send then keyname_pressed_send = {} end
 
-        for key, name in getAllImguiKeys() do
-            if name:match("Shift") == nil and name:match("Alt") == nil and name:match("Super") == nil and name:match("Ctrl") == nil then 
-                if reaper.ImGui_IsKeyDown(ctx, key) then
-                    imgui_key_pressed = name     
-                    keyname_pressed[name] = true
-                end
-                
-                if reaper.ImGui_IsKeyReleased(ctx, key) then                
-                    imgui_key_released = name
-                    keyname_pressed[name] = false
-                end
-            end
-        end
+        keyname_pressed, imgui_key_pressed, imgui_key_released =
+            key_presses.scan(keyState, ctx)
 
         
         if retval then 
@@ -389,10 +418,79 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
             --local posX1 = reaper.ImGui_GetCursorPosX(ctx)
             if reaper.ImGui_BeginMenu(ctx, "Settings") then
 
+                -- The web surface draws by the same switches, so it is said once here
+                -- rather than set twice in two places.
+                reaper.ImGui_TextDisabled(ctx, "Also used by the web surface")
+                setToolTipFunc("The colours, the group's name and the icons are drawn the\n" ..
+                    "same way on the web surface, from these same settings.")
+                reaper.ImGui_Separator(ctx)
+
+                -- Read as "not false" rather than plainly: these are on by default, so
+                -- settings written before they existed have to read as on.
+                local showIcons = settings.keyboardTrigger_showIcons ~= false
+                if reaper.ImGui_Checkbox(ctx, "Show icons", showIcons) then
+                    settings.keyboardTrigger_showIcons = not showIcons
+                    saveSettings()
+                end
+                setToolTipFunc("Draw the notation icon on the key, above the name.\n" ..
+                    "Only has an effect on a map that uses icons.")
+
+                if not showIcons then reaper.ImGui_BeginDisabled(ctx) end
+                reaper.ImGui_Indent(ctx)
+                    reaper.ImGui_SetNextItemWidth(ctx, 150)
+                    ret, settings.keyboardTrigger_iconSize = reaper.ImGui_SliderInt(ctx, "Icon size",
+                        settings.keyboardTrigger_iconSize or 150, 50, 300)
+                    if ret then saveSettings() end
+                    setToolTipFunc("How big the icon is drawn, against the text under it.")
+                reaper.ImGui_Unindent(ctx)
+                if not showIcons then reaper.ImGui_EndDisabled(ctx) end
+
+                -- One switch each, because they are three different things on three
+                -- different parts of the key, and a map may want any of them without the
+                -- others. They replace a single "Show colors": one answer cannot say that
+                -- the layers matter here and the articulations do not.
+                for _, each in ipairs({
+                    { key = "showLayerColor", label = "Layer color",
+                      tip = "The border round each key is its layer's colour." },
+                    { key = "showGroupColor", label = "Group color",
+                      tip = "A strip across the top of the key is its group's colour.\n" ..
+                            "A group with no colour of its own is given one from its name." },
+                    { key = "showArticulationColor", label = "Articulation color",
+                      tip = "A strip along the bottom of the key is the articulation's own colour.\n" ..
+                            "Only has an effect on a map that uses articulation colours." },
+                }) do
+                    local on = settings["keyboardTrigger_" .. each.key] ~= false
+                    if reaper.ImGui_Checkbox(ctx, each.label, on) then
+                        settings["keyboardTrigger_" .. each.key] = not on
+                        saveSettings()
+                    end
+                    setToolTipFunc(each.tip)
+                end
+
                 if reaper.ImGui_Checkbox(ctx, "Show group name", settings.keyboardTrigger_showGroupText) then
                     settings.keyboardTrigger_showGroupText = not settings.keyboardTrigger_showGroupText
                     saveSettings()
                 end
+
+                -- The name and the strip are now two separate things, so a group can have
+                -- its colour on the name, on the strip, or on both.
+                reaper.ImGui_Indent(ctx)
+                    -- Nothing to say while the name is not shown, and nothing to say it
+                    -- with while the group's colour is not being used: this settles where
+                    -- a group's colour goes, not whether the key carries one.
+                    local canName = settings.keyboardTrigger_showGroupText
+                        and settings.keyboardTrigger_showGroupColor ~= false
+                    if not canName then reaper.ImGui_BeginDisabled(ctx) end
+                    local namedInColor = settings.keyboardTrigger_groupNameUsesGroupColor ~= false
+                    if reaper.ImGui_Checkbox(ctx, "Group name use group color", namedInColor) then
+                        settings.keyboardTrigger_groupNameUsesGroupColor = not namedInColor
+                        saveSettings()
+                    end
+                    setToolTipFunc("The group's name is written in the group's colour.\n" ..
+                        "Off, it is written in the same colour as the articulation's name.\n" ..
+                        "Needs Group color: with that off, no group colour is drawn at all.")
+                    if not canName then reaper.ImGui_EndDisabled(ctx) end
+                reaper.ImGui_Unindent(ctx)
 
 
                 if reaper.ImGui_Checkbox(ctx, "Passthrough keys that don't have articulations", settings.keyboardTrigger_passthroughKeys) then
@@ -496,8 +594,12 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
             reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonActive(), trackColor)
             --reaper.ImGui_Text(ctx, tostring(trackName))
             if reaper.ImGui_Button(ctx,trackName) then 
-                local val = reaper.TrackFX_GetFloatingWindow(track, fxNumber)
-                reaper.TrackFX_Show(track, fxNumber, not val and 3 or 2)
+                -- Nothing to show on a track whose articulations are an Instrument X
+                -- track's: there is no script on it to open.
+                if fxNumber then
+                    local val = reaper.TrackFX_GetFloatingWindow(track, fxNumber)
+                    reaper.TrackFX_Show(track, fxNumber, not val and 3 or 2)
+                end
             end
             reaper.ImGui_PopStyleColor(ctx,4)
 
@@ -596,22 +698,83 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
         --reaper.ImGui_PopFont(ctx)
         
         
-        posY = posY + 36--buttonHeight / 2 --+ 8
+        posY = posY + underMenu
 
         
         
         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Border(), colorDarkGrey)
         reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FrameBorderSize(), 1)
         -- Evaluate the JSFX slider value
-        if track and fxNumber then
+        --
+        -- A script's articulations, or the Instrument X track this one is linked to:
+        -- either way there is something to draw. A track with neither has an empty table
+        -- and draws nothing, which is what it did when only a script could fill this.
+        if track and (fxNumber or (triggerTables and #triggerTables > 0)) then
             --selectedArticulationIdx, minval, maxval = reaper.TrackFX_GetParam(track, fxNumber, 0) -- 0 is the parameter index, 0 is the parameter value
 
             
             local nextRow = false
             local counter = 1
             finish = false 
+
+            -- The keys whose layer the arrangement is showing, for what the script is
+            -- set to right now. A key on a hidden layer reads as a key with nothing on
+            -- it: the key is still there on the keyboard, it just has nothing to send.
+            --
+            -- The same question the List Overview and the web surface ask, asked in the
+            -- one place all three share.
+            local visibleKeys = triggerTableKeys or {}
+            if triggerTableLayers then
+                local shown = dynamic_layers.visibleFor(
+                    triggerTableLayers, artSelected, articulationLayerInfo)
+                visibleKeys = {}
+                -- Built from the articulations rather than from the one-entry-per-key
+                -- table the script hands over.
+                --
+                -- Two faces of one layer share their keys -- that is what joining them
+                -- means, and what Auto fill lays out -- but that table keeps only the last
+                -- articulation written to a key. Asked of it, a key shared by two faces
+                -- answered with whichever face was written last, so the other face's
+                -- articulations were on no key at all: half a map missing, and nothing on
+                -- the keyboard to say why.
+                --
+                -- In layer order, so a key that really is on two showing layers at once --
+                -- which the Creator marks red -- answers with the same one every frame
+                -- rather than flickering between them.
+                local numbers = {}
+                for number in pairs(triggerTableLayers) do numbers[#numbers + 1] = number end
+                table.sort(numbers)
+                for _, number in ipairs(numbers) do
+                    for _, art in ipairs(triggerTableLayers[number] or {}) do
+                        local keyName = art.trigger
+                        -- A layer the arrangement says nothing about is shown, as a key
+                        -- with no layer of its own has always been.
+                        if keyName and keyName ~= "" and keyName ~= "nil"
+                            and shown[art.layer] ~= false then
+                            visibleKeys[keyName] = art
+                        end
+                    end
+                end
+            end
+
+            -- Read as "not false": all of these are on by default, so settings written
+            -- before they existed read as on. Asked once a frame rather than per key.
+            local showLayerColor = settings.keyboardTrigger_showLayerColor ~= false
+            local showGroupColor = settings.keyboardTrigger_showGroupColor ~= false
+            local showArtColor = settings.keyboardTrigger_showArticulationColor ~= false
+            local groupNameInColor = settings.keyboardTrigger_groupNameUsesGroupColor ~= false
+            local showKeyIcons = settings.keyboardTrigger_showIcons ~= false
+                and articulation_icons.available()
+            -- The key's own corners, so anything drawn on it follows them.
+            local keyRounding = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_FrameRounding())
+
             for r, row in ipairs(allRows) do
                 for k, key in ipairs(row) do
+                    -- Whether the keyboard has this key down: asked of the label on it and
+                    -- of the place it sits, since the two agree only on letters and digits.
+                    local physicalKey = imguiKeyAt[r] and imguiKeyAt[r][k]
+                    local keyIsDown = keyname_pressed[key] == true
+                        or (physicalKey ~= nil and keyname_pressed[physicalKey] == true)
                     reaper.ImGui_SetCursorPos(ctx, posX, posY)
                     -- currentFont = reaper.ImGui_GetFont(ctx)
                     -- currentFont.FontSize = font_size
@@ -628,21 +791,44 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
                         end
                     else
 
-                        if triggerTableKeys[key] then
-                            if #triggerTableKeys[key].group > 0 and lol then
-                                buttonTitle = triggerTableKeys[key].group ..
+                        if visibleKeys[key] then
+                            if #visibleKeys[key].group > 0 and lol then
+                                buttonTitle = visibleKeys[key].group ..
                                 ":\n" ..
-                                triggerTableKeys[key].title:gsub("+ ", "+"):gsub(" ", "\n")                                                    -- .. " " .. colorGradient
+                                visibleKeys[key].title:gsub("+ ", "+"):gsub(" ", "\n")                                                    -- .. " " .. colorGradient
                             else
-                                buttonTitle = triggerTableKeys[key].title--:gsub("+ ", "+"):gsub(" ", "\n")                                      -- .. " " .. colorGradient
+                                buttonTitle = visibleKeys[key].title--:gsub("+ ", "+"):gsub(" ", "\n")                                      -- .. " " .. colorGradient
                             end
-                            if triggerTableKeys[key].live then 
-                                buttonTitle = buttonTitle .. " [T]"
+                            if visibleKeys[key].live then 
+                                -- The same name a note carries for it, rather than a mark
+                                -- of its own: one thing, called one thing, everywhere.
+                                buttonTitle = live_articulations.nameOnNote(buttonTitle) or buttonTitle
                             end
                             colorTitle = buttonTitle
-                            isSelected = not triggerTableKeys[key].live and triggerTableKeys[key].artInLayer == artSelected[triggerTableKeys[key].layer] or keyname_pressed[key]
+                            -- A key that carries its own answer gives it, and one from a
+                            -- script is compared against what its layer has chosen.
+                            -- Instrument X's articulations are the first kind: a note
+                            -- holds any number of them at once, so there is no one chosen
+                            -- key for the layer to name. Such a key always has a true or
+                            -- a false here, so a nil still means "ask the layer".
+                            if visibleKeys[key].on ~= nil then
+                                isSelected = visibleKeys[key].on or keyIsDown
+                            else
+                                isSelected = not visibleKeys[key].live and visibleKeys[key].artInLayer == artSelected[visibleKeys[key].layer] or keyIsDown
+                            end
                             color = buttenSelectedColor(isSelected) -- 0x222222FF or 0
                             textColor = 0xFFFFFFFF
+
+                            -- The three colours a key can carry are drawn on it rather
+                            -- than filling it: the layer is the border, the articulation a
+                            -- strip along the bottom, and the group the name at the top or,
+                            -- where that name is not shown, a strip there. Filling the key
+                            -- with the articulation's colour left nothing to say which
+                            -- layer it was on, and the chosen key read as one colour among
+                            -- many rather than as the chosen one.
+                            --
+                            -- Which is why the fill is still the plain selected colour:
+                            -- that is what says which articulation the script is on.
                         else
                             buttonTitle = " "
                             color = 0x00000040
@@ -660,14 +846,14 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
                     buttonSizeW = buttonWidth - buttonSpacer
                     buttonSizeH = buttonHeight - buttonSpacer
 
-                    -- if triggerTableKeys[key].title  or key == "K" or key == "<"   or key == "J" or key == "I"  or key == "0" or key == "+" or key == "-" then
+                    -- if visibleKeys[key].title  or key == "K" or key == "<"   or key == "J" or key == "I"  or key == "0" or key == "+" or key == "-" then
                     function clickingArticulation(liveArticulationOff)
                         if edit_keyboard_layout then
                             edit_key_row = r
                             edit_key_index = k
                         else
-                            if triggerTableKeys[key] then
-                                changeArticulation(triggerTableKeys[key], triggerTableKeys[key].articulation, focusIsOn, nil, liveArticulationOff)
+                            if visibleKeys[key] then
+                                changeArticulation(visibleKeys[key], visibleKeys[key].articulation, focusIsOn, nil, liveArticulationOff)
                                 finish = true                                
                                 reaper.SetExtState(contextName, "lastClickedArticulation", buttonTitle, true)                            
                             end
@@ -678,26 +864,31 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
                         clickingArticulation(true)
                     end
                     --liveArticulationOff
-                    if triggerTableKeys[key] and reaper.ImGui_IsItemHovered(ctx) then
+                    if visibleKeys[key] and reaper.ImGui_IsItemHovered(ctx) then
                         local edited = reaper.ImGui_IsItemActivated( ctx )
                         if edited then 
                             clickingArticulation()
                         end
                     end
-                    if (not resetNeeded and not edit_keyboard_layout and triggerTableKeys[key]) then 
+                    if (not resetNeeded and not edit_keyboard_layout and visibleKeys[key]) then 
                         --if (retval and (imgui_key_pressed and key == imgui_key_pressed)) or (imgui_key_released and key == imgui_key_released) then
-                        if keyname_pressed[key] and not keyname_pressed_send[key] then 
-                            --if not last_imgui_key_pressed or last_imgui_key_pressed ~= imgui_key_pressed then 
-                                -- we ensure to not keep sending the message. 
-                                --last_imgui_key_pressed = imgui_key_pressed
-                                -- ensure to only send down and up on live articulations                                
-                                clickingArticulation()
-                            --end
+                        -- Sent once while the key is held, rather than every frame it is
+                        -- down.
+                        if keyIsDown and not keyname_pressed_send[key] then 
+                            clickingArticulation()
                             keyname_pressed_send[key] = true
                         end
-                        if triggerTableKeys[key].live and keyname_pressed_send[key] and not keyname_pressed[key] then 
-                            -- ensure to only send down and up on live articulations                                
-                            clickingArticulation(true)                            
+                        -- Let go, and the key is ready to be pressed again.
+                        --
+                        -- Only a live articulation sends anything as the key comes up -- the
+                        -- note it is holding has to stop -- but every key has to be
+                        -- forgotten here. Forgetting only the live ones meant an ordinary
+                        -- articulation was sent the first time its key was pressed and
+                        -- never again, for as long as the surface stayed open.
+                        if keyname_pressed_send[key] and not keyIsDown then 
+                            if visibleKeys[key].live then
+                                clickingArticulation(true)
+                            end
                             keyname_pressed_send[key] = false
                         end
                     end
@@ -708,13 +899,32 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
 
                     btnX1, btnY1 = reaper.ImGui_GetItemRectMin(ctx)
                     btnW, btnH = reaper.ImGui_GetItemRectSize(ctx)
+                    -- The key itself, before the inset the text wrapping wants: the marks
+                    -- below are drawn on the key, not inside the text's margins.
+                    local keyX, keyY, keyW, keyH = btnX1, btnY1, btnW, btnH
                     btnX1 = btnX1 + 8
                     btnW = btnW - 16
                     
+                    -- The icon sits above the name, centred, rather than before it: a key
+                    -- is nearly square and has room above the text, where the List
+                    -- Overview's row has room beside it.
+                    local iconName = showKeyIcons and visibleKeys[key] and visibleKeys[key].icon
+                    local hasKeyIcon = type(iconName) == "string" and articulation_icons.has(iconName)
+                    local keyIconHeight = 0
+                    if hasKeyIcon then
+                        -- Against the key rather than against the text: the key is what the
+                        -- Size slider sets, and an icon that stayed the same while the keys
+                        -- grew ended up a speck on a big keyboard. The 0.14 is what the old
+                        -- sum worked out to at the defaults, so a surface already set up
+                        -- looks as it did.
+                        keyIconHeight = math.ceil(buttonHeight * 0.14
+                            * (settings.keyboardTrigger_iconSize or 150) / 100)
+                    end
+
                     reaper.ImGui_PushFont(ctx, font, settings.keyboardTrigger_textSize)
                     local btnGroupTextW = 0
                     local btnGroupTextH = 0
-                    local groupText = triggerTableKeys[key] and triggerTableKeys[key].group or ""
+                    local groupText = visibleKeys[key] and visibleKeys[key].group or ""
                     if settings.keyboardTrigger_showGroupText then 
                         if groupText ~= "" then 
                             groupText = groupText .. ":"
@@ -724,18 +934,76 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
                     local btnTextW, btnTextH = reaper.ImGui_CalcTextSize(ctx, buttonTitle, 0, 0, nil, btnW)
                     reaper.ImGui_PopFont(ctx)
                     
+                    -- The icon is part of what is centred, so adding one moves the text
+                    -- down rather than landing on top of it.
+                    local blockTop = btnY1 + btnH/2 - (btnTextH + btnGroupTextH + keyIconHeight) / 2
+
+                    -- A group's colour, where the map gives the group one: on the group's
+                    -- own name, which is the thing it names. A group always has a colour --
+                    -- worked out from its name where nobody chose one -- so this is asked of
+                    -- the group rather than of the row.
+                    local groupColor
+                    if showGroupColor and visibleKeys[key] then
+                        groupColor = articulation_colors.rgba(
+                            articulation_colors.forGroup(visibleKeys[key].group,
+                                visibleKeys[key].groupColor), 1)
+                    end
+
+                    -- The marks, drawn on the key and under everything written on it: the
+                    -- articulation along the bottom, the group across the top where its
+                    -- name is not shown to carry it, and the layer as the border around the
+                    -- lot. A strip is a marker; the name and the icon are what the key is
+                    -- read by, so on a small key, where the text reaches the edges, it is
+                    -- the strip that goes behind.
+                    if visibleKeys[key] then
+                        -- Thin, and at least two pixels: a strip is a marker beside the
+                        -- name, not a thing to read, and it has to read as a strip at any
+                        -- key size.
+                        local strip = math.max(2, math.floor(keyH * 0.08))
+
+                        local artColor = showArtColor
+                            and articulation_colors.rgba(visibleKeys[key].color, 1)
+                        if artColor then
+                            reaper.ImGui_DrawList_AddRectFilled(draw_list,
+                                keyX, keyY + keyH - strip, keyX + keyW, keyY + keyH, artColor,
+                                keyRounding, reaper.ImGui_DrawFlags_RoundCornersBottom())
+                        end
+
+                        -- Beside the name rather than instead of it: the two are separate
+                        -- switches now, so a group can be said by its name, by this, or by
+                        -- both.
+                        if groupColor then
+                            reaper.ImGui_DrawList_AddRectFilled(draw_list,
+                                keyX, keyY, keyX + keyW, keyY + strip, groupColor,
+                                keyRounding, reaper.ImGui_DrawFlags_RoundCornersTop())
+                        end
+
+                        local layerColor = showLayerColor and visibleKeys[key].layerColor
+                        if layerColor then
+                            reaper.ImGui_DrawList_AddRect(draw_list,
+                                keyX, keyY, keyX + keyW, keyY + keyH, layerColor,
+                                keyRounding, nil, 2)
+                        end
+                    end
+
+                    if hasKeyIcon then
+                        articulation_icons.draw(draw_list, iconName,
+                            btnX1 + btnW/2 - articulation_icons.widthFor(keyIconHeight) / 2,
+                            blockTop, keyIconHeight, textColor)
+                    end
+
                     if settings.keyboardTrigger_showGroupText then 
                         reaper.ImGui_DrawList_AddTextEx(draw_list, font, settings.keyboardTrigger_textSize, 
                         btnX1 + btnW/2 - btnGroupTextW/2, 
-                        btnY1 + btnH/2 - (btnTextH + btnGroupTextH) / 2, 
-                        textColor, groupText, btnW) 
+                        blockTop + keyIconHeight, 
+                        (groupNameInColor and groupColor) or textColor, groupText, btnW) 
                     end
                     
                     reaper.ImGui_DrawList_AddTextEx(draw_list, font, settings.keyboardTrigger_textSize, 
                       btnX1 + btnW/2 - btnTextW/2, 
-                      btnY1 + btnH/2 - (btnTextH + btnGroupTextH) / 2  + btnGroupTextH, 
+                      blockTop + keyIconHeight + btnGroupTextH, 
                       textColor, buttonTitle, btnW) 
-                    
+
                     reaper.ImGui_PopFont(ctx)
                     reaper.ImGui_PopStyleColor(ctx, 3)
                     
@@ -750,7 +1018,7 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
                     if resetNeeded or edit_keyboard_layout then
                         
                     else
-                        if (triggerTableKeys[key]) then --or key == "<" then --or key == "K" then
+                        if (visibleKeys[key]) then --or key == "<" then --or key == "K" then
                             textColor = 0x444444FF
                         else
                             -- reaper.ImGui_SetCursorPos(ctx,posX+ buttonWidth/2 - textWidth/2 -4,posY + buttonHeight / 2 - textHeight/2)
@@ -787,8 +1055,16 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
                 end
                 posY = posY + buttonHeight
             end
+            -- As the surface spells it, where the surface has this key: a press of "æ"
+            -- types the lower case and the surface is labelled "Æ", and asking whether the
+            -- key is one of ours has to find it under the label it was given -- or a key
+            -- the surface does use is passed on to REAPER as if it were spare.
             key = keyInput
-            
+            if not keyboardTableKeys[key] then
+                local other = key_presses.CASES[key] or key_presses.LOWER[key]
+                if other and keyboardTableKeys[other] then key = other end
+            end
+
             if settings.keyboardTrigger_passthroughKeys and (not settings.keyboardTrigger_passthroughKeys_only_non or not keyboardTableKeys[key]) then
                 if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_LeftArrow()) then
                     unicode_char = 1
@@ -871,7 +1147,7 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
                 end
             end
         end
-        reaper.ImGui_PopStyleVar(ctx, 2)
+        reaper.ImGui_PopStyleVar(ctx)
         reaper.ImGui_PopStyleColor(ctx)
         --reaper.ImGui_PopStyleColor(ctx)
         --[[
@@ -946,13 +1222,28 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
             reaper.ImGui_DrawList_AddRectFilled(draw_list, windowX, windowY, windowX + windowW, windowY + windowH, 0x000000FF & math.floor(0xFF / 100 * settings.keyboardTrigger_unfocus_dimming), nil, nil)
         end
         
-        modern_ui.bypassed_end(ctx)       
-        reaper.ImGui_End(ctx)
+        -- The Instrument X menu, if the Options menu asked for it. Here, at the end of the
+        -- window, because that is where it stands on its own: opened from inside the
+        -- Options menu it would belong to it and close when it did.
+        require("instrument_x_setup").imguiFrame(ctx)
+
+        modern_ui.bypassed_end(ctx)
         --if key == "<" then
         --    keep_open = not keep_open
         --    reaper.SetExtState(contextName, "keep_open", tostring(keep_open), true)
         --end
     end
+
+    -- Outside the window, both of them, because the window may not be open.
+    --
+    -- Rolled up into its title bar, Begin says there is nothing to draw and everything
+    -- between here and there is skipped -- but End pairs with Begin whatever it said, and
+    -- the transparency was pushed before Begin and so is still on the stack. Popped in
+    -- there with the border, as it used to be, a window somebody collapsed left one style
+    -- behind on every frame, and ImGui says so against a window of its own:
+    -- "In window Debug##Default: Missing PopStyleVar()".
+    reaper.ImGui_End(ctx)
+    reaper.ImGui_PopStyleVar(ctx)
     modern_ui.ending(ctx)
 end
 

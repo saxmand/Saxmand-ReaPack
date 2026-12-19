@@ -20,11 +20,6 @@ local export = {}
 -- The file it is written to.
 export.name = "Saxmand_Articulation - Live MIDI marker (input FX)"
 
--- What to look for in a track's FX list. REAPER reports an effect by its desc line, not
--- by its file name, and those differ here by the underscore -- so matching on the file
--- name found nothing, and the marker was neither recognised as already there nor ever
--- removed. The distinctive tail is common to both and cannot drift apart again.
-export.match = "Live MIDI marker (input FX)"
 export.gmem = "SaxmandArticulationLive"
 
 -- Kept in step with the reader the generator emits. Raise it when the layout changes, and
@@ -89,6 +84,22 @@ trk >= 0 ? gfx_printf("Articulation live MIDI marker - track %d", trk + 1)
          : gfx_drawstr(trk == -1 ? "Articulation live MIDI marker - master track"
                                  : "Articulation live MIDI marker - not on a track");
 ]]
+
+-- What to look for in a track's FX list.
+--
+-- REAPER reports an effect by its desc line, not by its file name, and those differ here
+-- by the underscore -- so matching on the file name found nothing, and the marker was
+-- neither recognised as already there nor ever removed.
+--
+-- Taken out of the desc itself rather than written again here, so the two cannot drift
+-- apart. It has to be the WHOLE desc: this is not the only live MIDI marker there is.
+-- IX Link ships one called "IX Link - Live MIDI marker (input FX)", and matching on the
+-- tail the two share meant finding IX Link's and calling it ours -- so a track carrying
+-- it never got ours, and, far worse, the sweep below deleted IX Link's input FX from any
+-- selected track that had no articulation script on it. Selecting such a track with the
+-- Background Server running was enough.
+export.match = export.source:match("desc:%s*(.-)%s*\n")
+assert(export.match and export.match ~= "", "the marker's desc line could not be read")
 
 -- Where the generated articulation scripts go, so the marker sits beside them.
 local function effectsFolder()
@@ -164,6 +175,8 @@ function export.indexOnTrack(track)
     local count = reaper.TrackFX_GetRecCount and reaper.TrackFX_GetRecCount(track) or 0
     for i = 0, count - 1 do
         local _, name = reaper.TrackFX_GetFXName(track, INPUT_FX + i)
+        -- The whole desc, so another plug-in whose name ends the same way is not
+        -- mistaken for this one and deleted.
         if name and name:find(export.match, 1, true) then return i end
     end
     return nil
@@ -183,18 +196,26 @@ function export.addToTrack(track)
     end)
 end
 
--- Whether the track carries an articulation script at all.
-local function hasArticulationScript(track)
+-- Whether anything on the track reads what the marker writes.
+--
+-- An articulation script does. So does "Live MIDI only", which is the other half of the
+-- marker and is how a track linked to Instrument X hears what is played in on it -- such a
+-- track has no script and never will, and taking the marker off it would leave the
+-- blocker letting nothing through at all.
+local function anythingReadsTheMarker(track)
     for fx = 0, reaper.TrackFX_GetCount(track) - 1 do
         local _, name = reaper.TrackFX_GetFXName(track, fx)
         if name and name:find("(Articulation Script)", 1, true) then return true end
     end
-    return false
+    -- Required here rather than at the top of the file: live_midi_only takes the name of
+    -- the shared memory from this module, so the two cannot both ask for each other as
+    -- they load.
+    return require("live_midi_only").indexOnTrack(track) ~= nil
 end
 
--- A track with no articulation script on it has nothing that reads the marker, so the
--- marker goes. Assigning a script takes care of the case where one is there but does not
--- want it; this is for the one left behind after a script was simply deleted.
+-- A track with nothing on it that reads the marker has no use for one, so the marker
+-- goes. Assigning a script takes care of the case where one is there but does not want
+-- it; this is for the one left behind after a script was simply deleted.
 --
 -- Only the selected tracks, which is where the user is working, and not on every pass.
 local lastSweep = 0
@@ -205,7 +226,7 @@ function export.sweepSelectedTracks()
 
     for i = 0, reaper.CountSelectedTracks(0) - 1 do
         local track = reaper.GetSelectedTrack(0, i)
-        if track and export.indexOnTrack(track) and not hasArticulationScript(track) then
+        if track and export.indexOnTrack(track) and not anythingReadsTheMarker(track) then
             export.removeFromTrack(track)
         end
     end

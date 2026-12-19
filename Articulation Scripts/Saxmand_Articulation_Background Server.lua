@@ -4,6 +4,17 @@ package.path = reaper.ImGui_GetBuiltinPath() .. '/?.lua'
 --local ImGui = require 'imgui' '0.9.3'
 
 local is_new_value, filename, sectionID, cmdID, mode, resolution, val, contextstr = reaper.get_action_context()
+
+-- The web surface's start button has to name an action to press, and REAPER settles the
+-- name of a script's action when the script is installed: a name written into the page is
+-- right on the machine it was taken from and nothing at all on the next, which is why the
+-- button did nothing. The script writes its own name down where the page can read it, and
+-- REAPER keeps it on disk, so it is still there when the script is not running -- which is
+-- the only time the button is on the surface.
+local ownCommandName = cmdID and reaper.ReverseNamedCommandLookup(cmdID)
+if ownCommandName and ownCommandName ~= "" then
+    reaper.SetExtState("articulationMapOnDevice", "startCommand", "_" .. ownCommandName, true)
+end
 -- Check where we load from
 local toolbarSet
 -- Function to set the toolbar icon state
@@ -76,7 +87,14 @@ sd_installed, plugin_installed = streamdeck.check()
 -- Load pathes
 require("pathes")
 
-readArticulationScript = require("read_articulation_script").readArticulationScript
+dynamic_layers = require("dynamic_layers")
+-- Which articulation a note's length calls for. The server only carries the switch for
+-- one track here; the choosing itself is the reader's and the engine's.
+auto_articulation = require("auto_articulation")
+-- And the part that notices there are recorded notes to ask about.
+auto_articulation_apply = require("auto_articulation_apply")
+articulation_reader = require("read_articulation_script")
+readArticulationScript = articulation_reader.readArticulationScript
 if not readArticulationScript then
     reaper.ShowConsoleMsg("Somethings wrong!")
     --return
@@ -111,40 +129,11 @@ convertProgramChangesToArticulations = live_articulations.convertProgramChangesT
 local reaper_sections = dofile(scriptPath .. "/Functions/Helpers/reaper_sections.lua")
 
 
-local defaultSettings = { 
-    listOverview_onlyShowOnMidiEditor = false,
-    listOverview_onlyShowWhenTheresAMap = false,
-    listOverview_showLayerText = true,
-    listOverview_showLayerTextWithSingleArticulation = true,
-    listOverview_organizeButtonsInGroupNames = true,
-    listOverview_showGroupNameAsHeader = true,
-    listOverview_size = 100,
-    listOverview_transparency = 20,
-    keyboardTrigger_size = 100,
-    keyboardTrigger_transparency = 30,
-    keyboardTrigger_textSize = 14,
-    keyboardTrigger_showGroupText = true,
-    keyboardTrigger_passthroughKeys = true,
-    keyboardTrigger_passthroughKeys_only_non = true,
-    keyboardTrigger_unfocus_dimming = 40,
-    show_tooltip_for_articaultion_buttons = true,
-    draw_delay_lines_on_piano_roll = false,
-    add_current_articulation_to_new_notes = true,
-    add_current_articulation_to_notes_without_articulations = true,
-    clicks_to_set_take_articulations = 1,
-
-    streamdeck_fontSize = 32,
-    streamdeck_borderWidth = 6,
-
-    converter_auto_convert = false,
-    converter_auto_open = false,
-    converter_close_when_applying = true,
-    converter_horizontal_layout = false,
-    converter_show_transpose_column = false,
-    converter_show_velocity_column  = false,
-    converter_fuzzy_threshold = 0.3,
-    converter_show_matching = true,
-}
+-- How the surfaces look, which is declared beside every other default the system has.
+-- The Creator and the browser draw a preview of these same surfaces and read it from
+-- there too, so there is one answer rather than two that have to agree.
+local default_settings = require("default_settings")
+local defaultSettings = default_settings.surface
 
 serverScriptPath = scriptPath  -- expose root path to loaded modules
 local articulationServerExtState = "articulationServerExtState"
@@ -168,7 +157,10 @@ elseif reaper.HasExtState("", "settings") then -- will delete later!!
     local settingsStr = reaper.GetExtState("","settings") 
     settings = json.decodeFromJson(settingsStr)
 else    
-    settings = defaultSettings
+    -- A copy, not the table itself. The back-compatibility pass below writes into
+    -- settings, and settings being the defaults would write into the defaults -- which
+    -- every other reader of this system, the preview included, would then be given.
+    settings = json.decodeFromJson(json.encodeToJson(defaultSettings))
     saveSettings()
 end
 
@@ -233,6 +225,10 @@ contextName = "Articulation_Scripts"
 function setupLocalSurface()
     firstFrame = true
     ctx = reaper.ImGui_CreateContext(contextName)
+    -- The icons are hung on the context, or ReaImGui lets go of them on a frame that
+    -- draws none and the next one that wants them makes them again. Said again on every
+    -- context this makes, since the old one's pictures went with it.
+    require("articulation_icons").useContext(ctx)
     -- font = reaper.ImGui_CreateFont('Arial', 30, reaper.ImGui_FontFlags_Bold())
     font = reaper.ImGui_CreateFont('Arial')
     fontFat = reaper.ImGui_CreateFont('Arial', reaper.ImGui_FontFlags_Bold())
@@ -325,10 +321,213 @@ local function settleArticulationText(take)
     end
 end
 
+-- The Instrument X link, mirrored from in here rather than from an always-on action of
+-- its own. Asked for only once a track is actually linked: the module polls a folder
+-- every 150 ms, which is not a thing to have running in a project that has never heard
+-- of Instrument X.
+--
+-- Whether any track is linked is a walk of the track list, so it is asked a couple of
+-- times a second rather than every frame; the answer only changes when somebody links
+-- or unlinks one.
+local instrument_x = require("instrument_x_service")
+local instrumentXAskedAt, instrumentXWanted, instrumentXFolderMissing = 0, false, false
+local INSTRUMENT_X_ASK_EVERY = 0.5
+
+local function mirrorInstrumentX()
+    local now = reaper.time_precise()
+    if now - instrumentXAskedAt >= INSTRUMENT_X_ASK_EVERY then
+        instrumentXAskedAt = now
+        local wanted = instrument_x.anyLinked()
+        if instrumentXWanted and not wanted then
+            -- The last one was unlinked: let the sessions go rather than leave them
+            -- holding tracks that are no longer anybody's.
+            instrument_x.shutdown()
+            instrumentXFolderMissing = false
+        end
+        instrumentXWanted = wanted
+    end
+    if not instrumentXWanted or instrumentXFolderMissing then return end
+    -- False means the link folder could not be reached. Asking again every frame would
+    -- be a message box every frame, so it is left alone until something links again.
+    if not instrument_x.tick() then instrumentXFolderMissing = true end
+end
+
+-- A linked track's articulations, in place of a script's
+--
+-- A track whose notes belong to Instrument X has no articulation script to read, so the
+-- trigger table the surfaces draw from is built out of what the link knows instead. Built
+-- on the same terms the script's is: once, when the track changes -- and again when the
+-- articulation list itself changes, which it does late, because the bridge only learns it
+-- once that track has been the current one in Instrument X.
+local instrument_x_articulations = require("instrument_x_articulations")
+local instrument_x_instrument = require("instrument_x_instrument")
+local instrumentXSignature, instrumentXCheckedAt, instrumentXWatchedAt = nil, 0, 0
+
+-- Whether the surfaces are showing Instrument X's articulations right now.
+local function instrumentXIsShowing()
+    return instrumentXSignature ~= nil
+end
+
+local function mirrorInstrumentXArticulations(theTrack, theFxName)
+    local now = reaper.time_precise()
+    local signature = (theTrack and not theFxName) and instrument_x_articulations.signature(theTrack) or nil
+
+    if signature ~= instrumentXSignature then
+        local wasShowing = instrumentXSignature ~= nil
+        instrumentXSignature = signature
+        instrument_x_articulations.forget()
+        if signature then
+            triggerTables, triggerTableLayers, triggerTableKeys, artSliders,
+                articulationNotFoundParam, delay_map, articulationLayerInfo =
+                    instrument_x_articulations.rowsFor(theTrack)
+            -- These three say what a script's sliders are set to, and there is no script.
+            -- Left as they were they would be the last track's answers, read against this
+            -- track's rows.
+            artSelected, layerCollabsed, groupCollabsed = {}, {}, {}
+        elseif wasShowing then
+            -- The link has gone while the track stayed: back to whatever the track really
+            -- has, which on a track with no script is nothing at all. Only then -- on any
+            -- other change the read above has already done it.
+            triggerTables, triggerTableLayers, triggerTableKeys, artSliders,
+                articulationNotFoundParam, delay_map, articulationLayerInfo =
+                    readArticulationScript(theTrack, theFxName)
+        end
+        instrumentXCheckedAt = now
+        return
+    end
+    if not signature then return end
+
+    -- Whether it is on is asked of the notes, which is the only place it is written. Not
+    -- every frame: the list itself does not move, and reading it is a walk through each
+    -- item's notation events.
+    if now - instrumentXCheckedAt >= 0.1 then
+        instrumentXCheckedAt = now
+        instrument_x_articulations.refresh(theTrack, triggerTables, now)
+    end
+
+    -- And a dummy instrument put on this track gets its blocker in front of it. Only a
+    -- linked track can have one, so this is the only place it needs asking, and twice a
+    -- second is often enough for something that follows the user picking an instrument
+    -- out of REAPER's own browser.
+    if now - instrumentXWatchedAt >= 0.5 then
+        instrumentXWatchedAt = now
+        instrument_x_instrument.watch(theTrack)
+    end
+end
+
+-- What the web surface is told about a linked track. The same four things the script
+-- branch below sends, with the one difference that there is no layer to switch: an
+-- Instrument X track has one list and it is always on show.
+-- The two things the web surface is told about its lines that the reader does not clear
+-- for itself: they were added here rather than there, so they are emptied here too. Left
+-- behind, a map that has gone would go on saying how wide the lines of the next one are.
+-- The web surface's layout, which belongs to the articulation script rather than to the
+-- device showing it: every track carrying that script is laid out the same way, and so is
+-- every device that opens one.
+--
+-- Which map that is, is read back off what has just been published rather than worked out
+-- again here. Whatever name the surface is showing is the name the layout is filed under,
+-- and that is true of a map, of an Instrument X track, and of a track with neither.
+--
+-- The page asks for a layout to be stored rather than storing it itself, because the page
+-- does not know which map its keys came from -- it is sent the name to write in its title,
+-- not a thing to file under. The ask is taken away as it is answered, so a layout set once
+-- is not filed again on every pass.
+local surface_layout = require("surface_layout")
+
+local function serveSurfaceLayout()
+    local mapName = reaper.GetExtState("articulationMapOnDevice", "mapName")
+    local key = surface_layout.keyFor(mapName)
+    local asked = reaper.GetExtState("articulationMapOnDevice", "surfaceLayoutSet")
+    if asked ~= "" then
+        reaper.DeleteExtState("articulationMapOnDevice", "surfaceLayoutSet", false)
+        -- "<key>|<layout>": which map the page was SHOWING when the switch was moved, and
+        -- what it was moved to. Filed under that rather than under whatever map this pass
+        -- is looking at, because the two differ exactly when it matters -- a track changed
+        -- while a finger was on the menu, or an ask that arrived a pass late, would
+        -- otherwise lay out the map that has just come in and leave the one that was
+        -- actually being set as it was.
+        --
+        -- A page from before this said only the layout, and a web address can be typed by
+        -- anything, so what comes back is read rather than trusted: a key is what keyFor
+        -- writes and nothing else, and anything else falls back to the map on screen.
+        local said, text = asked:match("^([^|]*)|(.*)$")
+        if said and surface_layout.isKey(said) then
+            surface_layout.storeKey(said, text)
+        else
+            surface_layout.storeKey(key, asked)
+        end
+    end
+    -- The key goes to the page so it has something to hand back. Written as the map's own
+    -- name would not do: it travels in a web address, where a space ends a word.
+    if reaper.GetExtState("articulationMapOnDevice", "surfaceLayoutKey") ~= key then
+        reaper.SetExtState("articulationMapOnDevice", "surfaceLayoutKey", key, false)
+    end
+    local stored = surface_layout.storedKey(key)
+    if reaper.GetExtState("articulationMapOnDevice", "surfaceLayout") ~= stored then
+        reaper.SetExtState("articulationMapOnDevice", "surfaceLayout", stored, false)
+    end
+end
+
+local function clearWebLineInfo()
+    reaper.SetExtState("articulationMapOnDevice", "maxPerGroup", "", false)
+    reaper.SetExtState("articulationMapOnDevice", "layerNames", "", false)
+end
+
+local function publishInstrumentXToWeb()
+    local articulations, styles = {}, {}
+    for _, art in ipairs(triggerTables or {}) do
+        articulations[#articulations + 1] = table.concat({
+            art.group, art.title, art.layer, art.sd or 0 }, ":")
+        styles[#styles + 1] = articulation_reader.webStyle(art)
+    end
+    articulation_reader.publishWebSurface(table.concat(articulations, ";"),
+        table.concat(styles, ";"), articulationLayerInfo and articulationLayerInfo[1]
+            and articulationLayerInfo[1].name or "Instrument X", settings)
+
+    reaper.SetExtState("articulationMapOnDevice", "visibleLayers", "1", false)
+    reaper.SetExtState("articulationMapOnDevice", "maxLayers", "1", false)
+    reaper.SetExtState("articulationMapOnDevice", "maxArticulations",
+        #(triggerTables or {}) .. ":" .. #(triggerTables or {}), false)
+    reaper.SetExtState("articulationMapOnDevice", "maxPerLayer",
+        tostring(#(triggerTables or {})), false)
+    -- A group at a time, for a surface laid out that way. One list and all of it on show,
+    -- so the lines are simply the groups in the order they come.
+    reaper.SetExtState("articulationMapOnDevice", "maxPerGroup",
+        table.concat(dynamic_layers.maxPerGroup({ triggerTables or {} },
+            articulationLayerInfo), ":"), false)
+    reaper.SetExtState("articulationMapOnDevice", "layerNames",
+        dynamic_layers.namesText({ triggerTables or {} }, articulationLayerInfo), false)
+    -- The page draws one chosen articulation and a note can carry several, so it is told
+    -- about the first of them. The List Overview and the Keyboard Trigger show them all.
+    local first = instrument_x_articulations.firstOn(triggerTables)
+    reaper.SetExtState("articulationMapOnDevice", "selectedArticulationIdx",
+        first and tostring(first.programChange) or "", false)
+end
+
+-- The web surface's track arrows
+--
+-- REAPER has already moved the selection by the time this is read: the action and this
+-- word about it travel in one request. What is left is to make that track the one every
+-- surface is showing, which is not something REAPER does by itself here -- it reads the
+-- selection off its own window, and only while that window has the focus, and a surface
+-- on a phone means it has not. Nothing is forced on the next read: the track is handed to
+-- the module that answers that question, which also puts REAPER's cursor on the track
+-- panel, so the answer is the same whichever way it comes to be asked.
+local function followSelectedTrackIfAsked()
+    if reaper.GetExtState("articulationMap", "followSelectedTrack") ~= "1" then return end
+    reaper.DeleteExtState("articulationMap", "followSelectedTrack", false)
+    local selected = reaper.GetSelectedTrack(0, 0)
+    -- The step ran into the end of the track list, or there are no tracks at all.
+    if not selected then return end
+    track_depending_on_selection.focusOnTrack(selected)
+end
+
 local function loop()
     low_latency_pdc.update()
     -- A live MIDI marker left on a track whose articulation script has gone.
     require("live_midi_marker").sweepSelectedTracks()
+    mirrorInstrumentX()
 
     state            = reaper.JS_Mouse_GetState(-1)
     isShiftPressed   = (state & 0x08) ~= 0
@@ -374,6 +573,8 @@ local function loop()
     end
     
     
+    followSelectedTrackIfAsked()
+
     --if not isMouseDown then -- we only update on mouse release, in case we a dragging a region around
         track, section_id, fxName, fxNumber, item, take, midi_editor, focusIsOn, focusHwnd = track_depending_on_selection.trackDependingOnSelection()
     --end
@@ -486,11 +687,31 @@ local function loop()
     end
 
     --reaper.StuffMIDIMessage(0, 0xF0, msgBytes)
-    
+
+    -- After the read above, which has just put a script's table in place (or an empty one
+    -- for a track with no script): a linked track's articulations go in its stead.
+    mirrorInstrumentXArticulations(track, fxName)
+
     fx_is_bypassed = (track and fxNumber) and not reaper.TrackFX_GetEnabled(track, fxNumber) or false
     reaper.SetExtState("articulationMapOnDevice", "fx_is_bypassed", fx_is_bypassed and "1" or "0", false)
     
     if track and triggerTables then
+        -- A recording, or notes dropped in from retrospective MIDI, each note given the
+        -- articulation its own length calls for. Asked every pass: it is a count of the
+        -- track's items until one of them is new, and does nothing at all until then.
+        auto_articulation_apply.watch(track, triggerTables,
+            function(articulation, layer)
+                return change_articulation.nameWithArticulation(
+                    track, artSliders, articulationLayerInfo, layer, articulation)
+            end,
+            auto_articulation.runs(auto_articulation.storedOn(),
+                (instrumentSettings or {}).autoArticulation ~= false,
+                auto_articulation.trackSetting(track))
+            -- Never on a linked track. Its articulations belong to Instrument X and are
+            -- written as notation rather than as note text, so naming a note for one of
+            -- them here would write something nothing reads.
+            and not instrumentXIsShowing())
+
         if fxNumber then
             local enableFxVal = reaper.GetExtState("articulationMapOnDevice", "enable_fx")
             if enableFxVal == "1" then
@@ -534,6 +755,44 @@ local function loop()
                 --reaper.ShowConsoleMsg(selectedArticulationsInLayersText .. "\n")
                 reaper.SetExtState("articulationMapOnDevice", "selectedArticulationIdx", selectedArticulationsInLayersText, false)
             end
+
+            -- Which layers the arrangement is letting through, for the web surface to
+            -- draw by: the same question the keyboard trigger and the List Overview ask,
+            -- asked here because only the server knows what the script is set to from one
+            -- moment to the next. A few bytes, so it goes every loop like the rest.
+            reaper.SetExtState("articulationMapOnDevice", "visibleLayers",
+                dynamic_layers.visibleText(triggerTableLayers, artSelected, articulationLayerInfo),
+                false)
+            -- And the most that can ever be on show at once, which a surface laying out a
+            -- row or a column per layer has to know before it can size anything. Only the
+            -- script can say it: which layers are two faces of one thing is in the names
+            -- it carries, not in what the page is sent.
+            reaper.SetExtState("articulationMapOnDevice", "maxLayers",
+                tostring(dynamic_layers.maxShown(triggerTableLayers, articulationLayerInfo)),
+                false)
+            -- And how many keys that is: the most that can be on show at once, and the
+            -- most any one line of them can hold. A surface told to keep its keys the
+            -- same size as the layers come and go is sized from these.
+            local maxKeys, widestLayer =
+                dynamic_layers.maxArticulations(triggerTableLayers, articulationLayerInfo)
+            reaper.SetExtState("articulationMapOnDevice", "maxArticulations",
+                maxKeys .. ":" .. widestLayer, false)
+            -- And line by line, for a surface that gives a layer rows or columns of its
+            -- own: how many rows a line needs cannot be worked out from a total.
+            reaper.SetExtState("articulationMapOnDevice", "maxPerLayer",
+                table.concat(dynamic_layers.maxPerLayer(triggerTableLayers,
+                    articulationLayerInfo), ":"), false)
+            -- And the same again a group at a time, for a surface that gives each group a
+            -- line rather than each layer. Counted here for the same reason: which layers
+            -- are two faces of one thing is in the names the script carries.
+            reaper.SetExtState("articulationMapOnDevice", "maxPerGroup",
+                table.concat(dynamic_layers.maxPerGroup(triggerTableLayers,
+                    articulationLayerInfo), ":"), false)
+            -- What the layers are called, for a surface that writes the name beside the
+            -- line. The page is told the group of every articulation already; the layer's
+            -- name is the script's, and nothing else on the page carries it.
+            reaper.SetExtState("articulationMapOnDevice", "layerNames",
+                dynamic_layers.namesText(triggerTableLayers, articulationLayerInfo), false)
             
             
             
@@ -554,12 +813,19 @@ local function loop()
             end
 
             --selectedArticulationIdx, minval, maxval = reaper.TrackFX_GetParam(track, fxNumber, 0) -- 0 is the parameter index, 0 is the parameter value
+        elseif instrumentXIsShowing() then
+            publishInstrumentXToWeb()
         end
     else
         reaper.SetExtState("articulationMapOnDevice", "trackName", "", false)
-        reaper.SetExtState("articulationMapOnDevice", "articulations", "", false)
-        reaper.SetExtState("articulationMapOnDevice", "mapName", "", false)
+        articulation_reader.clearWebSurface()
+        clearWebLineInfo()
     end
+
+    -- After the publishing above, whichever branch did it: the name the layout is filed
+    -- under is the one that has just been written, and a track with nothing on it has a
+    -- layout of its own too.
+    serveSurfaceLayout()
 
  
     
@@ -579,7 +845,10 @@ local function loop()
     if not track then trackName = "[No Track]"; triggerTableLayers = {} end
 
     local listOverview_command_state = reaper.GetToggleCommandState(listOverview_command_id) == 1
-    if listOverview_command_state and (not settings.listOverview_onlyShowWhenTheresAMap or fxNumber) then
+    -- A linked track counts as having something to show: its articulations are
+    -- Instrument X's rather than a map's, but they are there.
+    if listOverview_command_state and (not settings.listOverview_onlyShowWhenTheresAMap
+            or fxNumber or instrumentXIsShowing()) then
         if midi_editor or not settings.listOverview_onlyShowOnMidiEditor then
 
             local windowIsFocused, closeWindow = listOverviewSurface(focusIsOn, false) -- show the list overview
@@ -634,7 +903,9 @@ local function loop()
         local keyboardTrigger_command_state = reaper.GetToggleCommandState(keyboardTrigger_command_id) == 1
         --if not last_listOverview_command_state then last_listOverview_command_state = listOverview_command_state end 
         if keyboardTrigger_command_state then
-            if fxNumber then
+            -- Or a linked track, whose articulations come from Instrument X instead of
+            -- from a script on the track.
+            if fxNumber or instrumentXIsShowing() then
                 keyboardTriggerSurface(focusIsOn, focusHwnd)
             --else
                 --local keyboardTrigger_command_state = reaper.GetToggleCommandState(keyboardTrigger_command_id) == 1
@@ -751,9 +1022,13 @@ toolbarSet = true
 reaper.defer(loop)
 
 local function exit()
+    -- The link's sessions hold tracks and write a heartbeat; nothing else will let them
+    -- go once this stops deferring.
+    instrument_x.shutdown()
     if engine then engine:destroy() end
     reaper.SetExtState("articulationMapOnDevice", "trackName", "", false)
-    reaper.SetExtState("articulationMapOnDevice", "articulations", "", false)
+    articulation_reader.clearWebSurface()
+    clearWebLineInfo()
     reaper.SetExtState("articulationMap", "running", "0", true)
     setToolbarState(false)
 end

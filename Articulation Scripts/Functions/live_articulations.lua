@@ -18,12 +18,94 @@
 
 -- For visible(), which says which layers the dynamic-layer rules leave on show.
 local dynamic_layers = require("dynamic_layers")
+-- For which columns are Note columns and which are CC columns, which is the one place
+-- that answers it.
+local features = require("features")
 
 local export = {}
+
+-- A live articulation named on a note is written with this in front of it.
+--
+-- It is not one of the layers: it has no slider, and no place in the list of layer parts
+-- the rest of the name is made of. Without something to tell it apart, a name read back
+-- out of a note would be looked for among the layers' articulations and found nowhere --
+-- and a layer that happens to have an articulation of the same name would claim it.
+export.prefix = "LT: "
+
+-- The name as it goes onto a note.
+function export.nameOnNote(articulation)
+    if type(articulation) ~= "string" or articulation == "" then return nil end
+    return export.prefix .. articulation
+end
+
+-- The live articulation one part of a note's text names, or nil when that part is not
+-- one of these at all.
+function export.nameFromNote(part)
+    if type(part) ~= "string" then return nil end
+    if part:sub(1, #export.prefix) ~= export.prefix then return nil end
+    local name = part:sub(#export.prefix + 1)
+    if name == "" then return nil end
+    return name
+end
+
+-- The MIDI a live articulation sends, as a list of {status, data1, data2}.
+--
+-- Read off the row's own columns, so the same question has the same answer wherever it is
+-- asked: on a track, in the Creator, and in the script the generator writes.
+--
+-- Every CC column that has a value, then every Note column that has one, each in column
+-- order. The order used to be whatever pairs() handed back, which in Lua 5.4 differs from
+-- one run to the next, so a live articulation that sets a CC and plays a note sent them
+-- in either order.
+function export.triggers(art)
+    local ccs, notes = {}, {}
+    if type(art) ~= "table" then return {} end
+
+    for key, value in pairs(art) do
+        if value ~= nil and value ~= "" then
+            local ccNumber = features.numberIn(key, "CC")
+            local noteNumber = features.numberIn(key, "Note")
+            if ccNumber then
+                local amount = tonumber(value)
+                if amount then
+                    ccs[#ccs + 1] = { at = ccNumber, msg = { 0xB0, ccNumber, amount } }
+                end
+            elseif noteNumber then
+                local note = tonumber(value)
+                if note then
+                    -- 127 when the column carries no velocity, which is what a Note column
+                    -- with its velocity box turned off means.
+                    local velocity = tonumber(art[key .. "Velocity"]) or 127
+                    notes[#notes + 1] = { at = noteNumber, msg = { 0x90, note, velocity } }
+                end
+            end
+        end
+    end
+
+    table.sort(ccs, function(a, b) return a.at < b.at end)
+    table.sort(notes, function(a, b) return a.at < b.at end)
+
+    local triggers = {}
+    for _, entry in ipairs(ccs) do triggers[#triggers + 1] = entry.msg end
+    for _, entry in ipairs(notes) do triggers[#triggers + 1] = entry.msg end
+    return triggers
+end
 
 -- (1) Build a lookup table of {channel, bank, program} for every articulation in every layer
 -- of the currently read articulation script (triggerTableLayers, as returned by
 -- readArticulationScript).
+-- One place for the encoding, so the program change a live articulation sends on its own
+-- carries the same thing as the one a layer sends.
+local function encode(layer, artIndex)
+    return {
+        channel = layer,
+        bank = math.floor(artIndex / 128),
+        program = artIndex % 128,
+        layer = layer,
+        artIndex = artIndex,
+    }
+end
+
 function export.buildArticulationMidiMap(triggerTableLayers)
     local byLayer = {}
     local byArticulation = {}
@@ -32,14 +114,8 @@ function export.buildArticulationMidiMap(triggerTableLayers)
         local indexed = {}
         for i, art in ipairs(artList) do
             local artIndex = i - 1
-            local entry = {
-                channel = layer,
-                bank = math.floor(artIndex / 128),
-                program = artIndex % 128,
-                layer = layer,
-                artIndex = artIndex,
-                articulation = art.articulation,
-            }
+            local entry = encode(layer, artIndex)
+            entry.articulation = art.articulation
             indexed[artIndex] = entry
             byArticulation[art.articulation] = entry
         end
@@ -85,6 +161,22 @@ function export.sendArticulationProgramChanges(track, artSliders, midiMap, chang
             end
         end
     end
+end
+
+-- (2b) The program change for one live articulation, by itself.
+--
+-- A live articulation has no slider to read, so sendArticulationProgramChanges has nothing
+-- to say about it: what identifies it is where it sits in the live layer, which is on the
+-- entry itself. Sent before the trigger, so in a recording it lands at or before the note
+-- the trigger plays -- which is how the note it belongs to is found again afterwards.
+function export.sendLiveTriggerProgramChange(art, mode)
+    if type(art) ~= "table" then return false end
+    local layer, artIndex = art.layer, art.artIndex
+    if type(layer) ~= "number" or type(artIndex) ~= "number" then return false end
+    if layer < 1 or layer > 16 or artIndex < 0 then return false end
+    local entry = encode(layer, artIndex)
+    sendPair(mode or 0, entry.channel, entry.bank, entry.program)
+    return true
 end
 
 -- returns the last item in a list sorted ascending by ppqpos whose ppqpos <= ppqpos
@@ -180,12 +272,50 @@ function export.convertProgramChangesToArticulations(take)
     end
 
     local layerNumbers = {}
+    local liveLayers = {}
     for layer, layerArts in pairs(triggerTableLayers) do
-        if layerArts[1] and not layerArts[1].live then
-            table.insert(layerNumbers, layer)
+        if layerArts[1] then
+            if layerArts[1].live then
+                table.insert(liveLayers, layer)
+            else
+                table.insert(layerNumbers, layer)
+            end
         end
     end
     table.sort(layerNumbers)
+    table.sort(liveLayers)
+
+    -- A live articulation is momentary. A layer's choice stands until the next change, so
+    -- every note after it is named for it; a live articulation is played at one moment and
+    -- names the note it was played with, and nothing after that.
+    --
+    -- How close that has to be: the program change and the trigger go out together, so
+    -- the window only has to cover the gap a recording puts between them. A 32nd note is
+    -- far wider than that and far narrower than the distance to a note it was not meant
+    -- for. Where the take will not say what a quarter note is, the fallback is a 32nd at
+    -- REAPER's usual 960 ticks.
+    local function liveWindow()
+        local atZero = reaper.MIDI_GetPPQPosFromProjQN(take, 0)
+        local atOne = reaper.MIDI_GetPPQPosFromProjQN(take, 1)
+        local quarter = (tonumber(atOne) or 0) - (tonumber(atZero) or 0)
+        if quarter <= 0 then return 120 end
+        return quarter / 8
+    end
+    local window = liveWindow()
+
+    -- The nearest live articulation to a note, where one was played close enough to it.
+    local function liveNameFor(notePpqpos)
+        local nearest, closest
+        for _, layer in ipairs(liveLayers) do
+            for _, change in ipairs(changesByLayer[layer] or {}) do
+                local gap = math.abs(change.ppqpos - notePpqpos)
+                if gap <= window and (not closest or gap < closest) then
+                    nearest, closest = change.articulation, gap
+                end
+            end
+        end
+        return nearest
+    end
 
     -- Where each articulation sits in its layer, so a name read out of the take can be
     -- turned back into the number the dynamic-layer rules are written in terms of.
@@ -232,6 +362,9 @@ function export.convertProgramChangesToArticulations(take)
             for i, layer in ipairs(layerNumbers) do
                 if shown[layer] ~= false then parts[#parts + 1] = arts[i] end
             end
+            local liveName = export.nameOnNote(liveNameFor(notePpqpos))
+            if liveName then parts[#parts + 1] = liveName end
+
             local newName = table.concat(parts, " / ")
             if newName ~= "" then
                 local text = "NOTE " .. noteChannel .. " " .. notePitch .. " text " .. '"' .. newName .. '"'

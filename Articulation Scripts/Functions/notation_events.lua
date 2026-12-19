@@ -2,11 +2,48 @@
 
 local export = {}
 
+-- Which articulation a note's length calls for. The switch for it lives here as well as
+-- on the web surface, out of the one ExtState both read, so a map does not have one
+-- answer on the page and another in here.
+local auto_articulation = require("auto_articulation")
+local auto_articulation_ui = require("auto_articulation_ui")
+
 
 
 
 local function notation_events_settings()    
     reaper.ImGui_SeparatorText(ctx, "Assigning articulation")
+
+    -- First, because it is asked first: a note long enough to be a legato is given the
+    -- legato, and only a note this has nothing to say about falls to the one below.
+    local autoOn = auto_articulation.storedOn()
+    if reaper.ImGui_Checkbox(ctx, "Auto articulation", autoOn) then
+        auto_articulation.storeOn(not autoOn)
+    end
+    setToolTipFunc("Gives a recorded note the articulation its length calls for:\n" ..
+        "the short one for a short note, the long one for a long one.\n\n" ..
+        "The map's AA column says which articulation is which, and the Creator's\n" ..
+        "instrument settings can turn this off for one script. Asked before\n" ..
+        '"Add current articulation to new notes", which decides the notes this\n' ..
+        "leaves alone -- and notes drawn or stepped in, whose length was never played.")
+
+    -- The same switch for the track in front of you, which beats both this one and the
+    -- script's own setting. instrumentSettings is the map on the track, as the reader
+    -- last read it.
+    auto_articulation_ui.trackSwitch(ctx, track, {
+        tip = setToolTipFunc,
+        instrumentSettings = instrumentSettings,
+    })
+
+    if reaper.ImGui_BeginMenu(ctx, "Auto articulation settings") then
+        auto_articulation_ui.rows(ctx, { tip = setToolTipFunc })
+        reaper.ImGui_EndMenu(ctx)
+    else
+        auto_articulation_ui.closed()
+    end
+    setToolTipFunc("The note lengths the four kinds are divided by, and the words an\n" ..
+        "articulation's name is looked for under where it has no icon.")
+
     if reaper.ImGui_Checkbox(ctx, "Add current articulation to new notes", settings.add_current_articulation_to_new_notes) then
         settings.add_current_articulation_to_new_notes = not settings.add_current_articulation_to_new_notes
         saveSettings()
@@ -62,10 +99,53 @@ end
 
 
 
+-- What Options holds for a track whose notes belong to Instrument X.
+--
+-- Everything below this is about an articulation script, and a linked track has none --
+-- its articulations are the instrument's, over there. So this stands in place of it
+-- rather than beside it, and the one thing both have is a way out to the full settings.
+local function instrumentXOptions(linked, instrumentX)
+    local core = instrumentX.core
+    reaper.ImGui_SeparatorText(ctx, "Instrument X")
+
+    local status = reaper.GetExtState(core.SECTION, "status_" .. reaper.GetTrackGUID(track))
+    reaper.ImGui_TextWrapped(ctx, status ~= "" and status
+        or ("Linked to '" .. core.display_name(linked) .. "'"))
+
+    reaper.ImGui_Spacing(ctx)
+
+    -- The two directions, which is what anybody opens this for. Left as the words the
+    -- link itself uses -- the service reads them straight off this track's own command.
+    local function send(command)
+        reaper.SetExtState(core.SECTION, "cmd_" .. reaper.GetTrackGUID(track),
+            command .. "|" .. linked, false)
+    end
+    if reaper.ImGui_Selectable(ctx, "Pull from Instrument X") then send("pull") end
+    setToolTipFunc("Replace this track's notes with what Instrument X has.")
+    if reaper.ImGui_Selectable(ctx, "Push to Instrument X") then send("push") end
+    setToolTipFunc("Replace Instrument X's notes with what is on this track.")
+
+    reaper.ImGui_Separator(ctx)
+    if reaper.ImGui_Selectable(ctx, "Instrument X settings...") then
+        -- Asked for here and drawn at the end of the surface's own window: a menu opened
+        -- from inside this one would belong to it and close with it.
+        instrumentX.request()
+    end
+    setToolTipFunc("The link's own menu: which track it is linked to, the offset,\nwhat new notes get, and the lanes that are mirrored.")
+end
+
 function export.options()
     if reaper.ImGui_BeginMenu(ctx, "Options") then
         menuOpen = true
         local midi_editor = reaper.MIDIEditor_GetActive()
+
+        local instrumentX = require("instrument_x_setup")
+        local linked = track and instrumentX.core.get_link(track)
+        if linked and linked ~= "" then
+            instrumentXOptions(linked, instrumentX)
+            reaper.ImGui_EndMenu(ctx)
+            return
+        end
         
         if midi_editor then
             if reaper.ImGui_BeginMenu(ctx, "View") then

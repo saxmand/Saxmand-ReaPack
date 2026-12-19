@@ -403,12 +403,32 @@ function export.importJsonString(jsonString)
                 -- uncoloured and with nothing arranged. Set as a global, which is how
                 -- everything else here reaches the Creator.
                 layerInfo = luaTable.layerInfo or {}
+                -- What this map calls its Note and CC columns. Set as a global, the same
+                -- way layerInfo is, which is how the rest of the Creator reaches it.
+                columnNames = luaTable.columnNames or {}
+                -- What each Note column shows. Nothing stored means the defaults, which
+                -- are worked out where they are read rather than filled in here: a map
+                -- written before this existed should behave as it always did.
+                columnOptions = luaTable.columnOptions or {}
 
                 genTime = luaTable.genTime or nil
-                return true, {genTime = genTime, tableInfo = tableInfo, mapping = mapping, instrumentSettings = instrumentSettings, mapName = mapName, creatorVersion = creatorVersion, layerInfo = layerInfo}
+                return true, {genTime = genTime, tableInfo = tableInfo, mapping = mapping, instrumentSettings = instrumentSettings, mapName = mapName, creatorVersion = creatorVersion, layerInfo = layerInfo, columnNames = columnNames, columnOptions = columnOptions}
             end
         end
     end
+end
+
+-- What this system calls the thing that shows files, for saying so on a button.
+--
+-- "Open from Finder" on a Mac and "Open from Explorer" on Windows: naming the actual
+-- thing is what makes a menu item read as an instruction rather than as jargon.
+function export.fileManagerName()
+    local osName = reaper.GetOS() or ""
+    if osName:find("OSX") or osName:find("macOS") or osName:find("mac") then
+        return "Finder"
+    end
+    if osName:find("Win") then return "Explorer" end
+    return "the file browser"
 end
 
 -- Function to open a folder in Finder (macOS) or File Explorer (Windows)

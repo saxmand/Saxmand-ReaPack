@@ -143,13 +143,55 @@ end
 
 local export = {}
 
+-- What REAPER answered about a description before, "nothing" included.
+--
+-- Answering it walks every action in the section and every shortcut of each, which is
+-- thousands of calls for one keypress -- and two keypresses' worth where a letter has
+-- another case to ask about. The answer is remembered for as long as the surface is open;
+-- a shortcut assigned in REAPER while it is open is picked up next time it is opened.
+local shortcutCache = {}
+
+function export.clearShortcutCache()
+    shortcutCache = {}
+end
+
+local function commandForShortcut(section_id, shortcut)
+    local remembered = shortcutCache[tostring(section_id) .. "|" .. shortcut]
+    if remembered ~= nil then
+        if remembered == false then return nil end
+        return remembered[1], remembered[2], remembered[3]
+    end
+    local action_id, n, stringName = GetCommandByShortcut(section_id, shortcut)
+    shortcutCache[tostring(section_id) .. "|" .. shortcut] =
+        action_id and { action_id, n, stringName } or false
+    return action_id, n, stringName
+end
+
+-- Every description of this key worth asking REAPER for.
+--
+-- A letter a keyboard has that English has not -- æ, ø, å, ü, é -- is described by REAPER
+-- in whichever case it chose, which is not always the case the keyboard typed, so both are
+-- asked. The pair comes from the same place the surface reads its keys from, so a letter is
+-- one key there and one key here. (Lua's own upper() is of no use for them: it works a byte
+-- at a time, and these letters are two.)
+local other_case = require("key_presses")
+
+local function shortcutsFor(char, modifierText)
+    local tries = { modifierText .. textConvert(char) }
+    local other = other_case.CASES[char] or other_case.LOWER[char]
+    if other then tries[#tries + 1] = modifierText .. textConvert(other) end
+    return tries
+end
+
 function export.passThroughCommand(char, cmd, alt, shift, ctrl)
     local modifierText = (cmd and "Cmd+" or "") .. (alt and "Opt+" or "") .. (char:match("%a") and (shift and "Shift+" or "") or "") .. (ctrl and "Control+" or "")
 
-    local fullChar = modifierText .. textConvert(char)
-    if not lastChar or lastChar ~= fullChar then lastChar = fullChar end
-
-    local action_id, n, stringName = GetCommandByShortcut(section_id, fullChar)
+    local action_id, n, stringName
+    for _, fullChar in ipairs(shortcutsFor(char, modifierText)) do
+        if not lastChar or lastChar ~= fullChar then lastChar = fullChar end
+        action_id, n, stringName = commandForShortcut(section_id, fullChar)
+        if action_id then break end
+    end
 
     --extensionName = reaper.ReverseNamedCommandLookup(action_id)
     --if extensionName and #extensionName > 0 then

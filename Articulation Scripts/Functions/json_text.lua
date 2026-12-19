@@ -39,6 +39,54 @@ function export.clearForKeyswitchInfo(tableInfo)
     end
 end
 
+-- A string that changes when the map changes, and not otherwise.
+--
+-- Used to tell whether there is anything to lose before a map is replaced or the window
+-- is closed, so that a map nobody has touched goes quietly.
+--
+-- Not export.get(): that stamps the time it was called, so two calls a second apart
+-- differ while nothing about the map has. And not a plain encode either -- Lua makes no
+-- promise about the order it walks a table in, so the same map could come out two ways
+-- and read as changed. The keys are walked in order here.
+--
+-- modifierSettings is left out on purpose: which modifier a column is set to is how the
+-- table is being edited, not what the map says, and a map does not become unsaved
+-- because a drop-down was moved.
+local function writeSorted(out, value)
+    if type(value) == "table" then
+        local keys = {}
+        for key in pairs(value) do keys[#keys + 1] = key end
+        table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+        out[#out + 1] = "{"
+        for _, key in ipairs(keys) do
+            out[#out + 1] = tostring(key)
+            out[#out + 1] = "="
+            writeSorted(out, value[key])
+            out[#out + 1] = ","
+        end
+        out[#out + 1] = "}"
+    else
+        -- the type goes in as well as the value, so the number 1 and the text "1" are
+        -- not the same map
+        out[#out + 1] = type(value) .. ":" .. tostring(value)
+    end
+end
+
+function export.signature(state)
+    state = state or {}
+    local out = {}
+    writeSorted(out, {
+        mapName = state.mapName,
+        tableInfo = state.tableInfo,
+        mapping = state.mapping,
+        instrumentSettings = state.instrumentSettings,
+        layerInfo = state.layerInfo,
+        columnNames = state.columnNames,
+        columnOptions = state.columnOptions,
+    })
+    return table.concat(out)
+end
+
 function export.get(importer)    
     --reaper.ShowConsoleMsg(os.time().."\n")
     local genTime = os.time()
@@ -51,6 +99,10 @@ function export.get(importer)
         mapping = importer and importer.mapping or mapping,
         instrumentSettings = importer and importer.instrumentSettings or instrumentSettings,
         layerInfo = importer and importer.layerInfo or layerInfo,
+        -- What the map calls its Note and CC columns, where it calls them anything.
+        columnNames = importer and importer.columnNames or columnNames,
+        -- What each Note column shows: its velocity, and the box for holding the note.
+        columnOptions = importer and importer.columnOptions or columnOptions,
     }
     --text = "//Exported from Articulation Map Creator version: " .. version
     return "//json:" .. minifyJSON(json.encodeToJson(allSettings))
@@ -66,6 +118,8 @@ function export.getSimple()
         mapping = mapping,
         instrumentSettings = instrumentSettings,
         layerInfo = layerInfo,
+        columnNames = columnNames,
+        columnOptions = columnOptions,
     }
     --text = "//Exported from Articulation Map Creator version: " .. version
     return "//json:" .. minifyJSON(json.encodeToJson(allSettings))

@@ -12,6 +12,12 @@ export.app = {
     autoResizeWindowWidth = false,
     autoResizeWindowHeight = false,    
     fontSize = 100,
+    -- How big an icon is drawn in the Mappings table, against the text beside it. A row
+    -- grows to hold its icon, so this is also what sets how tall the table's rows are.
+    tableIconSize = 100,
+    -- How big the icons are drawn in the picker, where they are being compared rather
+    -- than glanced at. 100 is the height of a line of text, as in the table.
+    pickerIconSize = 150,
     -- Low-latency monitoring bypasses effects that report latency, which switches an
     -- articulation script off entirely. ReaLLM is asked to leave them alone instead.
     keepScriptsInLowLatency = true,
@@ -22,6 +28,80 @@ export.app = {
     -- The last step has nothing after it to speak about, so its rows hold no boxes.
     dynamicLayersHideLastLayer = true,
 }
+
+-- How the surfaces look and behave: the List Overview, the Keyboard Trigger, the web
+-- surface and the Stream Deck.
+--
+-- Kept here rather than in the Background Server, which is where they were written and
+-- which is the only thing that can change them. The Script Creator and the browser can
+-- now SHOW a surface -- see surface_preview.lua -- and a preview drawn to different
+-- defaults than the surface it is a preview of is worse than no preview at all. One
+-- table, read by both.
+export.surface = { 
+    listOverview_onlyShowOnMidiEditor = false,
+    listOverview_onlyShowWhenTheresAMap = false,
+    listOverview_showLayerText = true,
+    listOverview_showLayerTextWithSingleArticulation = true,
+    listOverview_organizeButtonsInGroupNames = true,
+    listOverview_showGroupNameAsHeader = true,
+    listOverview_textSize = 100,
+    listOverview_showIcons = true,
+    listOverview_colorFull = false,
+    listOverview_iconSize = 150,
+    listOverview_size = 100,
+    listOverview_transparency = 20,
+    keyboardTrigger_size = 100,
+    keyboardTrigger_transparency = 30,
+    keyboardTrigger_textSize = 14,
+    keyboardTrigger_showIcons = true,
+    keyboardTrigger_iconSize = 150,
+    -- One switch each: the layer is the border, the group a strip across the top, the
+    -- articulation a strip along the bottom. They used to be one "Show colors", which
+    -- could not say that the layers matter here and the articulations do not.
+    keyboardTrigger_showLayerColor = true,
+    keyboardTrigger_showGroupColor = true,
+    keyboardTrigger_showArticulationColor = true,
+    keyboardTrigger_showGroupText = true,
+    keyboardTrigger_groupNameUsesGroupColor = true,
+    keyboardTrigger_passthroughKeys = true,
+    keyboardTrigger_passthroughKeys_only_non = true,
+    keyboardTrigger_unfocus_dimming = 40,
+    show_tooltip_for_articaultion_buttons = true,
+    draw_delay_lines_on_piano_roll = false,
+    add_current_articulation_to_new_notes = true,
+    add_current_articulation_to_notes_without_articulations = true,
+    clicks_to_set_take_articulations = 1,
+
+    streamdeck_fontSize = 32,
+    streamdeck_borderWidth = 6,
+
+    converter_auto_convert = false,
+    converter_auto_open = false,
+    converter_close_when_applying = true,
+    converter_horizontal_layout = false,
+    converter_show_transpose_column = false,
+    converter_show_velocity_column  = false,
+    converter_fuzzy_threshold = 0.3,
+    converter_show_matching = true,
+}
+
+-- The surfaces' settings as they stand: what has been saved over the defaults above.
+--
+-- Read-only. The Background Server owns these -- it is the one with the menus that set
+-- them -- so nothing here writes them back or fills in what is missing; a reader that is
+-- only drawing a preview has no business saving anything.
+export.surfaceSection = "articulationServerExtState"
+
+function export.getSurfaceSettings()
+    local stored = {}
+    if reaper.HasExtState(export.surfaceSection, "settings") then
+        stored = json.decodeFromJson(reaper.GetExtState(export.surfaceSection, "settings")) or {}
+    end
+    local out = {}
+    for key, value in pairs(export.surface) do out[key] = value end
+    for key, value in pairs(stored) do out[key] = value end
+    return out
+end
 
 export.InstrumentSettings = {
     usePDC = true, 

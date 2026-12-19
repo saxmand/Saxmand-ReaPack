@@ -67,6 +67,28 @@ function export.trackDependingOnSelectionSimple()
     end
 end
 
+-- A track taken from somewhere other than REAPER's own focus: the web surface's track
+-- arrows, which step the selection from a phone or a tablet.
+--
+-- Two things are needed, and the read below does neither on its own. REAPER is asked to
+-- put its cursor on the track panel, so that when its window does have the focus the read
+-- answers with the selected track rather than with whatever item happens to be selected;
+-- and what the fallback at the end of that read remembers is set here, because while the
+-- surface is being used REAPER's window is not the one in the foreground, so the read
+-- takes the fallback every time. Without this a step would move REAPER's selection and
+-- leave every surface showing the track it was already on.
+function export.focusOnTrack(track)
+    if not track then return end
+    reaper.SetCursorContext(0)
+    last_focusIsOn = "track"
+    last_focusHwnd = nil
+    last_track = track
+    last_section_id = reaper_sections["Main"]
+    last_item = nil
+    last_take = nil
+    last_GetCursorContext = 0
+end
+
 function export.trackDependingOnSelection()
     local midiEditor = reaper.MIDIEditor_GetActive()
     local midiEditor_is_docked, midiEditor_is_docked_id, midiEditor_is_docked_floating, midiEditor_parent, midiEditor_parent_title, midiEditor_is_focused

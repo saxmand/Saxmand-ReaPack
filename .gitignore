@@ -20,3 +20,7 @@ Video/extension/build/
 
 # Runtime settings written by the Articulation background server
 Articulation Scripts/settings/
+
+# A screenshot the OCR capture used to leave inside the package. It is written to the
+# temp folder now; this keeps an old copy from coming back.
+Articulation Scripts/Functions/reaper_ocr_capture.png

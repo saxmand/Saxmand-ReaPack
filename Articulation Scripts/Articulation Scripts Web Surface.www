@@ -1,6 +1,22 @@
 @description Articulation Scripts Web Surface
 @author saxmand
-@version 0.0.7
+@version 0.1.0
 @provides Articulation Scripts Web Surface.html
 @changelog
-   added support for realtime triggers
+   An options menu in the top left, with everything the surface can be set to. The
+   settings are stored per articulation script, so each one comes back the way it was
+   left, and they can also be set from the preview in the Script Browser.
+   + Four ways to lay the articulations out: Horizontally, Vertically, Rows horizontally
+     and Rows vertically. The two Rows modes start a new line on each layer and align to
+     the left, so the buttons stay where they were.
+   + "New row/column on new layer" for Horizontally and Vertically.
+   + Group and layer names written beside each row or column, centred on the space they
+     are given, and optionally in the colour of what they name.
+   + Group and layer colours on the buttons, where the script enables them.
+   + "Keep size on dynamic layers", on by default: the buttons are sized for the most
+     layers that can be shown, so they do not resize as the layers change.
+   + A transport bar beside the settings button, and arrows for the next and previous
+     track which move REAPER's own focus with them.
+   + The title is centred across the screen, whatever sits either side of it.
+   + The surface follows the dynamic layers, and shows "LT: Name" for a live trigger.
+   + Buttons wrap to fill the screen, and "No Map" fills it rather than part of it.
