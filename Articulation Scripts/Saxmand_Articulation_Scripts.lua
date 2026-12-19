@@ -98,6 +98,10 @@
 --     rather than the one clicked.
 --   + The web surface did not wrap its buttons to fill the screen, and "No Map" took up
 --     only part of it.
+--   + A script whose name has brackets in it -- "Piccolo Trumpet [BB]" -- showed no
+--     articulations on any surface. The bracketed part was taken off before the file was
+--     looked for, which is right when REAPER added it because two FX in a chain share a
+--     name, and wrong when it is part of the name. The name as given is tried first now.
 --   + Group colours were used on the surfaces even where the script does not enable them.
 --   + The Keyboard Trigger could leave a layer out, and a key pressed twice in a row sent
 --     its articulation only once.
