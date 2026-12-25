@@ -223,9 +223,24 @@ function C.project_offset()
   return math.floor(qn * 1e6 + 0.5) / 1e6
 end
 
+-- Whether there is a track here to ask about at all.
+--
+-- Both of the readers below are asked "what is this track linked to", and a track that is
+-- not there has an answer to that: nothing. They used to hand whatever they were given
+-- straight to REAPER, which threw on nil -- and the callers are spread across the service,
+-- the setup panel, the surfaces and the articulation editor, several of which hold a track
+-- from one frame to the next. A track deleted in between is a pointer REAPER no longer
+-- knows, which throws in the same place and for the same reason.
+local function liveTrack(track)
+  if not track then return false end
+  if r.ValidatePtr2 then return r.ValidatePtr2(0, track, "MediaTrack*") end
+  return true
+end
+
 -- name (nil = unlinked), offset in QN, and whether the offset is automatic.
 -- The stored offset is "" / "auto" (follow the project) or a number (manual).
 function C.get_link(track)
+  if not liveTrack(track) then return nil, C.project_offset(), true end
   local _, name = r.GetSetMediaTrackInfo_String(track, "P_EXT:IXLINK_NAME", "", false)
   local _, off = r.GetSetMediaTrackInfo_String(track, "P_EXT:IXLINK_OFFSET", "", false)
   local manual = tonumber(off)
@@ -234,8 +249,28 @@ end
 
 -- offset: nil = leave, "auto" = follow the project, number = manual
 function C.get_link_id(track)
+  if not liveTrack(track) then return nil end
   local _, id = r.GetSetMediaTrackInfo_String(track, "P_EXT:IXLINK_ID", "", false)
   return id ~= "" and id or nil
+end
+
+-- Which Instrument X the link means, when the project is running more than one of them.
+--
+-- REAPER's own id for that effect, which it keeps across a save and a reload. Nothing but
+-- REAPER sees this: the files the two programs talk through are named after the Instrument
+-- X track, not after the plugin holding it, so what this picks out is the things decided
+-- on this side -- whose dynamics feed this link, and which window the surfaces open.
+--
+-- nil = whichever one is found first, which is the only thing there was before and is
+-- right whenever there is only one.
+function C.get_link_fx(track)
+  if not track then return nil end
+  local _, g = r.GetSetMediaTrackInfo_String(track, "P_EXT:IXLINK_FX", "", false)
+  return g ~= "" and g or nil
+end
+
+function C.set_link_fx(track, guid)
+  r.GetSetMediaTrackInfo_String(track, "P_EXT:IXLINK_FX", guid or "", true)
 end
 
 -- the link records the Instrument X track's stable id when the roster has it
@@ -243,6 +278,9 @@ function C.set_link(track, name, offset)
   r.GetSetMediaTrackInfo_String(track, "P_EXT:IXLINK_NAME", name or "", true)
   local _, _, ro = C.roster()
   r.GetSetMediaTrackInfo_String(track, "P_EXT:IXLINK_ID", (name and ro and ro.ids and ro.ids[name]) or "", true)
+  -- Unlinking drops the instance with the name: it was a choice about this link, and the
+  -- next thing linked here is a different question.
+  if not name or name == "" then C.set_link_fx(track, nil) end
   if offset ~= nil then
     r.GetSetMediaTrackInfo_String(track, "P_EXT:IXLINK_OFFSET",
       offset == "auto" and "" or tostring(offset), true)
@@ -959,6 +997,36 @@ function C.item_ranges(track, offset)
   return out
 end
 
+-- Whether the track is holding notes back because something is muted: a muted item with
+-- notes in it, or a note muted inside an item that plays.
+--
+-- Everything that reads this track for Instrument X leaves those notes out, which is the
+-- point of muting one. What it cost is that an empty reading no longer says what it looks
+-- like it says: a track whose every note is muted reads exactly like a track with nothing
+-- on it, and the two want opposite things done about them. This is how they are told
+-- apart.
+--
+-- Stops at the first one it finds; only asked when the reading came back empty, so the
+-- walk it does in that case is over a track with nothing much on it anyway.
+function C.has_muted_notes(track)
+  for i = 0, r.CountTrackMediaItems(track) - 1 do
+    local item = r.GetTrackMediaItem(track, i)
+    local take = r.GetActiveTake(item)
+    if take and r.TakeIsMIDI(take) then
+      local _, nn = r.MIDI_CountEvts(take)
+      if r.GetMediaItemInfo_Value(item, "B_MUTE") ~= 0 then
+        if nn > 0 then return true end
+      else
+        for n = 0, nn - 1 do
+          local ok, _, muted = r.MIDI_GetNote(take, n)
+          if ok and muted then return true end
+        end
+      end
+    end
+  end
+  return false
+end
+
 -- groups: Instrument X's group ranges (µQN) from x2r "groups=", or nil when
 -- unknown. An item this update empties, and that no group overlaps any more
 -- (its group was deleted in Instrument X), is deleted too.
@@ -1262,6 +1330,51 @@ function C.json_decode(str, start)
 end
 
 -- every Instrument X instance in the project: { track=, fx=, name= }
+-- Whether any of this is on offer at all.
+--
+-- The link is not part of a release yet. It works, and it is used, but it is the one
+-- thing here that leans on a second program and on a script running inside it, and a
+-- half-answer to that is worse than no answer at all. So it is held back: where this
+-- says no, nothing about Instrument X is drawn on a surface, nothing of it is in Options
+-- or in the action list, and the mirror does not run.
+--
+-- The one question every way in asks, so there is a single place to take the holding
+-- back out again when the time comes.
+function C.is_enabled()
+  return C.is_dev()
+end
+
+-- Dev mode, on the same terms as the scripts themselves use it: where the thing is
+-- installed.
+local DEV = "jesperankarfeldt"
+
+-- The paths that answer it: this file's own, and REAPER's own. Both, because in dev a
+-- module is loaded out of the private repo while the package it belongs to sits in the
+-- public one, and either of those is the same machine. A function rather than two reads
+-- inline so the question can be put to a path that is not this one's.
+function C.dev_paths()
+  return debug.getinfo(1, "S").source:match("^@(.*)") or "",
+         (r.GetResourcePath and r.GetResourcePath()) or ""
+end
+
+local isDev
+function C.is_dev()
+  if isDev == nil then
+    isDev = false
+    for _, path in ipairs({ C.dev_paths() }) do
+      if path:find(DEV, 1, true) then
+        isDev = true
+        break
+      end
+    end
+  end
+  return isDev
+end
+
+-- Ask again. Read once otherwise: the answer is where this is installed, which does not
+-- move while REAPER is running.
+function C.forget_dev() isDev = nil end
+
 -- Whether Instrument X is on this computer at all.
 --
 -- Asked of REAPER's plugin list rather than of the filesystem: a copy of the app REAPER
@@ -1297,28 +1410,56 @@ end
 -- the one thing that changes the answer without restarting anything.
 function C.forget_installed() isInstalled = nil end
 
--- Whether the Instrument X plugin itself is on this track.
+-- Which of the two an effect is. Both are called "Instrument X", and only one of them is
+-- an instrument: the ARA plugin is the audio path, it works on the items on the track it
+-- sits on, and it hears no MIDI at all.
+function C.ix_is_ara(name)
+  return type(name) == "string" and name:find("ARA", 1, true) ~= nil
+end
+
+-- Whether the Instrument X instrument is on this track.
 --
 -- Asked before offering a track an instrument of its own: a track that is running
 -- Instrument X is already hearing the part, and a second instrument on top of it would
 -- play everything twice.
+--
+-- The ARA plugin does not count, and used to: it answers to the same "Instrument X" the
+-- instrument does, so a track carrying only the ARA plugin -- which plays nothing -- was
+-- taken for one that is already playing the part, and was refused an instrument of its
+-- own for a reason that was not true of it.
 function C.has_ix_plugin(track)
   if not track then return false end
   for fx = 0, r.TrackFX_GetCount(track) - 1 do
     local _, name = r.TrackFX_GetFXName(track, fx, "")
-    if name:find("Instrument X", 1, true) then return true end
+    if name:find("Instrument X", 1, true) and not C.ix_is_ara(name) then return true end
   end
   return false
 end
 
+-- Every Instrument X in the project, the ARA plugin included, each with the id REAPER
+-- knows that effect by -- which is the only thing that tells two of them apart, since
+-- they are all called the same.
 function C.find_ix_instances()
   local out = {}
   for t = -1, r.CountTracks(0) - 1 do
     local tr = t < 0 and r.GetMasterTrack(0) or r.GetTrack(0, t)
     for fx = 0, r.TrackFX_GetCount(tr) - 1 do
       local _, name = r.TrackFX_GetFXName(tr, fx, "")
-      if name:find("Instrument X", 1, true) then out[#out + 1] = { track = tr, fx = fx, name = name } end
+      if name:find("Instrument X", 1, true) then
+        out[#out + 1] = { track = tr, fx = fx, name = name, ara = C.ix_is_ara(name),
+                          guid = r.TrackFX_GetFXGUID(tr, fx) }
+      end
     end
+  end
+  return out
+end
+
+-- Only the instruments, for choosing between them: the ARA plugin plays nothing and holds
+-- no Instrument X project to read, so it is never what a link means.
+function C.ix_instruments()
+  local out = {}
+  for _, inst in ipairs(C.find_ix_instances()) do
+    if not inst.ara then out[#out + 1] = inst end
   end
   return out
 end
@@ -1332,15 +1473,26 @@ end
 -- A track can carry both the ARA plugin and the plugin. The ARA one is the audio path and
 -- has nothing to look at; the editor is in the plugin. So where both are there, the
 -- plugin wins, whichever was added first.
+--
+-- An instance the link has been pinned to wins over all of that, and over the ranking: it
+-- was named, and with several Instrument X open the ranking is otherwise a guess that
+-- comes out right only when the one being asked about is on the track in front of you.
 function C.ix_window_for(track)
+  local insts = C.find_ix_instances()
+  local pinned = C.get_link_fx(track)
+  if pinned then
+    for _, inst in ipairs(insts) do
+      if inst.guid == pinned then return inst end
+    end
+  end
   -- 0 = this track's plugin, 1 = this track's ARA, 2 = another track's plugin,
   -- 3 = another track's ARA. Strictly better wins, so a tie keeps the earlier one.
   local function rank(inst)
     return ((track and inst.track == track) and 0 or 2)
-         + (inst.name:find("ARA", 1, true) and 1 or 0)
+         + (inst.ara and 1 or 0)
   end
   local best
-  for _, inst in ipairs(C.find_ix_instances()) do
+  for _, inst in ipairs(insts) do
     if not best or rank(inst) < rank(best) then best = inst end
   end
   return best

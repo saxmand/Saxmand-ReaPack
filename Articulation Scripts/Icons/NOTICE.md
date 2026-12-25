@@ -54,7 +54,7 @@ Anything added after it is one PNG per icon, named for the icon, in one of two f
 | folder                                  | what is in it                            |
 | --------------------------------------- | ---------------------------------------- |
 | `Icons/Extra/`                          | shipped here, so they are on every install |
-| `<REAPER resource>/Articulation Icons/` | the user's own, which survive an update  |
+| `Scripts/Saxmand ReaPack/Articulation Icons/` | the user's own, which survive an update  |
 
 A file is addressed by its name without the extension -- `Extra/portato-quarter.png` is
 the icon `portato-quarter` -- which is the same string a map already carries for a sheet
@@ -62,7 +62,7 @@ icon, so nothing has to know which of the two a name came from. The user's folde
 second and wins, so a shipped icon can be replaced without this file being edited, and a
 file named after a cell of the sheet replaces that cell.
 
-Draw them **32 x 28, or a whole multiple of it** (`64 x 56` is what the three here are),
+Draw them **32 x 28, or a whole multiple of it** (`64 x 56` is what the ones here are),
 white with an alpha channel like the sheet. A file is drawn into a box of the cell's shape
 whatever it measures, so another proportion comes out stretched.
 
@@ -71,6 +71,31 @@ into `<REAPER resource>/reaper_www_root/articulation-icons/` and the page asks t
 server for one by name. That happens whenever the map is published, so an icon dropped
 into either folder appears there without anything being installed by hand.
 
-`Extra/con-sordino.png`, `Extra/normal.png` and `Extra/portato-quarter.png` are built out
-of the sheet's own pixels -- the letters are cut from the captions on `articulations@2x.png`
-and set again -- so the Apache 2.0 notice above covers them too.
+Several of the files in `Extra/` are built out of the sheet's own pixels, so the Apache
+2.0 notice above covers them too:
+
+| file | what it is cut from |
+| --- | --- |
+| `con-sordino.png` | the caption over the con-sord note |
+| `normal.png` | letters taken from five other captions and set again |
+| `portato-quarter.png` | the quarter note, the staccato dot and the tenuto line |
+| `rise.png` | the scoop's note, with the fall's curve turned over to climb |
+| `non-vibrato.png` | the vibrato's note, with its wave drawn straight |
+| `to-cresc.png` | the crescendo hairpin |
+| `to-delicate-end.png` | the feather off the "light" icon |
+| `to-sul-pont.png` | the "sul pont" caption |
+| `to-wholetone-trill.png` | the trill's "tr" and its wave |
+| `to-halftone-trill.png` | the same, with the flat off the half-tone trill |
+| `to-vib.png` | the vibrato's wave |
+| `rebow.png` | the down-bow and up-bow marks over the whole note |
+| `wood-beater.png`, `leather-beater.png` | the shaft the other two beaters are drawn with |
+
+`to-expressiva.png` is the one word here that is set rather than cut: the sheet has no e,
+no s and no r to take. It is Palatino bold italic, which is what the sheet's own captions
+are set in, at the height the "sul pont" caption is drawn at.
+
+The arrow under the "to" icons is drawn rather than cut: the sheet's own arrows, `bend-up`
+and `bend-down`, curve away from a note they are part of, which says something else.
+`rebow` has none, because a rebow goes nowhere -- the bow turns round and the same note
+carries on. `dev/make-extra-icons.py` in the private repository builds all of these and
+writes the same files again every time it is run.

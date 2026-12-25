@@ -76,30 +76,45 @@ local function alreadyNamed(take)
     return false
 end
 
--- One take's notes, each given the articulation its own length calls for.
+-- One take's notes, each given the articulation the playing calls for.
 --
 -- nameFor is given the articulation and the layer it is in, and answers the text the note
 -- should carry -- every other layer as the sliders have it, this one as it was chosen.
-local function nameTake(take, arts, nameFor, slots, names)
+--
+-- All of the notes are read before any of them is named: a note's own length is not the
+-- whole of what was played. Notes held into one another are a legato phrase, and whether
+-- this note is one of them is a question about the notes around it.
+local function nameTake(take, arts, nameFor, slots, names, chordWithin, joinWithin)
     if alreadyNamed(take) then return 0 end
 
     local _, notes = reaper.MIDI_CountEvts(take)
-    local written = 0
+    local read = {}
     for index = 0, notes - 1 do
         local ok, selected, muted, ppq, endPpq, channel, pitch = reaper.MIDI_GetNote(take, index)
         if ok then
-            -- In seconds as they are heard: project time takes the tempo and the take's
-            -- own play rate with it, which ticks do not.
-            local seconds = reaper.MIDI_GetProjTimeFromPPQPos(take, endPpq)
-                - reaper.MIDI_GetProjTimeFromPPQPos(take, ppq)
-            local row = auto.forLength(arts, seconds, slots, names)
-            local art = row and arts[row]
-            local name = art and nameFor(art.articulation, art.layer)
-            if name and name ~= "" then
-                reaper.MIDI_InsertTextSysexEvt(take, selected, muted, ppq, 15,
-                    file_handling.noteText(channel, pitch, name), true)
-                written = written + 1
-            end
+            read[#read + 1] = { selected = selected, muted = muted, ppq = ppq,
+                                endPpq = endPpq, channel = channel, pitch = pitch,
+                                -- Where it starts and where it stops, in seconds as they
+                                -- are heard: the chord window and the gap that still counts
+                                -- as a phrase are spans of time, and ticks are not.
+                                at = reaper.MIDI_GetProjTimeFromPPQPos(take, ppq),
+                                ends = reaper.MIDI_GetProjTimeFromPPQPos(take, endPpq) }
+        end
+    end
+    local held = auto.overlaps(read, chordWithin, joinWithin)
+
+    local written = 0
+    for index, note in ipairs(read) do
+        -- In seconds as they are heard: project time takes the tempo and the take's own
+        -- play rate with it, which ticks do not.
+        local seconds = note.ends - note.at
+        local row = auto.forLength(arts, seconds, slots, names, nil, held[index])
+        local art = row and arts[row]
+        local name = art and nameFor(art.articulation, art.layer)
+        if name and name ~= "" then
+            reaper.MIDI_InsertTextSysexEvt(take, note.selected, note.muted, note.ppq, 15,
+                file_handling.noteText(note.channel, note.pitch, name), true)
+            written = written + 1
         end
     end
     if written > 0 then
@@ -112,12 +127,13 @@ local function nameTake(take, arts, nameFor, slots, names)
     return written
 end
 
-local function nameItem(item, arts, nameFor, slots, names)
+local function nameItem(item, arts, nameFor, slots, names, chordWithin, joinWithin)
     local written = 0
     for t = 0, reaper.CountTakes(item) - 1 do
         local take = reaper.GetTake(item, t)
         if take and reaper.TakeIsMIDI(take) then
-            written = written + nameTake(take, arts, nameFor, slots, names)
+            written = written + nameTake(take, arts, nameFor, slots, names,
+                                          chordWithin, joinWithin)
         end
     end
     return written
@@ -129,8 +145,12 @@ end
 -- the text for one of them. runs says whether this track wants any of this -- asked by
 -- the caller, which is the one holding the map's own setting.
 --
+-- legatoMs is the script's own "Max time to reset legato", in milliseconds, which is how
+-- far apart two notes may be and still be one phrase. The caller has the map's settings
+-- and this does not; a map that carries none leaves it nil. See auto.joinWithin.
+--
 -- Answers how many notes were named, which is nothing nearly every time it is called.
-function export.watch(track, arts, nameFor, runs)
+function export.watch(track, arts, nameFor, runs, legatoMs)
     if not track or type(arts) ~= "table" or #arts == 0 then
         seenOn = nil
         return 0
@@ -170,10 +190,13 @@ function export.watch(track, arts, nameFor, runs)
     if not runs then return 0 end
 
     local slots, names = auto.storedSlots(), auto.storedNames()
+    local chordWithin = auto.storedChord()
+    local joinWithin = auto.joinWithin(legatoMs)
     local written = 0
     for _, item in ipairs(waiting) do
         if reaper.ValidatePtr2(0, item, "MediaItem*") then
-            written = written + nameItem(item, arts, nameFor, slots, names)
+            written = written + nameItem(item, arts, nameFor, slots, names, chordWithin,
+                                         joinWithin)
         end
     end
     return written

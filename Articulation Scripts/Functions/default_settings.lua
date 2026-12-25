@@ -27,6 +27,11 @@ export.app = {
     dynamicLayersOneDimensional = false,
     -- The last step has nothing after it to speak about, so its rows hold no boxes.
     dynamicLayersHideLastLayer = true,
+    -- Writing the script out as the map is edited, so the surfaces and the FX window show
+    -- what is being typed rather than what was last saved. Off by default, and deliberately
+    -- so: it overwrites the script's file, which is not what somebody opening a map to look
+    -- at it is asking for.
+    livePreview = false,
 }
 
 -- How the surfaces look and behave: the List Overview, the Keyboard Trigger, the web
@@ -132,9 +137,43 @@ export.InstrumentSettings = {
 -- something a test can catch. A column with no default starts on nothing, as before.
 export.column_modifiers = require("features").defaultModifiers()
 
+-- What one script is, as opposed to how it behaves.
+--
+-- The Sharing tab's Vendor, Product, Patch and Info say which library and which patch a
+-- particular script is for. They sit in instrumentSettings beside the real settings, and
+-- they were being carried into the stored default with them: a new script came up already
+-- marked "Best Service - Emotional Violin", and someone who did not notice shared a Spitfire
+-- map under a vendor they had never opened. Converted From is the same kind of thing -- it
+-- says where this one patch came from -- so it is here too.
+--
+-- Kept out in both directions: never written into the default, and dropped out of a default
+-- that already holds them, which the stored one on this machine does. Not a migration,
+-- because this is not a default that changed -- these four are never a default at all.
+--
+-- Creator is deliberately not here. That one is the person using the Creator rather than
+-- anything about the script, and carrying their own name onto the next script is the point
+-- of it; the Sharing tab fills it in from appSettings for exactly that reason.
+export.notDefaulted = {
+    InstrumentSettings = { "Vendor", "Product", "Patch", "Info", "ConvertedFrom" },
+}
+
+-- These settings with the fields above taken out.
+--
+-- A copy, never the table it was given: the button that saves the default hands over the
+-- very table the Creator is editing, and taking Vendor out of that would take it out of the
+-- script being written.
+local function withoutScriptFields(key, tbl)
+    local names = export.notDefaulted[key]
+    if not names or type(tbl) ~= "table" then return tbl end
+    local out = {}
+    for name, value in pairs(tbl) do out[name] = value end
+    for _, name in ipairs(names) do out[name] = nil end
+    return out
+end
+
 function export.saveSettings(key, tbl)
-    local tblStr = json.encodeToJson(tbl)
-    reaper.SetExtState(stateName,key, tblStr, true) 
+    local tblStr = json.encodeToJson(withoutScriptFields(key, tbl))
+    reaper.SetExtState(stateName,key, tblStr, true)
 end
 
 -- Changing a stored default is not enough on its own.
@@ -172,12 +211,16 @@ function export.getSettings(key, default)
     if not default then 
         default = export[key]
     end
-    if reaper.HasExtState(stateName, key) then 
-        local tblStr = reaper.GetExtState(stateName,key) 
+    if reaper.HasExtState(stateName, key) then
+        local tblStr = reaper.GetExtState(stateName,key)
         tbl = json.decodeFromJson(tblStr)
-    else    
+    else
         tbl = {}
     end
+    -- Whatever the stored default says about a vendor or a patch, a new script is not that
+    -- patch. See notDefaulted: saving strips these, and so does reading, so a default
+    -- written before that holds them hands none of them on.
+    for _, name in ipairs(export.notDefaulted[key] or {}) do tbl[name] = nil end
     applyMigrations(key, tbl)
     -- BACKWARDS COMPATABILITY
     for key, value in pairs(default) do

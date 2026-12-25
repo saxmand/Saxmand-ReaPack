@@ -71,6 +71,8 @@ local pass_through = require("pass_through_command")
 local passThroughCommand = pass_through.passThroughCommand
 local buttons = require("special_buttons")
 local dynamic_layers = require("dynamic_layers")
+-- Which articulation is sounding, as against which one was chosen.
+local last_selected = require("last_selected")
 -- The same two things the List Overview shows beside an articulation: the colour it
 -- was given and the notation icon for it.
 local articulation_colors = require("articulation_colors")
@@ -983,6 +985,20 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
                             reaper.ImGui_DrawList_AddRect(draw_list,
                                 keyX, keyY, keyX + keyW, keyY + keyH, layerColor,
                                 keyRounding, nil, 2)
+                        end
+
+                        -- A bar down each side of the key that is sounding.
+                        --
+                        -- The fill says which articulation was chosen and this says which
+                        -- one is being played, which with "Stay on last selected
+                        -- articulation" switched on are two different questions: the
+                        -- keyboard goes on playing the chosen one while a recording plays
+                        -- something else underneath. Drawn over the strips and under the
+                        -- name, with the rest of the marks. See last_selected.lua.
+                        if last_selected.isPlaying(artPlaying, visibleKeys[key].layer,
+                                visibleKeys[key].artInLayer, visibleKeys[key].live) then
+                            last_selected.drawBars(draw_list, keyX, keyY,
+                                keyX + keyW, keyY + keyH, textColor)
                         end
                     end
 

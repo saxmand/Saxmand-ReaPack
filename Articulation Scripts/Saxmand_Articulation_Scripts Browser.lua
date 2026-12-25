@@ -66,6 +66,17 @@ local allNoteValuesMap = midi_note_names.createAllMidiNotesArray()
 
 local articulation_scripts_list_currentVersion = {}
 
+-- The list above is out of date and has to be read off the disk again.
+--
+-- Declared up here, before anything that sets it, and not beside clearSearch where it
+-- used to be: a local reaches forward from where it is written, not back, so
+-- applyMetadataToSelection -- which is defined above that line -- was setting a global of
+-- the same name that the loop never read. Writing a vendor onto fifty scripts changed the
+-- files and left the browser showing what it had read when it opened, and closing and
+-- reopening it was the only way to see the change. Deleting a script refreshed properly
+-- the whole time, because that one is set from inside the loop.
+local reloadLocalScript = true
+
 local function date_string_to_seconds(str)
     local year, month, day, hour, min, sec = str:match("(%d+)%.(%d+)%.(%d+) (%d+):(%d+):(%d+)")
     if not year then return nil end
@@ -916,7 +927,6 @@ if not appSettings.scriptBrowser_database_focus then
     saveAppSettings()
 end
 local clearSearch = true
-local reloadLocalScript = true
 local reloadLocalScript_count = 10
 
 function findPatchIndex(idx, prev)
@@ -1060,9 +1070,13 @@ local function loop()
 
         local btns = { "Local", "Database" }
         local btnsNames = { "Local", "Database" }
+        -- No key of their own. cmd+1, cmd+2 and cmd+3 used to pick between these two and
+        -- now pick the view -- Table, List, Columns -- which is the thing on this window
+        -- that is changed often enough to be worth a key. Two of the three did both, and
+        -- a key that does two things does neither.
         database_focus = appSettings.scriptBrowser_database_focus
         for i, b in ipairs(btns) do
-            if reaper.ImGui_RadioButton(ctx, btnsNames[i], database_focus == b) or (cmd and reaper.ImGui_IsKeyPressed(ctx, reaper["ImGui_Key_" .. i](), false)) then
+            if reaper.ImGui_RadioButton(ctx, btnsNames[i], database_focus == b) then
                 database_focus = b
                 redoFilter()
                 appSettings.scriptBrowser_database_focus = b
@@ -1077,7 +1091,9 @@ local function loop()
                     readLocalScripts()
                 end
             end
-            setToolTipFunc("Press cmd+" .. i .. " to select")
+            setToolTipFunc(b == "Local"
+                and "The scripts on this machine."
+                or "The scripts everyone has shared.")
 
             if b == "Local" then
                 reaper.ImGui_SameLine(ctx)
@@ -1400,7 +1416,10 @@ local function loop()
                     })
                 end
             end
-            local data = { mapName = focusedScript.mapName, triggerTableLayers = layers }
+            -- The arrangement goes along, because it is where the layers' names are kept
+            -- and the converter heads its lists with them rather than with "Layer 3".
+            local data = { mapName = focusedScript.mapName, triggerTableLayers = layers,
+                           layerInfo = focusedScript.layerInfo }
             local wasOpen = reaper.GetExtState("articulationMapConverter", "browserWasOpen")
             reaper.SetExtState("articulationMapConverter", "selectedScriptData", json.encodeToJson(data), false)
             reaper.SetExtState("articulationMapConverter", "selectedFor", browserMode, false)
@@ -2016,9 +2035,16 @@ local function loop()
 
                 -- Nothing is written until this is pressed, so a half-typed vendor name is
                 -- never saved to fifty files.
-                local staged = 0
-                for _ in pairs(pendingMetadata) do staged = staged + 1 end
-                if staged > 0 then
+                --
+                -- What is waiting is read before the button is drawn rather than after it.
+                -- Pressing it writes them and then forgets them -- applyMetadataToSelection
+                -- clears this -- and the tooltip beside it used to ask what was waiting
+                -- after that had happened, which stopped the browser on the press.
+                local changedNames = {}
+                for _, name in ipairs(script_metadata.fields) do
+                    if pendingMetadata[name] then changedNames[#changedNames + 1] = name end
+                end
+                if #changedNames > 0 then
                     -- Pulsing, because it is the one thing on this pane with work waiting
                     -- behind it and it is easy to type into a box and walk away.
                     local pulse = 0.5 + 0.5 * math.sin(reaper.ImGui_GetTime(ctx) * 4)
@@ -2034,10 +2060,6 @@ local function loop()
                         applyMetadataToSelection()
                     end
                     reaper.ImGui_PopStyleColor(ctx, 3)
-                    local changedNames = {}
-                    for _, name in ipairs(script_metadata.fields) do
-                        if pendingMetadata[name] then changedNames[#changedNames + 1] = name end
-                    end
                     setToolTipFunc("Write " .. table.concat(changedNames, ", ") .. " to " ..
                         (#chosen > 1 and (#chosen .. " scripts") or "this script") .. ".\n" ..
                         "Nothing else in them is touched.")

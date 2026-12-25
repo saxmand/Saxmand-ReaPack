@@ -101,7 +101,7 @@ local folder = (debug.getinfo(1, "S").source:match("@(.*[/\\])") or "")
 -- of two folders:
 --
 --   Icons/Extra/      -- shipped with the scripts, so they are on every install
---   <REAPER resource>/Articulation Icons/   -- the user's own, which survive an update
+--   Scripts/Saxmand ReaPack/Articulation Icons/   -- the user's own, which survive an update
 --
 -- A file is addressed by its name without the extension, which is the same string a map
 -- already carries for a sheet icon: nothing else has to know which of the two a name came
@@ -119,13 +119,24 @@ function export.extraFolder()
     return folder .. "Extra" .. slash
 end
 
+-- Beside the installed package rather than at the top of the resource folder, which is
+-- already crowded and is not where somebody goes looking for something of this script's.
+-- ReaPack installs into Scripts/<repository name>/, so this sits next to the Articulation
+-- Scripts folder it belongs to, under the same roof as everything else that came from the
+-- repository.
+--
+-- An update cannot reach it: ReaPack only removes the files it put there itself, and these
+-- were never in the index. It only clears a folder out when nothing is left in it, and the
+-- note below is always left in it.
+--
 -- Nothing when there is no REAPER to ask: the shipped folder travels with this file and
 -- is still read, so a script that loads this before REAPER is up, or a test, sees the
 -- icons that ship rather than an error.
 function export.userFolder()
     local root = reaper.GetResourcePath and reaper.GetResourcePath()
     if type(root) ~= "string" then return nil end
-    return root .. slash .. "Articulation Icons" .. slash
+    return root .. slash .. "Scripts" .. slash .. "Saxmand ReaPack" .. slash
+        .. "Articulation Icons" .. slash
 end
 
 -- The note that is written into the user's folder, so the standard is where the files
@@ -146,6 +157,11 @@ function export.noteText()
 "Every PNG in this folder is offered in the icon picker, under its own file name. The",
 "folder is read again about once a second, so a file dropped in while the Creator is",
 "open shows up without anything being restarted.",
+"",
+"Folders inside this one are read too, as deep as you care to nest them, so icons can",
+"be sorted by instrument or by where they came from. A folder is only a way of keeping",
+"them: an icon is still named by its file name alone, with no folder in front of it, so",
+"two files of one name in two folders are one icon and only one of them is used.",
 "",
 "These sit beside the icons that ship with the scripts, and win over them: a file named",
 "after one of those replaces it, which is how an icon you do not like gets changed",
@@ -184,9 +200,9 @@ function export.noteText()
 "--------------",
 "",
 "1.  Draw it, or have something draw it -- the prompt below is written for that.",
-"2.  Save it into this folder, named for the icon.",
+"2.  Save it into this folder, or any folder inside it, named for the icon.",
 "3.  In the Creator, open the icon picker on any articulation and search for the name.",
-"    If it is not there, press Icon folder in the picker, which looks again.",
+"    If it is not there, press User icon folder in the picker, which looks again.",
 "4.  The web surface serves these as files of their own. It picks a new one up the next",
 "    time the map is published, which is as soon as anything in it changes.",
 "",
@@ -263,7 +279,18 @@ end
 local files, fileNames, walkedAt
 local WALK_AGAIN_AFTER = 1
 
-local function readFolder(path, into, order)
+-- Subfolders as well, so icons can be kept in folders of their own -- by instrument, by
+-- where they came from -- rather than lying in one heap. A folder is only a way of keeping
+-- them: an icon is still addressed by its file name alone, with no folder in front of it,
+-- which is what lets a map name one without knowing where it is filed. Two files of one
+-- name in two folders are therefore one icon, and the one found last wins, exactly as the
+-- user's folder already wins over the one that ships.
+--
+-- Depth is capped. A folder that leads back to itself -- which an alias will do on this
+-- platform without looking like it does -- is otherwise a walk with no end.
+local MAX_FOLDER_DEPTH = 8
+
+local function readFolder(path, into, order, depth)
     if not path then return end
     local i = 0
     while true do
@@ -280,6 +307,29 @@ local function readFolder(path, into, order)
             if not into[bare] then order[#order + 1] = bare end
             into[bare] = path .. name
         end
+    end
+
+    if (depth or 1) >= MAX_FOLDER_DEPTH then return end
+    if type(reaper.EnumerateSubdirectories) ~= "function" then return end
+    -- Collected before any of them is walked, rather than walked as they are found.
+    -- REAPER holds one folder listing at a time -- which is why there is an index of -1 to
+    -- throw it away -- so asking about a subfolder in the middle of this loop throws away
+    -- the listing the loop is reading. It is read again on the next step, and again on the
+    -- one after, which turns a walk of n folders into n listings of each folder above them.
+    local subfolders, j = {}, 0
+    while true do
+        local name = reaper.EnumerateSubdirectories(path, j)
+        if type(name) ~= "string" then break end
+        j = j + 1
+        -- "." and ".." are not handed back by REAPER, but a stand-in for it may well hand
+        -- back whatever the platform lists, and either of those is this folder again.
+        if name ~= "" and name ~= "." and name ~= ".." then
+            subfolders[#subfolders + 1] = name
+        end
+    end
+    table.sort(subfolders)
+    for _, name in ipairs(subfolders) do
+        readFolder(path .. name .. slash, into, order, (depth or 1) + 1)
     end
 end
 
@@ -613,6 +663,13 @@ export.phrases = {
     ["pull off"]          = "note-tied",
     ["bend up"]           = "bend-up",
     ["bend down"]         = "bend-down",
+    -- A note that climbs away from itself, which is the fall the other way up. "Doit" is
+    -- what a jazz chart writes for it; the scoop, which climbs INTO a note, is the sheet's
+    -- own and is already found by its name.
+    ["rise"]              = "rise",
+    ["rises"]             = "rise",
+    ["doit"]              = "rise",
+    ["doits"]             = "rise",
     ["quarter"]           = "note-quarter",
     ["quarters"]          = "note-quarter",
     ["eight"]             = "note-eighth",
@@ -714,6 +771,21 @@ export.phrases = {
     ["plastic mallet"]    = "plastic-beater",
     ["plastic mallets"]   = "plastic-beater",
     ["plastic"]           = "plastic-beater",
+    ["wood beater"]       = "wood-beater",
+    ["wood beaters"]      = "wood-beater",
+    ["wooden beater"]     = "wood-beater",
+    ["wooden beaters"]    = "wood-beater",
+    ["wood mallet"]       = "wood-beater",
+    ["wood mallets"]      = "wood-beater",
+    ["wooden mallet"]     = "wood-beater",
+    ["wooden mallets"]    = "wood-beater",
+    ["wood"]              = "wood-beater",
+    ["wooden"]            = "wood-beater",
+    ["leather beater"]    = "leather-beater",
+    ["leather beaters"]   = "leather-beater",
+    ["leather mallet"]    = "leather-beater",
+    ["leather mallets"]   = "leather-beater",
+    ["leather"]           = "leather-beater",
     -- A bow on its own is the bow itself. The sheet's bow marks are the up and the down,
     -- which is a direction and not what a bowed cymbal is asking for.
     ["bow"]               = "bow",
@@ -730,6 +802,90 @@ export.phrases = {
     ["88"]                = "88-keys",
     ["full range"]        = "88-keys",
 }
+
+-- A long note, and what it is or what it turns into.
+--
+-- Two families, both of them written the same way by every library: the word for the long
+-- note, then the thing. "Sustain non vib", "Sus to cresc", "Long to sul pont". The long
+-- word in front is not what the articulation is about and the thing after it is, so each
+-- of these is written once and the words that can stand in front of it are put there by
+-- the loop rather than by hand.
+--
+-- long, short and medium are left out of the heads: they are weak words already, so a
+-- name carrying one is asked a second time without it and lands on the bare phrase here.
+-- "Sustain" is not weak -- on its own it is the whole note and has to stay that -- so it
+-- is spelled out.
+--
+-- These have to be phrases rather than left to the scoring. Scored, "Sustain non vib"
+-- finds the sheet's vibrato through "vib" and draws the wavy line, which is the opposite
+-- of what the articulation is.
+do
+    local heads = { "", "sus ", "sustain ", "sustains ", "sustained ", "note " }
+    local tails = {
+        -- An ordinary tone, which a score draws as a straight line where a vibrato has a
+        -- wavy one.
+        ["non vibrato"]        = "non-vibrato",
+        ["non vib"]            = "non-vibrato",
+        ["nonvib"]             = "non-vibrato",
+        ["non vibr"]           = "non-vibrato",
+        ["no vibrato"]         = "non-vibrato",
+        ["no vib"]             = "non-vibrato",
+        ["senza vibrato"]      = "non-vibrato",
+        ["senza vib"]          = "non-vibrato",
+        ["nv"]                 = "non-vibrato",
+        -- Written with stops, which arrive here as spaces.
+        ["n v"]                = "non-vibrato",
+
+        -- And the ones that start as one thing and become another partway through.
+        ["to cresc"]           = "to-cresc",
+        ["to crescendo"]       = "to-cresc",
+        ["cresc end"]          = "to-cresc",
+        ["to delicate end"]    = "to-delicate-end",
+        ["to delicate"]        = "to-delicate-end",
+        ["delicate end"]       = "to-delicate-end",
+        ["to sul pont"]        = "to-sul-pont",
+        ["to sulponti"]        = "to-sul-pont",
+        ["to sulpont"]         = "to-sul-pont",
+        ["to sul ponticello"]  = "to-sul-pont",
+        ["to ponticello"]      = "to-sul-pont",
+        ["to sp"]              = "to-sul-pont",
+        ["to halftone trill"]  = "to-halftone-trill",
+        ["to half tone trill"] = "to-halftone-trill",
+        ["to trill half"]      = "to-halftone-trill",
+        ["to half trill"]      = "to-halftone-trill",
+        ["to wholetone trill"] = "to-wholetone-trill",
+        ["to whole tone trill"]= "to-wholetone-trill",
+        ["to trill whole"]     = "to-wholetone-trill",
+        ["to whole trill"]     = "to-wholetone-trill",
+        -- A trill with nothing said about its step is the whole tone one, as the sheet's
+        -- own plain trill is.
+        ["to trill"]           = "to-wholetone-trill",
+        ["to vib"]             = "to-vib",
+        ["to vibr"]            = "to-vib",
+        ["to vibrato"]         = "to-vib",
+        ["to expressiva"]      = "to-expressiva",
+        ["to espressivo"]      = "to-expressiva",
+        ["to express"]         = "to-expressiva",
+        ["to expressive"]      = "to-expressiva",
+        ["to espr"]            = "to-expressiva",
+        ["to espress"]         = "to-expressiva",
+
+        -- And one that goes nowhere: the bow turns round and the same note carries on.
+        ["rebow"]              = "rebow",
+        ["re bow"]             = "rebow",
+        ["rebows"]             = "rebow",
+        ["rebowed"]            = "rebow",
+        ["rebowing"]           = "rebow",
+        ["bow change"]         = "rebow",
+        ["bow changes"]        = "rebow",
+        ["change bow"]         = "rebow",
+    }
+    for _, head in ipairs(heads) do
+        for tail, icon in pairs(tails) do
+            export.phrases[head .. tail] = icon
+        end
+    end
+end
 
 -- A length in seconds, which is how a library names the tail it leaves behind.
 --

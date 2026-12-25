@@ -11,10 +11,20 @@
 --
 -- WHAT IT IS AND IS NOT
 --
--- A likeness, drawn read-only. It is not the surfaces themselves: each of those owns a
--- window, reads what the Background Server knows about the track in front of it, and acts
--- on a click. Nothing here has a track, so there is nothing to act on, and nothing here
--- opens a window -- it draws into whatever the caller has open.
+-- A likeness. It is not the surfaces themselves: each of those owns a window and reads what
+-- the Background Server knows about the track in front of it. Nothing here opens a window
+-- -- it draws into whatever the caller has open -- and nothing here has a track.
+--
+-- It does answer a press. Clicking an articulation chooses it, as pressing it on a surface
+-- would, and the layers the arrangement hangs on that choice go on and off show just as
+-- they would there. That is most of what the preview is for: whether a map's layering reads
+-- right cannot be told from a still picture of its first articulations.
+--
+-- A press chooses and nothing more. It does not sound the articulation: the only window
+-- that draws these shows maps that are on no track at all, and reading a map should not
+-- play notes at whatever instrument happens to be loaded. The Creator, whose map IS on a
+-- track, has no preview to press -- it writes the script out instead, and the real surfaces
+-- answer a press as they always did.
 --
 -- What it does share is every rule that decides how a map reads: which articulations are
 -- on which layer and which of those are showing (dynamic_layers), what colour a group or
@@ -137,6 +147,9 @@ end
 local REFRESH = 0.35
 
 local cached, cachedToken, cachedAt = nil, nil, nil
+-- Putting every layer back to where it starts, which belongs with the choice further down
+-- and is named here because the build is where a different map is first noticed.
+local unpress
 
 -- token says which map this is: a rebuild happens the moment it changes, whatever the
 -- clock says. live says the map can change without the token changing, which is true of
@@ -146,6 +159,11 @@ function export.tablesFor(map, token, live)
     local stale = cached == nil or cachedToken ~= token
         or (live and (now - (cachedAt or 0)) > REFRESH)
     if stale then
+        -- A different map is a different set of layers, so what was pressed on the last one
+        -- means nothing here: its layer 2 is not this one's. Only on a different map -- the
+        -- same one rebuilt as it is edited keeps what was pressed, which is what forget()
+        -- below is about. Put back to where each layer starts, which for a switch is off.
+        if cachedToken ~= token then unpress() end
         cached = build(map or {})
         cachedToken = token
         cachedAt = now
@@ -155,8 +173,111 @@ end
 
 -- Forgets what was built, so the next ask builds again. For a caller that has just
 -- changed the map and wants the preview to say so now rather than within REFRESH.
+--
+-- The choice is not forgotten with it: this is the same map, a row of it just changed, and
+-- somebody pressing their way through a map's layers while editing it is not asking to be
+-- put back to the top on every keystroke. A choice that no longer fits a shortened layer is
+-- dealt with where it is read, below.
 function export.forget()
     cached, cachedToken, cachedAt = nil, nil, nil
+end
+
+-- =================================================================================
+-- What is chosen on it
+-- =================================================================================
+
+-- Which articulation is chosen in each layer:
+--
+--   chosen[layerNumber] = its index in that layer, counting from ZERO
+--
+-- From zero because that is what dynamic_layers.visibleFor takes: on a real surface the
+-- number comes off a slider, and the preview asks the same question with the same numbers
+-- rather than keeping a second convention of its own and converting at the boundary.
+--
+-- One table for the module, not one per view, so switching between the keyboard and the
+-- list shows the same map in the same state rather than resetting what was pressed.
+local chosen = {}
+
+-- Nothing pressed anywhere, which is every layer back at the place it starts from. Emptied
+-- rather than filled in: where a layer starts is worked out as it is read, so it is one
+-- answer rather than two that could differ.
+function unpress()
+    chosen = {}
+end
+
+-- Where a layer stands before anything has been pressed.
+--
+-- The first articulation, unless the layer holds only that one -- which makes it a switch
+-- rather than a choice, and a switch starts off. That is what the generated script does
+-- with it (initIndex in export.lua), so it is what the preview has to show: a map whose
+-- toggles all came up on would show the layers they govern when the script would not.
+--
+-- Off is the one place a layer's slider has past its last articulation, which is nothing
+-- chosen in that layer. Counting from zero as the slider does, that is the count itself.
+local function startsAt(data, number)
+    if dynamic_layers.layerIsASwitch(data and data.layers, number) then
+        return dynamic_layers.articulationsIn((data.layers or {})[number])
+    end
+    return 0
+end
+
+-- The choice, per layer, as visibleFor wants it, with anything that no longer fits put back
+-- to where the layer starts.
+--
+-- A map is edited while it is previewed: an articulation deleted leaves an index pointing
+-- past the end of its layer, and nothing downstream would fault on that -- it would simply
+-- find no arrangement for an articulation that is not there and show everything. Which is a
+-- preview quietly telling the wrong story, so it is clamped here instead.
+--
+-- The slider runs one place past the last articulation, and that place is allowed: it is
+-- where a layer with nothing chosen in it sits, which is a switch switched off.
+local function selection(data)
+    local out = {}
+    for number, articulations in ipairs(data.layers or {}) do
+        local start = startsAt(data, number)
+        local want = chosen[number] or start
+        local count = #(articulations or {})
+        if count == 0 or want < 0 or want > count then want = start end
+        out[number] = want
+    end
+    return out
+end
+
+-- Taking a press on an articulation: it becomes the chosen one in its layer.
+--
+-- Unless its layer holds only that one. There is nothing to choose between, so the press is
+-- a switch being thrown: on if it was off, and off again if it was on. Pressing the only
+-- articulation of a layer and having nothing happen is the one thing the preview could do
+-- with it that says nothing at all about the map.
+local function take(data, art)
+    if type(art) ~= "table" or not art.layer or not art.artIndex then return end
+    if dynamic_layers.layerIsASwitch(data and data.layers, art.layer)
+        and chosen[art.layer] == art.artIndex then
+        chosen[art.layer] = art.artIndex + 1
+        return
+    end
+    chosen[art.layer] = art.artIndex
+end
+
+-- Whether a press landed on something that was drawn rather than laid out.
+--
+-- The keyboard and the tablet are drawn straight into the window's draw list, so there is
+-- no ImGui item to ask IsItemClicked about and the press is answered from where the mouse
+-- is. Guarded by the window being hovered, which is what keeps a popup standing over the
+-- preview from being clicked through, and by an optional clip -- a key that fell off the
+-- bottom of the tablet is not on the tablet and cannot be pressed.
+--
+-- Answers both whether it was pressed and whether it is merely under the mouse, the second
+-- being what the drawing needs to show that a thing can be pressed at all.
+local function pressed(ctx, x1, y1, x2, y2, clip)
+    if not reaper.ImGui_IsWindowHovered(ctx) then return false, false end
+    local mx, my = reaper.ImGui_GetMousePos(ctx)
+    if clip and not (mx >= clip[1] and mx < clip[3] and my >= clip[2] and my < clip[4]) then
+        return false, false
+    end
+    local over = mx >= x1 and mx < x2 and my >= y1 and my < y2
+    if not over then return false, false end
+    return reaper.ImGui_IsMouseClicked(ctx, 0), true
 end
 
 -- The surfaces' own settings, so a preview is drawn the way the surfaces are set up
@@ -207,14 +328,22 @@ end
 -- What the surfaces share
 -- =================================================================================
 
--- Which layers are on show, for a map nobody is playing.
+-- Which layers are on show, for what is chosen on the preview.
 --
 -- The arrangement in the Creator hides a layer depending on what is chosen on the ones
--- before it; with nothing chosen anywhere that is the first articulation of each, which
--- is what a surface shows the moment a map is loaded. So this is the surface as it
--- arrives, which is the thing worth looking at.
+-- before it. Nothing chosen anywhere is the first articulation of each, which is the
+-- surface as it arrives; pressing one changes the answer here, and the layers it governs
+-- come and go in the drawing, which is the whole of what makes this worth pressing.
 local function showing(data)
-    return dynamic_layers.visibleFor(data.layers, {}, data.layerInfo)
+    return dynamic_layers.visibleFor(data.layers, selection(data), data.layerInfo)
+end
+
+-- Whether this is the articulation chosen in its layer, which is what the surfaces light.
+-- Given the choice rather than the map: each draw works it out once and asks this of every
+-- articulation it draws, and building the table per key would be a walk of the map per key.
+local function isChosen(chose, art)
+    if type(art) ~= "table" or not art.layer then return false end
+    return chose[art.layer] == art.artIndex
 end
 
 -- What a layer is called here, which is what the surfaces call it: the name given in the
@@ -268,10 +397,21 @@ local function drawList(ctx, data, opts)
     local grey = opts.grey or 0x777777FF
     local drawListHandle = reaper.ImGui_GetWindowDrawList(ctx)
     local shown = showing(data)
+    local chose = selection(data)
     local layers = data.layers or {}
     local manyLayers = #layers > 1
 
     if #(data.arts or {}) == 0 then return sayEmpty(ctx, grey) end
+
+    -- A line round the whole of it, as the tablet has round its screen. Without one the
+    -- list runs to the edge of whatever panel it is in and there is nothing to say where
+    -- the surface stops and the window holding it begins. Drawn first, at the full width,
+    -- and closed off at the bottom once the rows have said how tall they were.
+    local frameX, frameY = reaper.ImGui_GetCursorScreenPos(ctx)
+    local frameW = reaper.ImGui_GetContentRegionAvail(ctx)
+    local pad = 4
+    reaper.ImGui_Dummy(ctx, 1, pad)
+    reaper.ImGui_Indent(ctx, pad)
 
     -- The same three questions the surface asks once a frame rather than per row.
     local showGroupColor = settings.listOverview_showGroupColor ~= false
@@ -336,7 +476,9 @@ local function drawList(ctx, data, opts)
                 local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
                 local rowHeight = math.max(textHeight,
                     showIcons and articulation_icons.has(art.icon) and iconHeight or 0)
-                local width = reaper.ImGui_GetContentRegionAvail(ctx)
+                -- Short of the room there is by what the frame takes on the left, so the
+                -- rows sit inside it on both sides rather than running out to meet it.
+                local width = math.max(1, reaper.ImGui_GetContentRegionAvail(ctx) - pad)
 
                 -- A row filled with the articulation's colour, or a square of it beside
                 -- the name: the same two ways the surface draws it, under the same switch.
@@ -359,12 +501,31 @@ local function drawList(ctx, data, opts)
                     gutter = chip + 6
                 end
 
-                reaper.ImGui_Dummy(ctx, width, rowHeight)
+                -- A button rather than a space: the rows are laid out, not drawn, so this
+                -- one can be asked whether it was pressed and need not be hit-tested the
+                -- way the drawn surfaces are.
+                if reaper.ImGui_InvisibleButton(ctx,
+                        "##previewListRow" .. number .. "_" .. tostring(art.artIndex),
+                        math.max(1, width), math.max(1, rowHeight)) then
+                    take(data, art)
+                end
+                local hovered = reaper.ImGui_IsItemHovered(ctx)
+
                 reaper.ImGui_DrawList_AddText(drawListHandle, x + gutter + 2,
                     y + (rowHeight - textHeight) / 2,
                     (artColor and colorFull) and articulation_colors.textOn(art.color)
                         or (opts.text or 0xFFFFFFFF),
                     label)
+
+                -- The chosen one marked, and whatever is under the mouse marked more
+                -- faintly, so it reads as something that can be pressed before it is.
+                if isChosen(chose, art) then
+                    reaper.ImGui_DrawList_AddRect(drawListHandle, x, y, x + width,
+                        y + rowHeight, opts.text or 0xFFFFFFFF, 3, nil, 1)
+                elseif hovered then
+                    reaper.ImGui_DrawList_AddRect(drawListHandle, x, y, x + width,
+                        y + rowHeight, grey, 3, nil, 1)
+                end
 
                 if not layerTop then layerTop = y end
             end
@@ -374,13 +535,19 @@ local function drawList(ctx, data, opts)
             if layerColor and layerTop then
                 local _, bottom = reaper.ImGui_GetItemRectMax(ctx)
                 local left = reaper.ImGui_GetCursorScreenPos(ctx)
-                local width = reaper.ImGui_GetContentRegionAvail(ctx)
+                local width = math.max(1, reaper.ImGui_GetContentRegionAvail(ctx) - pad)
                 reaper.ImGui_DrawList_AddRect(drawListHandle, left, layerTop,
                     left + width, bottom, layerColor, 6)
                 reaper.ImGui_Spacing(ctx)
             end
         end
     end
+
+    reaper.ImGui_Unindent(ctx, pad)
+    reaper.ImGui_Dummy(ctx, 1, pad)
+    local _, frameBottom = reaper.ImGui_GetItemRectMax(ctx)
+    reaper.ImGui_DrawList_AddRect(drawListHandle, frameX, frameY,
+        frameX + math.max(1, frameW), frameBottom, grey, 6, nil, 1)
 end
 
 -- =================================================================================
@@ -402,6 +569,7 @@ local function drawKeyboard(ctx, data, opts)
     -- and in layer order, so a key two faces of one set share answers with the same one
     -- every frame. The surface asks exactly this.
     local shown = showing(data)
+    local chose = selection(data)
     local onKey = {}
     local numbers = {}
     for number in pairs(data.layers or {}) do numbers[#numbers + 1] = number end
@@ -431,9 +599,44 @@ local function drawKeyboard(ctx, data, opts)
     local gap = 2
     local keyW = math.max(18, math.floor((avail - gap) / math.max(1, widest)) - gap)
     local keyH = keyW
-    local textHeight = reaper.ImGui_GetTextLineHeight(ctx)
+
+    -- The text, at the size the surface would have it on a key this size.
+    --
+    -- The surface's own keys are keyboardTrigger_size pixels across and its text is
+    -- keyboardTrigger_textSize points, whatever the window does -- so the two stand in a
+    -- proportion, and that proportion is what a picture of the surface has to keep. The
+    -- preview used to take the window's own text height instead, which is a fixed size on
+    -- a key whose size is whatever room the panel had: a narrow panel got names three
+    -- times too big for their keys and a wide one got names lost on them.
+    --
+    -- Floored at 5, below which nothing is a word any more and the key reads better with
+    -- its name simply too small to make out than with a row of grey mush on it.
+    local font = reaper.ImGui_GetFont(ctx)
+    local fontSize = reaper.ImGui_GetFontSize(ctx)
+    local surfaceKeyW = tonumber(settings.keyboardTrigger_size) or 100
+    local surfaceText = tonumber(settings.keyboardTrigger_textSize) or 14
+    local textSize = math.max(5, surfaceText * keyW / math.max(1, surfaceKeyW))
+    local textHeight = textSize
+    -- CalcTextSize measures at the window's size, not at the one being drawn at, so what
+    -- it answers is scaled by the ratio between the two.
+    local function widthOf(text)
+        local w = reaper.ImGui_CalcTextSize(ctx, text)
+        return w * textSize / math.max(1, fontSize)
+    end
 
     local startX, startY = reaper.ImGui_GetCursorScreenPos(ctx)
+    -- A line round the keyboard, as the tablet has round its screen, so the keys read as
+    -- one surface rather than as a block of squares ending wherever the panel ends. Its
+    -- room is taken off the keys rather than added to them, or the preview would be wider
+    -- than the panel holding it.
+    local pad = 5
+    local keyboardH = #rows * (keyH + gap) + math.floor(keyW / 4) * (#rows - 1) / 2
+    reaper.ImGui_DrawList_AddRect(drawListHandle, startX, startY,
+        startX + math.max(1, avail), startY + keyboardH + pad * 2, grey, 6, nil, 1)
+    startX, startY = startX + pad, startY + pad
+    local clip = { startX - pad, startY - pad,
+                   startX - pad + math.max(1, avail), startY + keyboardH + pad }
+
     for r, row in ipairs(rows) do
         -- Each row is set in by half a key more than the one above it, which is how a
         -- keyboard is staggered and how the surface draws it.
@@ -444,8 +647,14 @@ local function drawKeyboard(ctx, data, opts)
             local y = startY + (r - 1) * (keyH + gap)
             local x2, y2 = x + keyW, y + keyH
 
+            local press, over = false, false
+            if art then
+                press, over = pressed(ctx, x, y, x2, y2, clip)
+                if press then take(data, art) end
+            end
+
             reaper.ImGui_DrawList_AddRectFilled(drawListHandle, x, y, x2, y2,
-                art and 0x2A2A2AFF or 0x00000040, 4)
+                art and (over and 0x3A3A3AFF or 0x2A2A2AFF) or 0x00000040, 4)
 
             if art then
                 local strip = math.max(2, math.floor(keyH * 0.08))
@@ -485,35 +694,43 @@ local function drawKeyboard(ctx, data, opts)
                         top, iconHeight, opts.text or 0xFFFFFFFF)
                 end
                 if group then
-                    local w = reaper.ImGui_CalcTextSize(ctx, group)
-                    reaper.ImGui_DrawList_AddText(drawListHandle,
+                    local w = widthOf(group)
+                    reaper.ImGui_DrawList_AddTextEx(drawListHandle, font, textSize,
                         x + keyW / 2 - w / 2, top + iconHeight,
                         (groupNameInColor and groupColor) or (opts.text or 0xFFFFFFFF),
                         group)
                 end
                 local label = artTitle(art)
-                local w = reaper.ImGui_CalcTextSize(ctx, label)
+                local w = widthOf(label)
                 -- Clipped to the key: a long name on a small key would otherwise run
                 -- across the keys beside it.
                 reaper.ImGui_DrawList_PushClipRect(drawListHandle, x, y, x2, y2, true)
-                reaper.ImGui_DrawList_AddText(drawListHandle,
+                reaper.ImGui_DrawList_AddTextEx(drawListHandle, font, textSize,
                     x + keyW / 2 - w / 2, top + iconHeight + (group and textHeight or 0),
                     opts.text or 0xFFFFFFFF, label)
                 reaper.ImGui_DrawList_PopClipRect(drawListHandle)
+
+                -- The chosen one lit, which is what the surface does with it: a brighter
+                -- line round the key, drawn after the layer's own so it is the one seen.
+                if isChosen(chose, art) then
+                    reaper.ImGui_DrawList_AddRect(drawListHandle, x - 1, y - 1, x2 + 1,
+                        y2 + 1, opts.text or 0xFFFFFFFF, 4, nil, 2)
+                end
             else
                 -- An empty key still says which key it is, which is what makes the
                 -- keyboard readable as a keyboard.
-                local w = reaper.ImGui_CalcTextSize(ctx, key)
-                reaper.ImGui_DrawList_AddText(drawListHandle, x + keyW / 2 - w / 2,
+                local w = widthOf(key)
+                reaper.ImGui_DrawList_AddTextEx(drawListHandle, font, textSize,
+                    x + keyW / 2 - w / 2,
                     y + keyH / 2 - textHeight / 2, 0x555555FF, key)
             end
         end
     end
 
     -- The room the keyboard took, claimed so the window scrolls to it: everything above
-    -- was drawn rather than laid out, and a drawing claims nothing.
-    reaper.ImGui_Dummy(ctx, avail,
-        #rows * (keyH + gap) + math.floor(keyW / 4) * (#rows - 1) / 2)
+    -- was drawn rather than laid out, and a drawing claims nothing. The frame's padding is
+    -- in it, top and bottom, or the line round the bottom row would fall outside.
+    reaper.ImGui_Dummy(ctx, avail, keyboardH + pad * 2)
 end
 
 -- =================================================================================
@@ -613,20 +830,27 @@ local function webGrid(data, layout, lines, broken, groupLines)
     local lineBreaks = not rowsMode and (layout.onGroup or layout.onLayer)
     local keeping = layout.keepSize
 
-    local maxLine = groupLines
+    local sent = groupLines
         and dynamic_layers.maxPerGroup(data.layers, data.layerInfo)
         or dynamic_layers.maxPerLayer(data.layers, data.layerInfo)
+    -- A line holding nothing is a line the arrangement can never put on show, and the page
+    -- drops it where it reads the list: it is no line, so it keeps no room.
+    local maxLine = {}
+    for _, count in ipairs(sent) do
+        if count > 0 then maxLine[#maxLine + 1] = count end
+    end
     local maxKeys, maxInLayer = dynamic_layers.maxArticulations(data.layers, data.layerInfo)
-    local maxLayers = dynamic_layers.maxShown(data.layers, data.layerInfo)
+    -- How many of those lines can be on show AT ONCE, which is not the length of the list:
+    -- the list holds a line for every layer, and a map with an arrangement set can rarely
+    -- show every layer together. Laying the surface out for all of them is the whole
+    -- overshoot -- a row kept for a line that only ever appears in another line's place.
+    local maxLineCount = dynamic_layers.maxLines(data.layers, data.layerInfo, groupLines)
 
-    local maxLineCount = #maxLine
     local maxInOneLine = 0
     for _, count in ipairs(maxLine) do maxInOneLine = math.max(maxInOneLine, count) end
-    -- The two plain numbers count a line the way the layers do, so they are only an answer
-    -- to lines that are layers. Taken alongside the list rather than instead of it, as the
-    -- page takes them.
+    -- The widest line the script counts is only an answer to lines that are layers. Taken
+    -- alongside the list rather than instead of it, as the page takes it.
     if not groupLines or #maxLine == 0 then
-        maxLineCount = math.max(maxLineCount, maxLayers or 0)
         maxInOneLine = math.max(maxInOneLine, maxInLayer or 0)
     end
 
@@ -659,9 +883,16 @@ local function webGrid(data, layout, lines, broken, groupLines)
         -- needs as many rows as the lines need between them -- and as many columns, where
         -- it is laid out down rather than across.
         if lineBreaks then
+            -- Only as many lines as can be on show at once, the fullest of them first.
+            -- Every line of every layer is more lines than the surface ever draws, and
+            -- each of them asks for a row of its own.
+            local fullest = {}
+            for _, size in ipairs(lineSizes) do fullest[#fullest + 1] = size end
+            table.sort(fullest, function(a, b) return a > b end)
+            local howMany = math.max(#lines, math.min(maxLineCount, #fullest))
             local need = 0
-            for _, size in ipairs(lineSizes) do
-                need = need + math.ceil(size
+            for l = 1, howMany do
+                need = need + math.ceil(fullest[l]
                     / (layout.mode == "vertical" and rows or columns))
             end
             if layout.mode == "vertical" then columns = math.max(1, need)
@@ -713,14 +944,30 @@ local function drawWeb(ctx, data, opts)
     local layout = webLayout(data.mapName)
     local lines, broken, groupLines = webLines(data, layout)
     local grid = webGrid(data, layout, lines, broken, groupLines)
+    local chose = selection(data)
 
     -- The device, as big as it goes in the room there is and no bigger than its own shape
     -- allows: the shape is the whole point of drawing one, so the shorter side decides.
+    --
+    -- The SCREEN is the thing that is four to three. It is the page's viewport -- every
+    -- figure the grid works out is in its pixels -- so the case is drawn around it and the
+    -- bezel is added to the outside. It used to be taken out of a case that was itself
+    -- four to three, which left the glass a little wider than that while the keys were
+    -- still scaled by its width: the layout then wanted DEVICE.height * (sw / DEVICE.width)
+    -- of height and the glass had half a bezel less, so the last row of keys was drawn
+    -- below the bottom of the screen and clipped away. Half a bezel is one key's worth of
+    -- nothing on a small map and the whole last row on a map that fills the tablet.
     local availW, availH = reaper.ImGui_GetContentRegionAvail(ctx)
     local ratio = export.DEVICE.width / export.DEVICE.height
-    local boxW = math.min(math.max(200, (availW or 0) - 2),
-                          math.max(150, (availH or 0) - 2) * ratio)
-    local boxH = boxW / ratio
+    local BEZEL = 0.022
+    local roomW = math.max(200, (availW or 0) - 2)
+    local roomH = math.max(150, (availH or 0) - 2)
+    -- The case is the screen plus a bezel either side, and the bezel is a share of the
+    -- screen, so this is the biggest screen whose case still fits either way round.
+    local sh = math.max(100, math.min(roomH / (1 + 2 * BEZEL), roomW / (ratio + 2 * BEZEL)))
+    local sw = sh * ratio
+    local bezel = math.max(3, math.floor(sh * BEZEL))
+    local boxW, boxH = sw + bezel * 2, sh + bezel * 2
 
     local textHeight = reaper.ImGui_GetTextLineHeight(ctx)
     local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
@@ -728,11 +975,9 @@ local function drawWeb(ctx, data, opts)
 
     -- The case, with the screen inset in it, so this reads as a picture of a tablet
     -- rather than as a block of keys that happens to stop where it stops.
-    local bezel = math.max(3, math.floor(boxH * 0.022))
     reaper.ImGui_DrawList_AddRectFilled(drawListHandle, x, y, x2, y2, 0x0A0A0AFF, bezel * 2)
     reaper.ImGui_DrawList_AddRect(drawListHandle, x, y, x2, y2, grey, bezel * 2, nil, 2)
     local sx, sy = x + bezel, y + bezel
-    local sw, sh = boxW - bezel * 2, boxH - bezel * 2
     reaper.ImGui_DrawList_AddRectFilled(drawListHandle, sx, sy, sx + sw, sy + sh,
                                         0x1A1A1AFF, bezel)
 
@@ -848,11 +1093,17 @@ local function drawWeb(ctx, data, opts)
             local kx2, ky2 = kx + keyW, ky + keyH
             if wrapped + 1 > used then used = wrapped + 1 end
 
+            -- A press on the key, held to the screen: a key that wrapped off the bottom
+            -- of the tablet is drawn clipped away, and what cannot be seen cannot be
+            -- pressed.
+            local press, over = pressed(ctx, kx, ky, kx2, ky2, { sx, sy, sx + sw, sy + sh })
+            if press then take(data, art) end
+
             -- The three colours the page gives a key: the layer round it, the group
             -- across the top, the articulation along the bottom.
             local layerColor = tonumber(art.layerColor)
             reaper.ImGui_DrawList_AddRectFilled(drawListHandle, kx, ky, kx2, ky2,
-                0x2A2A2AFF, 4)
+                over and 0x3A3A3AFF or 0x2A2A2AFF, 4)
             local strip = math.max(1, math.floor(keyH * 0.1))
             local groupColor = articulation_colors.rgba(
                 articulation_colors.forGroup(art.group, art.groupColor), 1)
@@ -885,6 +1136,12 @@ local function drawWeb(ctx, data, opts)
                 ky + keyH / 2 - (iconHeight + textHeight) / 2 + iconHeight,
                 opts.text or 0xFFFFFFFF, label)
             reaper.ImGui_DrawList_PopClipRect(drawListHandle)
+
+            -- The chosen one lit, as the page lights the key last pressed on it.
+            if isChosen(chose, art) then
+                reaper.ImGui_DrawList_AddRect(drawListHandle, kx, ky, kx2, ky2,
+                    opts.text or 0xFFFFFFFF, 4, nil, 2)
+            end
         end
 
         -- Where the size is being kept, a line takes the room its fullest version needs
@@ -986,6 +1243,11 @@ end
 -- each have one already, and they are not the same table -- so a caller showing that view
 -- draws it itself and only asks this for the other three. Answers whether it drew
 -- anything, so a caller can tell the two apart without knowing the ids.
+--
+-- opts:
+--   grey, text    the colours to draw in
+--   layoutNames   the maps the web surface's view menu writes to, where it is offered
+--   tip           a tooltip function
 function export.draw(ctx, view, data, opts)
     opts = opts or {}
     if not data then return false end

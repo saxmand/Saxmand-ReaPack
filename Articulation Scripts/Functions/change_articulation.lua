@@ -9,8 +9,27 @@ local dynamic_layers = require("dynamic_layers")
 -- For the "LT: " a live articulation is written with on a note, the MIDI it sends, and
 -- the program change that lets a recording of it be named afterwards.
 local live_articulations = require("live_articulations")
+-- For handing a click on the Creator's own table back to the Creator, which is the only
+-- one that can play a map that is on no track.
+local live_preview = require("live_preview")
 
 local takeClickState = { name = nil, time = 0, count = 0 }
+
+-- Choosing an articulation, as against a note carrying one into the script.
+--
+-- The script keeps the two apart, so that a note played live comes out as the articulation
+-- that was CHOSEN however a recording has moved what is playing -- see last_selected.lua.
+-- Which of the two a write is, only the thing doing the writing can say: @slider runs for
+-- every slider in the script, so the script cannot tell a surface choosing an articulation
+-- from a layer being collapsed while a recording rolls. So the choice is written here, with
+-- it. A script generated before any of this has no slider for it and goes on as it was.
+local function chooseInLayer(track, fxNumber, slider, value)
+    reaper.TrackFX_SetParam(track, fxNumber, slider.param, value)
+    if slider.chosenParam then
+        reaper.TrackFX_SetParam(track, fxNumber, slider.chosenParam, value)
+    end
+end
+export.chooseInLayer = chooseInLayer
 
 local function findParamWithNameAndSetTo(track, fx_index, name, val)
     if not track or not fx_index or not name or not val then 
@@ -118,24 +137,23 @@ function split_exact(str, sep)
     return t
 end
 
--- A note's text, split into the layer parts and the live articulation named at the end of
--- it, if there is one.
+-- A note's text as the layers' parts, with any live articulation taken out of it.
 --
 -- Everything that reads the text back counts the parts off against the layers in order. A
--- live articulation is not one of them, so it has to come out first -- left in, it would
--- be read as the part belonging to whichever layer it lines up with, and that layer would
--- then be reported as naming an articulation it does not have.
+-- live articulation is not one of them, so it has to come out -- left in, it would be read
+-- as the part belonging to whichever layer it lines up with, and that layer would then be
+-- reported as naming an articulation it does not have.
+--
+-- Taken out rather than handed back: a note is one thing or the other, so a text being
+-- rebuilt with the layers in it is a text that is no longer a trigger's.
 local function splitNoteText(currentText)
-    local parts, live = {}, nil
+    local parts = {}
     for _, part in ipairs(split_exact(currentText)) do
-        local name = live_articulations.nameFromNote(part)
-        if name then
-            live = name
-        else
+        if not live_articulations.nameFromNote(part) then
             parts[#parts + 1] = part
         end
     end
-    return parts, live
+    return parts
 end
 
 -- A layer's name as it was typed, joins and all. Not what a surface shows -- that drops
@@ -161,7 +179,12 @@ local function shownLayers(track, artSliders, layerInfo)
     local layers, selected = {}, {}
     for i, slider in ipairs(artSliders or {}) do
         local number = slider.layer or i
-        layers[#layers + 1] = { number = number }
+        -- What the layer holds, so the arrangement can tell a layer sitting past its last
+        -- articulation -- a toggle switched off -- from one that is on something. Without
+        -- it such a layer reads as letting everything through; see dynamic_layers.speaksFor.
+        layers[#layers + 1] = { number = number,
+                                articulations = triggerTableLayers
+                                    and triggerTableLayers[number] or nil }
         if slider.fxNumber then
             -- The slider counts from zero and a layer's articulations from one.
             local idx = reaper.TrackFX_GetParam(track, slider.fxNumber, slider.param)
@@ -171,20 +194,68 @@ local function shownLayers(track, artSliders, layerInfo)
     return dynamic_layers.visible(layers, selected, layerInfo, rawNameOf(layerInfo))
 end
 
+-- How many choices a layer offers, and whether that makes it a switch. Both live with the
+-- rest of what a layer is; the background server asks the same questions.
+local articulationsIn = dynamic_layers.articulationsIn
+local layerIsASwitch = dynamic_layers.layerIsASwitch
+
+-- The parts of a name, joined the way the script reads them back.
+--
+-- A layer with nothing chosen in it leaves an EMPTY part, not no part. The script takes
+-- the parts by position -- part one is layer one -- so a layer that drops out of the
+-- middle of the name has every layer after it read as the wrong one. Empty parts at the
+-- end are dropped, since there is nothing after them to shift and a name should not
+-- trail off in separators.
+local function joinParts(parts)
+    local last = 0
+    for i, part in ipairs(parts) do
+        if part ~= "" then last = i end
+    end
+    return table.concat(parts, " / ", 1, last)
+end
+
 local function getArtNameFromSliders(track, artSliders, layerInfo)
     local shown = shownLayers(track, artSliders, layerInfo)
     -- Built as a list rather than joined as it goes: a skipped layer used to leave the
     -- separator behind it, which with layers being switched off is no longer a corner case.
     local parts = {}
     for i, slider in ipairs(artSliders) do
-        local selectedArticulationIdx, min, max = reaper.TrackFX_GetParam(track, slider.fxNumber, slider.param) -- 0 is the parameter index, 0 is the parameter value
-        if selectedArticulationIdx > -1 and selectedArticulationIdx <= max and not slider.live
-            and shown[slider.layer or i] ~= false then
-            local artNameFromSlider = triggerTableLayers[i][selectedArticulationIdx + 1].articulation
-            parts[#parts + 1] = artNameFromSlider
+        local layer = slider.layer or i
+        if not slider.live and shown[layer] ~= false then
+            local idx = reaper.TrackFX_GetParam(track, slider.fxNumber, slider.param)
+            -- Asked by layer, not by where the slider sits: a live articulation has a
+            -- slider of its own, so the two stopped lining up as soon as a map had one.
+            local inLayer = triggerTableLayers and triggerTableLayers[layer]
+            -- Nothing chosen in this layer -- the position past its last articulation,
+            -- where a layer of one articulation sits when it is switched off -- has no
+            -- entry to name. It still takes its place in the name; see joinParts.
+            local art = inLayer and idx and idx > -1 and inLayer[math.floor(idx) + 1]
+            parts[#parts + 1] = art and art.articulation or ""
         end
     end
-    return table.concat(parts, " / ")
+    return joinParts(parts)
+end
+
+-- The same name, as the Creator's live preview holds it.
+--
+-- A preview is not a script: there is nothing on the track to read, no sliders to ask, and
+-- what each layer is on lives in artSelected instead -- counting from zero, exactly as a
+-- slider does, which is what lets the rest of the naming work either way. The rules it is
+-- built by are the ones above: a layer the arrangement is not showing takes no place in
+-- the name at all, a layer with nothing chosen in it takes an empty place rather than
+-- none, and a live articulation is never part of a played note's name.
+local function getArtNameFromPreview(layers, shown)
+    local parts = {}
+    for layer = 1, #(layers or {}) do
+        local inLayer = layers[layer]
+        local isLive = inLayer and inLayer[1] and inLayer[1].live
+        if inLayer and not isLive and shown[layer] ~= false then
+            local idx = math.floor(tonumber((artSelected or {})[layer]) or 0)
+            local art = idx > -1 and inLayer[idx + 1]
+            parts[#parts + 1] = art and not art.live and art.articulation or ""
+        end
+    end
+    return joinParts(parts)
 end
 
 
@@ -202,14 +273,16 @@ function export.nameWithArticulation(track, artSliders, layerInfo, layerNumber, 
         if layer == layerNumber then
             parts[#parts + 1] = articulation
         elseif not slider.live and shown[layer] ~= false then
-            local idx, min, max = reaper.TrackFX_GetParam(track, slider.fxNumber, slider.param)
-            local inLayer = triggerTableLayers and triggerTableLayers[i]
-            if idx > -1 and idx <= max and inLayer and inLayer[math.floor(idx) + 1] then
-                parts[#parts + 1] = inLayer[math.floor(idx) + 1].articulation
-            end
+            local idx = reaper.TrackFX_GetParam(track, slider.fxNumber, slider.param)
+            -- By layer rather than by slider, as above.
+            local inLayer = triggerTableLayers and triggerTableLayers[layer]
+            local art = inLayer and idx and idx > -1 and inLayer[math.floor(idx) + 1]
+            -- An empty place rather than none, so the layers after it are still read as
+            -- themselves. This used to drop the part, which moved every one after it.
+            parts[#parts + 1] = art and art.articulation or ""
         end
     end
-    return table.concat(parts, " / ")
+    return joinParts(parts)
 end
 
 -- wanted is the articulation the caller means, where it knows: the entry a surface was
@@ -222,7 +295,12 @@ end
 local function layerListOf(triggerTableLayers)
     local list = {}
     for number = 1, #(triggerTableLayers or {}) do
-        if triggerTableLayers[number] then list[#list + 1] = { number = number } end
+        if triggerTableLayers[number] then
+            -- With what the layer holds, as shownLayers passes it: a layer with nothing
+            -- chosen in it says nothing, and that cannot be known from the number alone.
+            list[#list + 1] = { number = number,
+                                articulations = triggerTableLayers[number] }
+        end
     end
     return list
 end
@@ -252,12 +330,17 @@ local function updateSliderFromArticulation(track, articulation, wanted)
         for i, art in ipairs(triggerTables) do
             if art.articulation == articulation
                 and (not wantedLayer or art.layer == wantedLayer) then
-                local selectedArticulationIdx, artMin, artMax = reaper.TrackFX_GetParam(track,
+                local selectedArticulationIdx, artMin = reaper.TrackFX_GetParam(track,
                     artSliders[art.layer].fxNumber, artSliders[art.layer].param)
-                isAToggle = math.floor(artMax) == 0
+                -- One articulation in the layer, not a slider whose top is zero. The
+                -- slider's range is the layer's row count, so a layer of one articulation
+                -- reads 0..1 and never satisfied that -- which is why clicking one of
+                -- these never switched anything: the click asked for the articulation it
+                -- was already on, no slider moved, and the script sent nothing.
+                isAToggle = layerIsASwitch(triggerTableLayers, art.layer)
                 isToggleOn = math.floor(selectedArticulationIdx) == math.floor(artMin)
                 local sliderVal = isAToggle and (isToggleOn and 1 or 0) or art.artInLayer
-                reaper.TrackFX_SetParam(track, artSliders[art.layer].fxNumber, artSliders[art.layer].param, sliderVal)
+                chooseInLayer(track, artSliders[art.layer].fxNumber, artSliders[art.layer], sliderVal)
 
                 local liveArticulationMidiMap = live_articulations.buildArticulationMidiMap(triggerTableLayers)
                 live_articulations.sendArticulationProgramChanges(track, artSliders, liveArticulationMidiMap,
@@ -280,13 +363,44 @@ local function updateSlidersOnAllTrack(articulation, wanted)
     end
 end
 
+-- The state a note is about to be named against: what the layers are, which of them the
+-- arrangement is showing, what each is on, and -- where a surface was clicked -- which
+-- entry it was clicking.
+--
+-- Two places keep that state. A script on the track keeps it in its sliders, and asking it
+-- is also the act of setting it: the slider is read as it was, then moved. The Creator's
+-- live preview keeps it in artSelected and has no script anywhere, so there is nothing to
+-- move and the click has already moved it. Both are answered here, in the same order, so
+-- that everything below names a note by one set of rules whichever of the two is in front
+-- of the surfaces.
+local function articulationStateFor(takeTrack, articulation, wanted)
+    if wanted and wanted.preview and not wanted.live then
+        local layers = triggerTableLayers or {}
+        local info = articulationLayerInfo
+        local shown = dynamic_layers.visibleFor(layers, artSelected, info)
+        local isAToggle = layerIsASwitch(layers, wanted.layer)
+        -- Read the other way round from the slider path. There the slider still holds what
+        -- it held before the click, so "on" is where it sits; here the click has already
+        -- gone through artSelected, so a switch now sitting past its only articulation is
+        -- one that WAS on and has just been switched off.
+        local isToggleOn = isAToggle
+            and math.floor(tonumber((artSelected or {})[wanted.layer]) or 0) ~= 0
+        return wanted, layers, nil, isAToggle, isToggleOn, info, shown,
+            function() return getArtNameFromPreview(layers, shown) end
+    end
+    local existsInScript, layers, artSliders, isAToggle, isToggleOn, info =
+        updateSliderFromArticulation(takeTrack, articulation, wanted)
+    -- After the sliders have been set, so this is the state the note is being named for.
+    local shown = shownLayers(takeTrack, artSliders, info)
+    return existsInScript, layers, artSliders, isAToggle, isToggleOn, info, shown,
+        function() return getArtNameFromSliders(takeTrack, artSliders, info) end
+end
+
 -- Function to set notation text for selected notes
 local function setNotationText(take, articulation, allNotes, forceInsert, wanted)
     local takeTrack = reaper.GetMediaItemTake_Track(take)
-    local existsInScript, triggerTableLayers, artSliders, isAToggle, isToggleOn, layerInfo =
-        updateSliderFromArticulation(takeTrack, articulation, wanted)
-    -- After the sliders have been set, so this is the state the note is being named for.
-    local shown = shownLayers(takeTrack, artSliders, layerInfo)
+    local existsInScript, triggerTableLayers, artSliders, isAToggle, isToggleOn, layerInfo,
+        shown, fullName = articulationStateFor(takeTrack, articulation, wanted)
     
     local noArticaultionProvided = articulation == nil 
     if (existsInScript and existsInScript.articulation) or noArticaultionProvided then
@@ -302,7 +416,7 @@ local function setNotationText(take, articulation, allNotes, forceInsert, wanted
                 
                 if not cmd and not forceInsert then
                     if currentText then
-                        local arts, liveOnNote = splitNoteText(currentText)
+                        local arts = splitNoteText(currentText)
                         --[[ for i, a in ipairs(arts) do
                             for _, t in ipairs(triggerTableLayers[existsInScript.layer]) do
                                 if a == t.articulation then
@@ -328,10 +442,14 @@ local function setNotationText(take, articulation, allNotes, forceInsert, wanted
                             if shown[layerIndex] ~= false then
                                 local found = false
                                 if existsInScript and existsInScript.layer == layerIndex then
-                                    if not isAToggle or not isToggleOn and not existsInScript.live then
-                                        table.insert(newArtsTbl, articulation)
-                                    end
-                                    --newArtsTbl[layerIndex] = (not isAToggle or not isToggleOn) and articulation or ""
+                                    -- A switch that was on has just been switched off, so
+                                    -- this layer names nothing. It still takes its place:
+                                    -- the script reads the parts by position, and leaving
+                                    -- no place had every layer after it read as the wrong
+                                    -- one. See joinParts.
+                                    local names = not isAToggle
+                                        or (not isToggleOn and not existsInScript.live)
+                                    table.insert(newArtsTbl, names and articulation or "")
                                 else
                                     -- What this layer was on, according to the text as it
                                     -- stands. Which part of the text belongs to which layer is
@@ -347,16 +465,24 @@ local function setNotationText(take, articulation, allNotes, forceInsert, wanted
                                         found = true
                                     end
                                     if not found then
-                                        if #layer > 1 then
-                                            if not layer[1].live then                                         
-                                                table.insert(newArtsTbl, layer[1].articulation)
-                                            end
-                                            --newArtsTbl[layerIndex] = layer[1].articulation
-                                        else
-                                            if #triggerTableLayers == layerIndex and not layer[1].live then
-                                                table.insert(newArtsTbl, "")
-                                                --newArtsTbl[layerIndex] = ""
-                                            end
+                                        -- The text said nothing about this layer.
+                                        --
+                                        -- A layer offering a choice is on something, so it
+                                        -- falls back to its first articulation. A layer
+                                        -- offering one articulation is a switch, and
+                                        -- nothing said about it means off -- an empty place
+                                        -- in the name, not no place.
+                                        --
+                                        -- The empty place used to be left only where the
+                                        -- switch happened to be the last layer. Anywhere
+                                        -- else the layer dropped out of the name and every
+                                        -- layer after it was read back as the wrong one,
+                                        -- which is why a switch that was not last never
+                                        -- seemed to be recognised at all.
+                                        if not layer[1].live then
+                                            table.insert(newArtsTbl,
+                                                articulationsIn(layer) > 1
+                                                    and layer[1].articulation or "")
                                         end
                                     end
                                 end
@@ -373,23 +499,29 @@ local function setNotationText(take, articulation, allNotes, forceInsert, wanted
                         --    end
                         --end
 
-                        -- A live articulation already named on this note is not
-                        -- one of the layers and so was not rebuilt with them. Choosing an
-                        -- articulation does not take it off the note.
-                        if liveOnNote then
-                            newArtsTbl[#newArtsTbl + 1] = live_articulations.nameOnNote(liveOnNote)
-                        end
-
-                        newName = table.concat(newArtsTbl, " / ")
+                        -- A live articulation already named on this note is taken off it.
+                        --
+                        -- A note is one thing or the other: either it fires a live
+                        -- articulation, in which case it does not sound at all -- the
+                        -- generated script swallows it -- or it is a note being played
+                        -- with the layers' articulations on it. Naming both said the note
+                        -- was a trigger AND was playing, which is not something that can
+                        -- happen, and the trigger it named would fire again every time the
+                        -- note was read back.
+                        --
+                        -- So choosing an articulation for a note is choosing which of the
+                        -- two it is. The other way round is already this way: naming a live
+                        -- articulation on a note replaces whatever it said before.
+                        newName = joinParts(newArtsTbl)
                     else
-                        newName = getArtNameFromSliders(takeTrack, artSliders, layerInfo)
+                        newName = fullName()
                     end
                 else
                     -- incase we force an articulation on a new note, we do not do it if it already has a note on it.
                     if forceInsert and currentText then
                         newName = nil
                     else
-                        newName = getArtNameFromSliders(takeTrack, artSliders, layerInfo)
+                        newName = fullName()
                     end
                 end
                 if newName then
@@ -457,6 +589,7 @@ local function setNotationOrSelectNotes(take, articulation, allNotes, forceInser
 end
 
 -- Function to set notation text for selected notes
+-- Not called from anywhere, and kept only as the record of what the one above replaced.
 local function setNotationText_OLD(take, articulation, allNotes, isOff)
     local takeTrack = reaper.GetMediaItemTake_Track(take)
     local triggerTables, triggerTableLayers, triggerTableKeys, artSliders, articulationNotFoundParam =
@@ -497,11 +630,14 @@ local function setNotationText_OLD(take, articulation, allNotes, isOff)
 
                     if arts[artLayer] then
                         if isOff and arts[artLayer] == articulation then
-                            table.remove(arts, artLayer)
+                            -- Emptied, not taken out. Taking the part out moved every
+                            -- layer after it up one, so switching a middle layer off
+                            -- renamed the layers below it. See joinParts.
+                            arts[artLayer] = ""
                         else
                             arts[artLayer] = articulation
                         end
-                        newName = table.concat(arts, " / ")
+                        newName = joinParts(arts)
                         replacedName = true
                     end
                     --[[
@@ -518,17 +654,18 @@ local function setNotationText_OLD(take, articulation, allNotes, isOff)
 
                 if not replacedName then
                     -- updates all articulations based on the slider settings
+                    local parts = {}
                     for i, slider in ipairs(artSliders) do
-                        --if slider.layer == artLayer then
-                        --    newName = newName .. (i > 1 and " / " or "") .. articulation
-                        --else
-                        local selectedArticulationIdx, min, max = reaper.TrackFX_GetParam(track, fxNumber, slider.param) -- 0 is the parameter index, 0 is the parameter value
-                        if selectedArticulationIdx > -1 and selectedArticulationIdx <= max then
-                            artNameFromSlider = triggerTableLayers[i][selectedArticulationIdx + 1].articulation
-                            newName = newName .. (i > 1 and " / " or "") .. artNameFromSlider
-                        end
-                        --end
+                        local idx = reaper.TrackFX_GetParam(track, fxNumber, slider.param)
+                        -- By layer rather than by where the slider sits, and asked whether
+                        -- there is an entry there at all: past a layer's last articulation
+                        -- -- where a switch sits when it is off -- there is none, and this
+                        -- used to index straight into it.
+                        local inLayer = triggerTableLayers and triggerTableLayers[slider.layer or i]
+                        local art = inLayer and idx and idx > -1 and inLayer[math.floor(idx) + 1]
+                        parts[#parts + 1] = art and art.articulation or ""
                     end
+                    newName = joinParts(parts)
                 end
                 newName = newName      --.. " / "
             else
@@ -545,7 +682,7 @@ local function setNotationText_OLD(take, articulation, allNotes, isOff)
     mirror_notation_to_unique_text_events(take)
 end
 
-local function setArticulationOnAllSelectedTakes(articulation)
+local function setArticulationOnAllSelectedTakes(articulation, wanted)
     -- Get the number of selected media items
     local itemCount = reaper.CountSelectedMediaItems(0)
     if itemCount > 0 then
@@ -558,7 +695,7 @@ local function setArticulationOnAllSelectedTakes(articulation)
 
             -- Check if the active take is a MIDI take
             if take and reaper.TakeIsMIDI(take) then
-                setNotationOrSelectNotes(take, articulation, true)
+                setNotationOrSelectNotes(take, articulation, true, nil, wanted)
             end
         end
     end
@@ -575,10 +712,10 @@ function setArticulationOnTrack(track, prg)
             else
                 local newVal = prg - countArts
                 if tonumber(selectedArticulationIdx) == 0 and artMin == 0 and artMax == 0 then
-                    reaper.TrackFX_SetParam(track, fxNumber, slider.param, 1)
+                    chooseInLayer(track, fxNumber, slider, 1)
                     return true
                 else
-                    reaper.TrackFX_SetParam(track, fxNumber, slider.param, newVal)
+                    chooseInLayer(track, fxNumber, slider, newVal)
                 end
                 break
             end
@@ -632,7 +769,7 @@ function export.updateArticulationJSFX(take)
             local index = chosen[layerNumber]
             if index then
                 if math.floor(artSelected[layerNumber]) ~= math.floor(index - 1) then
-                    reaper.TrackFX_SetParam(track, fxNumber, artSliders[layerNumber].param, index - 1)
+                    chooseInLayer(track, fxNumber, artSliders[layerNumber], index - 1)
                 end
                 if articulationNotFoundParam then
                     reaper.TrackFX_SetParam(track, fxNumber, articulationNotFoundParam, 0)
@@ -727,6 +864,37 @@ function export.changeArticulation(art, articulation, focusIsOn, forceInsert, li
     -- On the press only. A surface calls this twice for one click, once as the mouse goes
     -- down and again as it comes up (which is what lets a live articulation stop its
     -- note), and a toggle asked twice is a toggle that never happened.
+    -- An articulation of the map the Creator is showing, which is on no track and has no
+    -- script of its own: there is no slider to move. What was chosen is kept where the
+    -- surfaces read it from and the click is handed back to the Creator, which plays it
+    -- with whatever is on the track bypassed, exactly as its own play button does.
+    --
+    -- On the press only, as below: a surface calls this twice for one click, and a layer
+    -- asked to switch twice is a layer that never switched. See live_preview.lua.
+    -- A live articulation is not one of these: it is MIDI of its own that goes straight
+    -- out, which the branch below already sends, press and release and all.
+    if art and art.preview and not art.live then
+        if liveArticulationOff then return end
+        artSelected = artSelected or {}
+        if layerIsASwitch(triggerTableLayers, art.layer) then
+            -- One articulation in a layer is a switch and not a choice, which is how the
+            -- script's own menu treats it too. Counted the way the rest of the file counts
+            -- it -- a live articulation in the layer is not one of its choices.
+            artSelected[art.layer] = (math.floor(artSelected[art.layer] or 0) == 0) and 1 or 0
+        else
+            artSelected[art.layer] = art.artInLayer
+        end
+        live_preview.ask(art.layer)
+        -- And on to name the notes, which a preview was not doing at all: the choice was
+        -- stored, the articulation was played, and the music it was being chosen for was
+        -- left as it was. The naming below reads the preview's layers rather than a
+        -- track's sliders; see articulationStateFor.
+        --
+        -- With the focus on the track there is nothing further to do -- what that means is
+        -- "move the sliders on every selected track", and a preview has none.
+        if focusIsOn == "track" then return end
+    end
+
     if art and art.ix then
         if liveArticulationOff then return end
         -- The track the surfaces are showing, which is what the rest of this file reads
@@ -809,7 +977,7 @@ function export.changeArticulation(art, articulation, focusIsOn, forceInsert, li
         elseif focusIsOn == "take" then
             local threshold = settings and settings.clicks_to_set_take_articulations or 1
             if threshold <= 1 then
-                setArticulationOnAllSelectedTakes(articulation)
+                setArticulationOnAllSelectedTakes(articulation, art)
             else
                 local now = reaper.time_precise()
                 if takeClickState.name == articulation and (now - takeClickState.time) <= 1.0 then
@@ -820,7 +988,7 @@ function export.changeArticulation(art, articulation, focusIsOn, forceInsert, li
                 end
                 takeClickState.time = now
                 if takeClickState.count >= threshold then
-                    setArticulationOnAllSelectedTakes(articulation)
+                    setArticulationOnAllSelectedTakes(articulation, art)
                     takeClickState.count = 0
                 end
             end
@@ -862,7 +1030,7 @@ function export.addCurrentArticulationToNotesWithoutArticulations(take)
                     table.insert(parts, art and art.articulation or "")
                 end
             end
-            local newName = table.concat(parts, " / ")
+            local newName = joinParts(parts)
             if newName ~= "" then
                 local text = file_handling.noteText(noteChannel, notePitch, newName)
                 reaper.MIDI_InsertTextSysexEvt(take, selected, muted, notePpqpos, 15, text, true)

@@ -60,13 +60,13 @@ export.list = {
     },
     { key = "Layer",  group = "identity", order = 130,
       width = { sample = "Layer  X", longest = 20 },
-      button = { panel = "look", at = 30, column = 1, name = "Layer", key = "L", ctrl = true,
+      button = { panel = "extras", at = 40, column = 1, name = "Layer", key = "L", ctrl = true,
         adds = { "LayerColor" },
         tip = "Add Layers to triggers, to have multilayered articulations.\nMultiple layers will be triggered based on articulation name." },
       selection = { kind = "options",  modifiers = { "Same", "Increment" }, default = "Same" },
     },
     { key = "Notation", group = "identity", order = 140, width = { sample = "Notation     X" },
-      button = { panel = "extras", at = 10, column = 1, name = "Notation", key = "O", ctrl = true,
+      button = { panel = "extras", at = 70, column = 1, name = "Notation", key = "O", ctrl = true,
         tip = "Use notation articulations for triggering" },
       editor = { kind = "exactFromTable", width = "set", options = "notation" },
       selection = { kind = "dropDown", label = "Notation", options = "notation" },
@@ -75,8 +75,8 @@ export.list = {
     { family = "Note", pattern = "^Note(%d+)$", label = "Note", group = "switch", order = 210,
       width = { sample = "Note (M)      X" }, lanes = true,
       button = { panel = "mappings", at = 10, name = "Note", key = "N", ctrl = true, buttonType = "multi",
-        tip = "Add a note keyswitch to the articulation.\nIf no velocity is specified, 127 will be used" },
-      editor = { kind = "notes", width = "set" },
+        tip = "Add a note keyswitch to the articulation.\nIf no velocity is specified, 127 will be used.\nOn a layer holding a single articulation -- a toggle -- the velocity\ncan be written as T, and then follows the toggle: 127 while it is on,\n1 when it goes off." },
+      editor = { kind = "notes", width = "set", toggleValue = true },
       selection = { kind = "options",  modifiers = { "Same", "Increment", "Chromatic", "White Keys", "Black Keys" }, default = "Same" },
       spacer = false,
       heldToggle = true,
@@ -87,9 +87,9 @@ export.list = {
     { family = "CC", pattern = "^CC(%d+)$", group = "control", order = 310,
       labelFromKey = true, width = { sample = "CC127 X" }, lanes = true,
       button = { panel = "mappings", at = 20, name = "Controller", key = "C", ctrl = true, buttonType = "popup",
-        tip = "Add a CC switch to the articulation." },
+        tip = "Add a CC switch to the articulation.\nOn a layer holding a single articulation -- a toggle -- the value\ncan be written as T, and then follows the toggle: 127 while it is on,\n0 when it goes off." },
       editor = { kind = "increment", width = "set", min = 0, max = 127, evenDivided = true,
-        default = 0 },
+        default = 0, toggleValue = true },
       selection = { kind = "options",  modifiers = { "Same", "Increment", "Even Divided" }, default = "Same" },
     },
 
@@ -169,7 +169,7 @@ export.list = {
     },
     { key = "Transpose", group = "note", order = 430, width = { sample = "Traspose   X" },
       lanes = true,
-      button = { panel = "extras", at = 20, column = 1, name = "Transpose", key = "T", ctrl = true,
+      button = { panel = "extras", at = 10, column = 1, name = "Transpose", key = "T", ctrl = true,
         tip = "Transpose notes when articulation is selected." },
       editor = { kind = "increment", width = "set", min = -127, max = 127, default = 0 },
       state = { { phase = "afterChannelOutput", at = 10, lines = {
@@ -179,7 +179,7 @@ export.list = {
     },
     { key = "Interval",  group = "note", order = 435, width = { sample = "Interval   X" },
       lanes = true,
-      button = { panel = "extras", at = 30, column = 1, name = "Interval Trigger",
+      button = { panel = "extras", at = 20, column = 1, name = "Interval Trigger",
         tip = "Add trill note to articulations." },
       editor = { kind = "increment", width = "set", min = -127, max = 127 },
       state = {
@@ -304,14 +304,14 @@ export.list = {
     },
 
     { key = "KT", group = "extra", order = 610, width = { sample = "KT X" },
-      button = { panel = "extras", at = 40, column = 1, name = "Keyboard Trigger", key = "K", ctrl = true,
+      button = { panel = "look", at = 50, column = 1, name = "Keyboard Trigger", key = "K", ctrl = true,
         tip = "Set Computer Keyboard Articulation controller keys how you like." },
       editor = { kind = "keyboardTrigger", width = "set" },
       selection = { kind = "keyboardTriggers", label = "Keyboard Triggers" },
       spacer = false,
     },
     { key = "SD", group = "extra", order = 620, width = { sample = "SD X" },
-      button = { panel = "look", at = 70, column = 1, name = "Streamdeck Index", key = "S", ctrl = true,
+      button = { panel = "look", at = 60, column = 1, name = "Streamdeck Index", key = "S", ctrl = true,
         tip = "Set which Streamdeck index to use." },
       editor = { kind = "uniqueNumber", width = "set" },
       selection = { kind = "uniqueNumber", label = "Streamdeck index" },
@@ -319,7 +319,7 @@ export.list = {
     },
     { key = "LiveArticulation", label = "Live", group = "extra", order = 630,
       width = { sample = "Live X" },
-      button = { panel = "extras", at = 50, column = 1, name = "Live Articulation", key = "Q", ctrl = true,
+      button = { panel = "extras", at = 30, column = 1, name = "Live Articulation", key = "Q", ctrl = true,
         tip = "Send note keyswitches and CCs when clicking articulation instead of attaching it to a note.\nThis will not use 'Delay' and 'Layer' or mappings who's relate to incoming notes" },
       editor = { kind = "exact", width = "set", options = "live" },
       selection = { kind = "info", options = "live" },
@@ -327,7 +327,7 @@ export.list = {
     { key = "UIText", group = "extra", order = 640,
       width = { sample = "UIText  X", longest = 0 },
       lanes = true,
-      button = { panel = "look", at = 80, column = 1, name = "UI Text", key = "U", ctrl = true,
+      button = { panel = "look", at = 70, column = 1, name = "UI Text", key = "U", ctrl = true,
         tip = "Add user defined text on the script UI" },
       editor = { kind = "increment", width = "set", text = true, default = "position" },
       selection = { kind = "options",  modifiers = { "Same" } },
@@ -354,7 +354,7 @@ export.list = {
       -- the thing it belongs to, rather than being a 20 in two files that have to agree.
       width = { scale = 20 },
       long = "Colour for the articulation on the surfaces",
-      button = { panel = "look", at = 50, column = 1, name = "Art. color",
+      button = { panel = "look", at = 30, column = 1, name = "Art. color",
         key = "A", ctrl = true,
         tip = "Give each articulation a colour, shown on the surfaces" },
       selection = { kind = "options",  modifiers = { "Same" } },
@@ -397,7 +397,7 @@ export.list = {
       -- No shortcut. ctrl+shift+L, which is what Group color's ctrl+shift+G would say
       -- this should be, belongs to Filter Length, and binding a letter that says nothing
       -- about layers is worse than binding none.
-      button = { panel = "look", at = 40, column = 1, name = "Layer color",
+      button = { panel = "extras", at = 50, column = 1, name = "Layer color",
         defaultOn = true, needs = "Layer",
         tip = "Each layer carries its colour onto the surfaces: round the articulations\n" ..
               "in the list, along the top of a key, and behind a button on the web\n" ..
@@ -427,11 +427,12 @@ export.list = {
             .. "The numbers are filled in from the icons, and from the names where there\n"
             .. "are no icons, when the column is added. Click the heading to do it again." },
       editor = { kind = "autoNumber", width = "set" },
+      selection = { kind = "autoNumber", label = "Auto articulation" },
       spacer = false,
     },
     { key = "Icon", group = "extra", order = 650,
       width = { sample = "Icon  X" },
-      button = { panel = "look", at = 60, column = 1, name = "Icon",
+      button = { panel = "look", at = 40, column = 1, name = "Icon",
         key = "I", ctrl = true,
         tip = "Put a notation icon before the articulation name on the surfaces" },
       editor = { kind = "icon", width = "set" },
@@ -473,6 +474,22 @@ export.derived = {
             { phase = "afterArticulationTracking", at = 10, lines = {
                 { buffer = "noteArticulationTracking_NoteOff" },
                 { buffer = "noteArticulationTracking_NoteOff_filterLane" },
+                -- A held keyswitch is let go of when the note that pressed it ends, so
+                -- what is waiting to be let go of is kept against that note, at
+                -- channel * 128 + note.
+                --
+                -- A choice made by hand -- from a surface, the FX window's own sliders,
+                -- an automation lane -- presses the same keys with no note to end, and
+                -- had nowhere of its own to be kept: it went in at channel 0, note 0,
+                -- where nothing but a C-1 on the first channel would ever let go of it.
+                -- So it is kept here instead, one slot past the 16 x 128 any note can
+                -- reach. Nothing a note does can land on it, and it cannot land on a
+                -- note's. The loop that clears the buffers runs over the notes' slots
+                -- only, which is why this one is cleared here.
+                { "// Where a choice made by hand keeps its held keyswitches, past every note" },
+                { "chosenByHandSlot = 16 * 128;" },
+                { "noteArticulationTracking_NoteOff[chosenByHandSlot] = -1;" },
+                { "noteArticulationTracking_NoteOff_filterLane[chosenByHandSlot] = -1;", after = 1 },
             } },
             { phase = "clear", at = 20, lines = {
                 { "noteArticulationTracking_NoteOff[i] = -1;" },

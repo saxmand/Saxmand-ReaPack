@@ -14,7 +14,7 @@
 local export = {}
 local auto = require("auto_articulation")
 
-local lengthText, wordsText
+local lengthText, wordsText, chordText, joinText
 local opening = true
 
 -- Called when the menu holding these is closed, so the fields are filled from what is
@@ -32,6 +32,19 @@ local function fill(slots, names, exceptLength)
         end
         wordsText[kind] = table.concat(names[kind] or {}, ", ")
     end
+end
+
+-- Shown in milliseconds and kept in seconds. A chord is spread by a few tens of a
+-- millisecond and nothing else here is, so seconds would be three leading zeros and a
+-- digit. Filled on its own rather than in fill(): a length typed past the one after it
+-- refills the length fields mid-edit, and this field has no business being caught in that.
+local function fillChord()
+    chordText = tostring(math.floor(auto.storedChord() * 1000 + 0.5))
+end
+
+-- The same, for the gap that still counts as one note played into the next.
+local function fillJoin()
+    joinText = tostring(math.floor(auto.storedJoin() * 1000 + 0.5))
 end
 
 -- The four rows. `o` carries what differs between the two places this is drawn:
@@ -53,6 +66,8 @@ function export.rows(ctx, o)
     if opening or not lengthText then
         opening = false
         fill(slots, names)
+        fillChord()
+        fillJoin()
     end
 
     reaper.ImGui_TextColored(ctx, grey,
@@ -114,6 +129,61 @@ function export.rows(ctx, o)
             'so "spicc" finds "Spicc." and "Spiccato".')
     end
 
+    -- And the one thing no length can say.
+    --
+    -- Notes held into one another are a legato phrase whatever length they are, and the
+    -- last kind is what plays it. Notes put down together are a chord, and it is not. How
+    -- far apart "together" is allowed to be is the only thing that tells the two apart,
+    -- so it is set here beside the lengths.
+    reaper.ImGui_Separator(ctx)
+    reaper.ImGui_TextColored(ctx, grey, "Notes starting within")
+    reaper.ImGui_SameLine(ctx)
+    reaper.ImGui_SetNextItemWidth(ctx, lengthWidth)
+    pushField()
+    local typedChord, chord = reaper.ImGui_InputText(ctx, "##autoChord", chordText or "",
+        reaper.ImGui_InputTextFlags_CharsDecimal()
+        | reaper.ImGui_InputTextFlags_AutoSelectAll())
+    popField()
+    if chord ~= nil then chordText = chord end
+    if typedChord then
+        local ms = tonumber(chordText)
+        if ms and ms >= 0 then auto.storeChord(ms / 1000) end
+    end
+    reaper.ImGui_SameLine(ctx)
+    reaper.ImGui_TextColored(ctx, grey, "ms of one another are a chord, not a phrase")
+    tip("A chord put down by hand is spread, and a spread chord read as\n" ..
+        "notes played into one another would hand a whole recording its\n" ..
+        auto.LABELS[auto.KINDS]:lower() .. ".\n\n" ..
+        "0 makes a chord only the notes that start on the very same tick.")
+
+    -- And the other end of the same question: how far apart two notes may be and still be
+    -- one played into the next.
+    --
+    -- Only for a map that does not carry an answer of its own. Where it does, that is the
+    -- one used -- the plugin decides a phrase has ended by the same span, so taking it from
+    -- there is what keeps the naming and the playing saying the same thing.
+    reaper.ImGui_TextColored(ctx, grey, "Notes no more than")
+    reaper.ImGui_SameLine(ctx)
+    reaper.ImGui_SetNextItemWidth(ctx, lengthWidth)
+    pushField()
+    local typedJoin, join = reaper.ImGui_InputText(ctx, "##autoJoin", joinText or "",
+        reaper.ImGui_InputTextFlags_CharsDecimal()
+        | reaper.ImGui_InputTextFlags_AutoSelectAll())
+    popField()
+    if join ~= nil then joinText = join end
+    if typedJoin then
+        local ms = tonumber(joinText)
+        if ms and ms >= 0 then auto.storeJoin(ms / 1000) end
+    end
+    reaper.ImGui_SameLine(ctx)
+    reaper.ImGui_TextColored(ctx, grey, "ms apart are one phrase")
+    tip("Notes do not have to overlap to be played into one another:\n" ..
+        "a note that stops where the next one starts is one phrase\n" ..
+        "with it, and a hand leaves a little air besides.\n\n" ..
+        'Only for a map with no "Max time to reset legato" of its own.\n' ..
+        "Where it has one, that is used instead, so the naming and the\n" ..
+        "playing agree about where a phrase stops.")
+
     reaper.ImGui_Separator(ctx)
     -- The one thing in here that does not close the menu: it puts the fields back, which
     -- is worth seeing it do.
@@ -121,9 +191,13 @@ function export.rows(ctx, o)
        reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
         auto.storeSlots(auto.SLOTS)
         auto.storeNames(auto.NAMES)
+        auto.storeChord(auto.CHORD)
+        auto.storeJoin(auto.JOIN)
         fill(auto.storedSlots(), auto.storedNames())
+        fillChord()
+        fillJoin()
     end
-    tip("Puts the lengths and the words back to what they were.")
+    tip("Puts the lengths, the words and the two windows back to what they were.")
 end
 
 -- The switch for one track, under the switch for all of them.

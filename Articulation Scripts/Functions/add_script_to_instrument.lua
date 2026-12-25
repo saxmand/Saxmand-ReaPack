@@ -215,9 +215,12 @@ function ex.updateOrAddMapAfterWait()
     end
 end
 
-function ex.updateMapOnInstrumentsWithMap(mapName)       
+-- importerVals is handed to the generator as it is. The one thing anybody passes in it is
+-- overwrite, which Live preview needs: without it the generator stops to ask whether to
+-- overwrite the file, and a question asked twice a second is not a question.
+function ex.updateMapOnInstrumentsWithMap(mapName, importerVals)       
     if not overWriteFile_Wait then 
-        export.createObjectForExport() -- generate script
+        export.createObjectForExport(importerVals) -- generate script
     else
         overWriteFile_Wait = false
     end

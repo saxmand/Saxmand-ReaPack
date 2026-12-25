@@ -68,6 +68,59 @@ function export.getDefaultColumnName(column_name)
     return features.label(column_name)
 end
 
+--------------------------------------------------------------------------------
+-- A value that follows the toggle
+--------------------------------------------------------------------------------
+--
+-- A keyswitch velocity or a CC value can be written as "T" in place of a number, on a layer
+-- that holds a single articulation -- a toggle. What goes out then follows the toggle
+-- instead of being fixed: full while it is on, and sent again at nothing when it goes off.
+--
+-- Nothing is 0 for a CC and 1 for a keyswitch. A note-on of velocity 0 IS a note-off in
+-- MIDI, so an instrument reading the key as a switch would never see the key arrive at all;
+-- 1 is the quietest a note can be and still be a note.
+--
+-- Only a lone T is it, in either case. Every cell is a string -- from the Creator's text
+-- field and from the map's json alike -- so a number stored as a string is still a number
+-- here, and a title that merely starts with a T is not a toggle value.
+local TOGGLE_ON = 127
+
+function export.isToggleValue(value)
+    return type(value) == "string" and value:match("^%s*[Tt]%s*$") ~= nil
+end
+
+-- What a cell sends. kind is "note" or "cc", and on says which way the toggle is.
+--
+-- A cell that is not a T is handed back as it is, whichever way the toggle is: a fixed
+-- number does not follow the toggle, and belongs to the on side only. Who sends what is the
+-- caller's to decide -- this only says what the number would be.
+function export.toggleValue(value, kind, on)
+    if not export.isToggleValue(value) then return value end
+    if on then return TOGGLE_ON end
+    return kind == "note" and 1 or 0
+end
+
+-- Whether a column's cell takes a T in place of its number. features.lua says so, once,
+-- beside everything else that column's editor does.
+function export.columnTakesToggleValue(column_name)
+    local entry = features.find(column_name)
+    return (entry and entry.editor and entry.editor.toggleValue) == true
+end
+
+-- Which layers hold a single articulation, by layer number.
+--
+-- The layers come from dynamic_layers.layersFrom, which is how the Creator counts them --
+-- the same count the generator makes, so a row's layer here is the layer the script will
+-- have. layerIsASwitch asks the same question of the surfaces' own shape, which is indexed
+-- by layer number rather than packed in order, and cannot be used on these.
+function export.toggleLayers(layers)
+    local toggles = {}
+    for _, layer in ipairs(layers or {}) do
+        if #(layer.articulations or {}) == 1 then toggles[layer.number] = true end
+    end
+    return toggles
+end
+
 function export.createTableOrderFromUsedMappings(mapping)
     return features.order(mapping)
 end

@@ -214,6 +214,30 @@ local function drop_session(guid)
   sessions[guid] = nil
 end
 
+-- Whether connecting to Instrument X should pull its part in rather than push REAPER's
+-- out. Asked once, when a session starts.
+--
+-- "REAPER has nothing" is how an Instrument X part is adopted: link a track with nothing
+-- on it to an Instrument X track that already has music, and the music comes over. What
+-- stood for that was an empty reading of the track -- and an empty reading is not the
+-- same thing. Everything that reads a track for Instrument X leaves out what is muted, so
+-- a track whose items are muted, or whose notes are, reads as empty too; and that is not
+-- a track with nothing on it, it is a part somebody has silenced.
+--
+-- Pulling there did the opposite of what muting asks for twice over: Instrument X went on
+-- playing the notes, and they came back into REAPER as a new item, unmuted, because the
+-- muted one is not somewhere an incoming note can be put. A silenced track pushes now --
+-- the empty reading goes out, and the notes go from Instrument X, which is what muting
+-- the same part does while the link is already up.
+--
+-- Pull from the setup menu still pulls, muted or not: it was asked for by name.
+local function pull_on_connect(track, pending, notes)
+  if pending == "pull" then return true end
+  if pending == "push" then return false end
+  if notes > 0 then return false end
+  return not C.has_muted_notes(track)
+end
+
 local mouse_held = false   -- updated each tick
 local prev_undo, prev_redo = nil, nil
 
@@ -235,7 +259,7 @@ local function service(ses)
     local snap = snapshot(ses)
     ses.ix_was_alive = ixa
     ses.last_x_seq = C.read_seq(ses.p.x2r, "x2r")     -- what's on disk now is old news
-    if pending == "pull" or (pending ~= "push" and #snap.wire == 0) then
+    if pull_on_connect(ses.track, pending, #snap.wire) then
       begin_pull(ses)
     else
       publish(ses)                                    -- REAPER wins on connect
@@ -417,15 +441,37 @@ local function poll_dynamics()
         -- 150 ms -> every 3 s
         dyn_every = math.max(DYN_S, (now() - p0) * 20)
       end
-      if c and c.proj then projs[#projs + 1] = { proj = c.proj, gen = key .. "#" .. c.gen } end
+      if c and c.proj then
+        projs[#projs + 1] = { proj = c.proj, gen = key .. "#" .. c.gen, guid = inst.guid }
+      end
     else
       insts = nil
     end
   end
   if not C.dyn_mirror_on() then return end
+
+  -- Which Instrument X a link's curves come out of. Every one of them was read above; the
+  -- question here is whose answer a link takes, and the only thing that decides it is the
+  -- track's name. Two Instrument X both holding a "Violin 1" both answer, and the first
+  -- asked used to win -- master track, then track order, then chain order, none of which
+  -- has anything to do with which one is playing the part.
+  --
+  -- A link pinned to one is asked that one first. The rest are still asked after it, so a
+  -- pin that no longer finds its instance, or finds one that has no track of this name,
+  -- leaves the link working on the old terms rather than silently going quiet.
+  local function order_for(track)
+    local pinned = C.get_link_fx(track)
+    if not pinned then return projs end
+    local out = {}
+    for _, pj in ipairs(projs) do if pj.guid == pinned then out[#out + 1] = pj end end
+    if #out == 0 then return projs end
+    for _, pj in ipairs(projs) do if pj.guid ~= pinned then out[#out + 1] = pj end end
+    return out
+  end
+
   for _, ses in pairs(sessions) do
     if ses.state == "live" and r.ValidatePtr2(0, ses.track, "MediaTrack*") then
-      for _, pj in ipairs(projs) do
+      for _, pj in ipairs(order_for(ses.track)) do
         local notes = C.ix_track_dynamics(pj.proj, ses.name)
         if notes then
           local snap = snapshot(ses)
@@ -558,6 +604,14 @@ end
 --------------------------------------------------------------------------------
 -- What the Background Server calls
 --------------------------------------------------------------------------------
+
+-- Whether the link is on offer at all, which it is not in a release yet. The server asks
+-- this before it asks anything: where it is no, nothing is linked and nothing can be, so
+-- there is nothing to mirror. The answer itself lives in the core, which is where every
+-- other way in asks it too.
+function export.enabled()
+    return C.is_enabled()
+end
 
 -- Whether any track in this project is linked. The server asks before anything else: a
 -- project that has never heard of Instrument X should not be polling a folder every

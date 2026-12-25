@@ -56,6 +56,9 @@ function EnsureValidContext(ctx)
 end
  ]]
 local dynamic_layers = require("dynamic_layers")
+-- Which articulation is sounding, as against which one was chosen.
+local last_selected = require("last_selected")
+local live_preview = require("live_preview")
 
 local export = {}
 
@@ -417,7 +420,6 @@ function export.listOverviewSurface(focusIsOn, popup)
         reaper.ImGui_PushFont(ctx, font,  math.ceil(settings.listOverview_size/100 * 12
             * (settings.listOverview_textSize or 100)/100))
 
-        local draw_list = reaper.ImGui_GetWindowDrawList(ctx)
 
         reaper.ImGui_SetNextFrameWantCaptureKeyboard(ctx, 1)
         retval, unicode_char = reaper.ImGui_GetInputQueueCharacter(ctx, 0)
@@ -472,15 +474,25 @@ function export.listOverviewSurface(focusIsOn, popup)
         -- track name's own button turns on it: a linked track has no script to open, and
         -- what is behind that name is Instrument X instead.
         local instrumentX = require("instrument_x_setup")
-        local linkedTo = track and instrumentX.core.get_link(track)
+        -- Held back until the link is part of a release: no link is read, so the name
+        -- stays the Creator's and the line below is not offered. (core.is_enabled)
+        local instrumentXOn = instrumentX.core.is_enabled()
+        local linkedTo = instrumentXOn and track and instrumentX.core.get_link(track) or nil
         if linkedTo == "" then linkedTo = nil end
         -- A linked track with no script: the name opens Instrument X rather than the
         -- Creator. A track with a script keeps the script, link or no link -- the script
         -- is what the surface is drawing.
         local nameOpensInstrumentX = linkedTo ~= nil and not path
 
-        btnName = trackNameIsHovered and (scriptAlreadyOpen and "Save script and update" or (path and "Click to edit script" or (nameOpensInstrumentX and "Open Instrument X" or (scriptIsOpen and "Create new script" or "Open script creator")))) or trackName
-        if reaper.ImGui_Selectable(ctx,btnName, true)  or (path and cmd and reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_E())) then
+        -- A preview is the Creator's table, not a script on the selected track: there is
+        -- nothing here to open, to start or to link, so the name says what is being looked
+        -- at and the ways into all three are left out. See live_preview.lua.
+        local previewing = live_preview.showing()
+
+        btnName = (not previewing) and trackNameIsHovered and (scriptAlreadyOpen and "Save script and update" or (path and "Click to edit script" or (nameOpensInstrumentX and "Open Instrument X" or (scriptIsOpen and "Create new script" or "Open script creator")))) or trackName
+        local nameClicked = reaper.ImGui_Selectable(ctx,btnName, true)
+            or (path and cmd and reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_E()))
+        if nameClicked and not previewing then
             if nameOpensInstrumentX then
                 -- Not necessarily on this track: a linked track usually runs nothing at
                 -- all, because Instrument X plays its notes somewhere else.
@@ -500,12 +512,15 @@ function export.listOverviewSurface(focusIsOn, popup)
                 --reaper.TrackFX_Show(track, fxNumber, not val and 3 or 2)
             --end
         end
-        setToolTipFunc(nameOpensInstrumentX
-            and "Open the Instrument X window this track's notes are played by."
-            or "Use cmd+e to open script creator")
-        trackNameIsHovered = reaper.ImGui_IsItemHovered(ctx)
+        setToolTipFunc(previewing
+            and "The Creator's table, as the surfaces see it.\n\n" ..
+                "Switch Live preview off in the Creator to go back\nto the selected track."
+            or (nameOpensInstrumentX
+                and "Open the Instrument X window this track's notes are played by."
+                or "Use cmd+e to open script creator"))
+        trackNameIsHovered = (not previewing) and reaper.ImGui_IsItemHovered(ctx)
 
-        if not path then
+        if not path and not previewing then
             -- The ways out of "there is nothing here yet", as lines of centred writing.
             --
             -- Not buttons: none of the three is the obvious one, so none of them should be
@@ -573,7 +588,7 @@ function export.listOverviewSurface(focusIsOn, popup)
             -- here has is one line of the three saying nothing. A track that is already
             -- linked keeps it whatever REAPER's plugin list says, because the link still
             -- has settings and still has a way off.
-            if linkedTo or instrumentX.core.is_installed() then
+            if instrumentXOn and (linkedTo or instrumentX.core.is_installed()) then
                 row("instrumentX", linkedTo
                         and ("Instrument X: " .. instrumentX.core.display_name(linkedTo))
                         or "Link track to Instrument X",
@@ -592,398 +607,441 @@ function export.listOverviewSurface(focusIsOn, popup)
         reaper.ImGui_PopStyleColor(ctx,4)
         reaper.ImGui_PopStyleVar(ctx)
 
-        if #triggerTableLayers == 1 then
-            reaper.ImGui_Separator(ctx)
-        end
+        -- The line between the name and the list. Above the list rather than in it, so
+        -- it stays with the name and says where the scrolling starts. Drawn whatever the
+        -- map holds: it used to be only for a map of one layer, where there is no layer
+        -- heading below to make the break by itself, and with the name held still there
+        -- is a join to show in either case.
+        reaper.ImGui_Separator(ctx)
         reaper.ImGui_Spacing(ctx)
+
+        -- The list scrolls; the track's name above it does not.
+        --
+        -- A window of its own for the articulations, taking whatever height is left under
+        -- the name, so the list moves and the name stays. The name is the one thing on
+        -- here that says which track any of this belongs to, and on a map long enough to
+        -- scroll it was the first thing to leave the screen.
+        --
+        -- The drawing is taken from this window rather than from the one around it. The
+        -- icons, the colour squares and the box round a layer are drawn by hand at screen
+        -- positions: on the outer window's list they would be painted over the name and
+        -- past the bottom edge, where the rows themselves are clipped to the list.
+        --
+        -- Keeping the window's own padding, which a child window drops unless it is asked
+        -- for. Without it the rows ran the full width of the list, which is where the list
+        -- stops drawing, so the box round a layer was laid exactly on that edge and
+        -- clipped away -- the rows had grown wider by the padding and the border had
+        -- nowhere left to go.
+        --
+        -- A child flag, which is BeginChild's fifth argument: the window flag that used to
+        -- say this is gone from ReaImGui.
+        if reaper.ImGui_BeginChild(ctx, "##articulations", 0, 0,
+                reaper.ImGui_ChildFlags_AlwaysUseWindowPadding()) then
+            local draw_list = reaper.ImGui_GetWindowDrawList(ctx)
+            local posX, posY = reaper.ImGui_GetItemRectMin(ctx)
+            --reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderHovered(), 0x444444FF )
+            --reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Header(), 0x555555FF)
+            --reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderActive(), 0x666666FF)
         
-        local posX, posY = reaper.ImGui_GetItemRectMin(ctx)
-        --reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderHovered(), 0x444444FF )
-        --reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Header(), 0x555555FF)
-        --reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderActive(), 0x666666FF)
-        
 
-        local colorText = true
-        local layerColor
+            local colorText = true
+            local layerColor
 
-        -- Which layers the arrangement in the Creator lets through, for what is selected
-        -- right now. The same question the keyboard trigger and the web surface ask, so
-        -- it is asked in the one place all three share.
-        local dynamicLayersVisible = dynamic_layers.visibleFor(
-            triggerTableLayers, artSelected, articulationLayerInfo)
+            -- Which layers the arrangement in the Creator lets through, for what is selected
+            -- right now. The same question the keyboard trigger and the web surface ask, so
+            -- it is asked in the one place all three share.
+            local dynamicLayersVisible = dynamic_layers.visibleFor(
+                triggerTableLayers, artSelected, articulationLayerInfo)
 
-        -- What a layer is called here. The script carries the name given in the Creator, so
-        -- the surface says the same thing the table does; a layer that was never named has
-        -- only its number to go by. Keys can come back as either, since they went through
-        -- json on the way.
-        local function layerTitle(number)
-            local info = articulationLayerInfo
-                and (articulationLayerInfo[number] or articulationLayerInfo[tostring(number)])
-            local name = info and info.name
-            -- Without the part that joins it to the layers called the same: only one of
-            -- those is ever on show, so they all read as the one thing.
-            if type(name) == "string" and name ~= "" then
-                return dynamic_layers.shownName(name)
+            -- What a layer is called here. The script carries the name given in the Creator, so
+            -- the surface says the same thing the table does; a layer that was never named has
+            -- only its number to go by. Keys can come back as either, since they went through
+            -- json on the way.
+            local function layerTitle(number)
+                local info = articulationLayerInfo
+                    and (articulationLayerInfo[number] or articulationLayerInfo[tostring(number)])
+                local name = info and info.name
+                -- Without the part that joins it to the layers called the same: only one of
+                -- those is ever on show, so they all read as the one thing.
+                if type(name) == "string" and name ~= "" then
+                    return dynamic_layers.shownName(name)
+                end
+                return "Layer " .. number
             end
-            return "Layer " .. number
-        end
 
-        -- Whether this map uses icons at all. A map with none is never given room for
-        -- them, however far up the size is turned: the slider is about the icons, and a
-        -- list with no icons should look exactly as it did before they existed.
-        local anyIcon = false
-        if settings.listOverview_showIcons ~= false and articulation_icons.available() then
+            -- Whether this map uses icons at all. A map with none is never given room for
+            -- them, however far up the size is turned: the slider is about the icons, and a
+            -- list with no icons should look exactly as it did before they existed.
+            local anyIcon = false
+            if settings.listOverview_showIcons ~= false and articulation_icons.available() then
+                for _, layerArts in ipairs(triggerTableLayers) do
+                    for _, art in ipairs(layerArts) do
+                        if articulation_icons.has(art.icon) then anyIcon = true break end
+                    end
+                    if anyIcon then break end
+                end
+            end
+            -- The sheet is white with an alpha channel, so an icon comes out the colour it is
+            -- tinted: the text colour, so it belongs to the name beside it and follows the
+            -- theme without a second sheet.
+            local iconTint = reaper.ImGui_GetStyleColor(ctx, reaper.ImGui_Col_Text())
+            -- Against the text rather than in pixels, so the icons keep their proportion to
+            -- the names when the window's own Size setting is moved.
+            local textHeight = reaper.ImGui_GetTextLineHeight(ctx)
+            local iconHeight = math.ceil(textHeight * (settings.listOverview_iconSize or 150) / 100)
+            local iconWidth = articulation_icons.widthFor(iconHeight)
+            -- How much of a colour square shows around the icon inside it.
+            local chipPadding = 3
+            -- The gutter is always wide enough for the icon AND the square that may go round
+            -- it, so adding a colour to an articulation does not shift its name sideways.
+            local gutterInset = 2
+            local iconGap = math.ceil(iconWidth) + gutterInset + chipPadding * 2 + 4
+            -- The label is pushed right by however many spaces clear the icon. The icon is
+            -- drawn over the row afterwards rather than being part of the label, because a
+            -- Selectable takes text and not pictures, and this keeps its hit area, its
+            -- highlight and its selected state exactly as they were.
+            local spaceWidth = reaper.ImGui_CalcTextSize(ctx, " ")
+            local iconPad = string.rep(" ", spaceWidth > 0 and math.ceil(iconGap / spaceWidth) or 0)
+
+            -- Whether the map uses colours at all, and which of the two ways they are shown.
+            local colorFull = settings.listOverview_colorFull == true
+            local anyColor = false
             for _, layerArts in ipairs(triggerTableLayers) do
                 for _, art in ipairs(layerArts) do
-                    if articulation_icons.has(art.icon) then anyIcon = true break end
+                    if articulation_colors.has(art.color) then anyColor = true break end
                 end
-                if anyIcon then break end
+                if anyColor then break end
             end
-        end
-        -- The sheet is white with an alpha channel, so an icon comes out the colour it is
-        -- tinted: the text colour, so it belongs to the name beside it and follows the
-        -- theme without a second sheet.
-        local iconTint = reaper.ImGui_GetStyleColor(ctx, reaper.ImGui_Col_Text())
-        -- Against the text rather than in pixels, so the icons keep their proportion to
-        -- the names when the window's own Size setting is moved.
-        local textHeight = reaper.ImGui_GetTextLineHeight(ctx)
-        local iconHeight = math.ceil(textHeight * (settings.listOverview_iconSize or 150) / 100)
-        local iconWidth = articulation_icons.widthFor(iconHeight)
-        -- How much of a colour square shows around the icon inside it.
-        local chipPadding = 3
-        -- The gutter is always wide enough for the icon AND the square that may go round
-        -- it, so adding a colour to an articulation does not shift its name sideways.
-        local gutterInset = 2
-        local iconGap = math.ceil(iconWidth) + gutterInset + chipPadding * 2 + 4
-        -- The label is pushed right by however many spaces clear the icon. The icon is
-        -- drawn over the row afterwards rather than being part of the label, because a
-        -- Selectable takes text and not pictures, and this keeps its hit area, its
-        -- highlight and its selected state exactly as they were.
-        local spaceWidth = reaper.ImGui_CalcTextSize(ctx, " ")
-        local iconPad = string.rep(" ", spaceWidth > 0 and math.ceil(iconGap / spaceWidth) or 0)
-
-        -- Whether the map uses colours at all, and which of the two ways they are shown.
-        local colorFull = settings.listOverview_colorFull == true
-        local anyColor = false
-        for _, layerArts in ipairs(triggerTableLayers) do
-            for _, art in ipairs(layerArts) do
-                if articulation_colors.has(art.color) then anyColor = true break end
+            -- How much of a filled row's top edge is painted back to the window colour, to
+            -- keep one row's colour from running into the next. Two pixels: enough to read as
+            -- a gap at any text size, little enough not to look like a rule.
+            local colorFullGap = 2
+            -- The square a colour is shown as when it does not fill the row: as tall as the
+            -- icons so the two line up, and narrow, because it is a marker beside the name
+            -- and not a thing to read.
+            local chipHeight = anyIcon and iconHeight or textHeight
+            local chipWidth = math.max(4, math.ceil(textHeight * 0.28))
+            local chipGap = chipWidth + gutterInset + 6
+            local chipPad = string.rep(" ", spaceWidth > 0 and math.ceil(chipGap / spaceWidth) or 0)
+            -- A row is given a height only when its icon wants more than a line of text, so
+            -- turning the icons down leaves the list exactly as tight as it was without them.
+            local rowHeight = 0
+            if anyIcon and iconHeight > textHeight then
+                rowHeight = math.ceil(iconHeight + 4)
             end
-            if anyColor then break end
-        end
-        -- How much of a filled row's top edge is painted back to the window colour, to
-        -- keep one row's colour from running into the next. Two pixels: enough to read as
-        -- a gap at any text size, little enough not to look like a rule.
-        local colorFullGap = 2
-        -- The square a colour is shown as when it does not fill the row: as tall as the
-        -- icons so the two line up, and narrow, because it is a marker beside the name
-        -- and not a thing to read.
-        local chipHeight = anyIcon and iconHeight or textHeight
-        local chipWidth = math.max(4, math.ceil(textHeight * 0.28))
-        local chipGap = chipWidth + gutterInset + 6
-        local chipPad = string.rep(" ", spaceWidth > 0 and math.ceil(chipGap / spaceWidth) or 0)
-        -- A row is given a height only when its icon wants more than a line of text, so
-        -- turning the icons down leaves the list exactly as tight as it was without them.
-        local rowHeight = 0
-        if anyIcon and iconHeight > textHeight then
-            rowHeight = math.ceil(iconHeight + 4)
-        end
 
-        for layerNumber, layer in ipairs(triggerTableLayers) do 
-            -- A layer an earlier articulation hides is not drawn at all.
-            if dynamicLayersVisible[layerNumber] then
-                local layerX, layerY, layerX2, layerY2
-                local isLayerCollabsed = #layer > 1 and layerCollabsed[layerNumber]
-                local isLive = layer[1].live
-                if #triggerTableLayers > 1 then
-                    layerColor = layer[1].layerColor and tonumber(layer[1].layerColor) or  0x000000FF
+            for layerNumber, layer in ipairs(triggerTableLayers) do 
+                -- A layer an earlier articulation hides is not drawn at all.
+                if dynamicLayersVisible[layerNumber] then
+                    local layerX, layerY, layerX2, layerY2
+                    local isLayerCollabsed = #layer > 1 and layerCollabsed[layerNumber]
+                    local isLive = layer[1].live
+                    if #triggerTableLayers > 1 then
+                        layerColor = layer[1].layerColor and tonumber(layer[1].layerColor) or  0x000000FF
                 
-                    if (isLayerCollabsed) or (settings.listOverview_showLayerText and (#layer > 1 or settings.listOverview_showLayerTextWithSingleArticulation))  then 
-                        reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), 0xAAAAAAFF)
-                        reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderHovered(), 0x222222FF )
-                        reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Header(), 0x000000FF)
-                        reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderActive(), 0x000000FF)
+                        if (isLayerCollabsed) or (settings.listOverview_showLayerText and (#layer > 1 or settings.listOverview_showLayerTextWithSingleArticulation))  then 
+                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), 0xAAAAAAFF)
+                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderHovered(), 0x222222FF )
+                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Header(), 0x000000FF)
+                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderActive(), 0x000000FF)
                     
-                        reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_SelectableTextAlign(), isLayerCollabsed and 0 or 0.5, 0) 
-                        local layerName = layerTitle(layerNumber) .. (isLayerCollabsed and (": " .. ((artSelected and artSelected[layerNumber] and layer[artSelected[layerNumber] + 1]) and layer[artSelected[layerNumber] + 1].articulation or "")) or "")
-                        if isLive then layerName = "Live triggers" end
-                        if reaper.ImGui_Selectable(ctx,layerName, true, selectflag) then 
-                            -- Collapsing is a slider on the script. An Instrument X
-                            -- track's articulations have no script behind them, so there
-                            -- is nothing to set and the header is just a heading.
-                            if artSliders[layerNumber] then
-                                reaper.TrackFX_SetParam(track, fxNumber, artSliders[layerNumber].param + 1, layerCollabsed[layerNumber] and 0 or 1)
+                            reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_SelectableTextAlign(), isLayerCollabsed and 0 or 0.5, 0) 
+                            local layerName = layerTitle(layerNumber) .. (isLayerCollabsed and (": " .. ((artSelected and artSelected[layerNumber] and layer[artSelected[layerNumber] + 1]) and layer[artSelected[layerNumber] + 1].articulation or "")) or "")
+                            if isLive then layerName = "Live triggers" end
+                            if reaper.ImGui_Selectable(ctx,layerName, true, selectflag) then 
+                                -- Collapsing is a slider on the script. An Instrument X
+                                -- track's articulations have no script behind them, so there
+                                -- is nothing to set and the header is just a heading.
+                                if artSliders[layerNumber] then
+                                    reaper.TrackFX_SetParam(track, fxNumber, artSliders[layerNumber].param + 1, layerCollabsed[layerNumber] and 0 or 1)
+                                end
                             end
-                        end
-                        reaper.ImGui_PopStyleColor(ctx,4)
-                        reaper.ImGui_PopStyleVar(ctx)
-                        layerX, layerY = reaper.ImGui_GetItemRectMin(ctx) 
+                            reaper.ImGui_PopStyleColor(ctx,4)
+                            reaper.ImGui_PopStyleVar(ctx)
+                            layerX, layerY = reaper.ImGui_GetItemRectMin(ctx) 
 
-                        if isLayerCollabsed then
-                            reaper.ImGui_Separator(ctx)
-                        end
-                    end             
-                end
-
-                if not isLayerCollabsed or #triggerTableLayers == 1 then
-
-                    local sortedGroups = {}
-                    local groupFound = {}
-                    local groupIndexCount = 1
-                    local layerOrganized = {}
-                    if settings.listOverview_organizeButtonsInGroupNames then 
-                        for artNum, key in ipairs(layer) do  
-                            local group = (key.group and key.group ~= "") and key.group or "NOGROUPTAG"
-                            if not groupFound[group] then 
-                                groupFound[group] = groupIndexCount
-                                sortedGroups[groupFound[group]] = {}
-                                groupIndexCount = groupIndexCount + 1
+                            if isLayerCollabsed then
+                                reaper.ImGui_Separator(ctx)
                             end
-                            table.insert(sortedGroups[groupFound[group]], key)
-                        end         
-                        for artNum, gr in ipairs(sortedGroups) do
-                            for _, art in ipairs(gr) do
-                                table.insert(layerOrganized, art)
-                            end
-                        end   
-                    else
-                        layerOrganized = layer
+                        end             
                     end
+
+                    if not isLayerCollabsed or #triggerTableLayers == 1 then
+
+                        local sortedGroups = {}
+                        local groupFound = {}
+                        local groupIndexCount = 1
+                        local layerOrganized = {}
+                        if settings.listOverview_organizeButtonsInGroupNames then 
+                            for artNum, key in ipairs(layer) do  
+                                local group = (key.group and key.group ~= "") and key.group or "NOGROUPTAG"
+                                if not groupFound[group] then 
+                                    groupFound[group] = groupIndexCount
+                                    sortedGroups[groupFound[group]] = {}
+                                    groupIndexCount = groupIndexCount + 1
+                                end
+                                table.insert(sortedGroups[groupFound[group]], key)
+                            end         
+                            for artNum, gr in ipairs(sortedGroups) do
+                                for _, art in ipairs(gr) do
+                                    table.insert(layerOrganized, art)
+                                end
+                            end   
+                        else
+                            layerOrganized = layer
+                        end
               
 
-                    local groupHeaderShown = {}
-                    local groupAmountTbl = {}
-                    local groupAmount = 0
-                    for artNum, key in ipairs(layerOrganized) do        
-                        if key.group and not groupAmountTbl[key.group] then
-                            groupAmountTbl[key.group] = true
-                            groupAmount = groupAmount + 1
-                        end                
-                    end
-                    -- Coloured articulations sitting flush against each other read as one
-                    -- block of colour, so they are given a little air. At least two
-                    -- pixels, rather than exactly two: the theme may already space them
-                    -- further apart and closing that up is not what was asked for.
-                    -- Read as "not false": on by default, so settings written before the
-                    -- switch existed read as on. Asked once rather than per articulation.
-                    local showGroupColor = settings.listOverview_showGroupColor ~= false
-                    local spacedForColor = anyColor
-                    if spacedForColor then
-                        local spaceX, spaceY = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_ItemSpacing())
-                        reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_ItemSpacing(),
-                            spaceX or 0, math.max(spaceY or 0, 2))
-                    end
-                    for artNum, key in ipairs(layerOrganized) do        
-                        if settings.listOverview_showGroupNameAsHeader then --#triggerTableLayers > 1 then
-                            if key.group and not groupHeaderShown[key.group] and groupAmount > 1 then
-                                groupHeaderShown[key.group] = true
+                        local groupHeaderShown = {}
+                        local groupAmountTbl = {}
+                        local groupAmount = 0
+                        for artNum, key in ipairs(layerOrganized) do        
+                            if key.group and not groupAmountTbl[key.group] then
+                                groupAmountTbl[key.group] = true
+                                groupAmount = groupAmount + 1
+                            end                
+                        end
+                        -- Coloured articulations sitting flush against each other read as one
+                        -- block of colour, so they are given a little air. At least two
+                        -- pixels, rather than exactly two: the theme may already space them
+                        -- further apart and closing that up is not what was asked for.
+                        -- Read as "not false": on by default, so settings written before the
+                        -- switch existed read as on. Asked once rather than per articulation.
+                        local showGroupColor = settings.listOverview_showGroupColor ~= false
+                        local spacedForColor = anyColor
+                        if spacedForColor then
+                            local spaceX, spaceY = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_ItemSpacing())
+                            reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_ItemSpacing(),
+                                spaceX or 0, math.max(spaceY or 0, 2))
+                        end
+                        for artNum, key in ipairs(layerOrganized) do        
+                            if settings.listOverview_showGroupNameAsHeader then --#triggerTableLayers > 1 then
+                                if key.group and not groupHeaderShown[key.group] and groupAmount > 1 then
+                                    groupHeaderShown[key.group] = true
 
-                                -- The group's colour: the one chosen for it, or the one its name is
-                                -- given. Every map has the second -- see derivedGroupColor -- so a
-                                -- group heading reads as that group whether or not anyone set
-                                -- anything, and the same group is the same colour in every map.
-                                --
-                                -- On the heading's text and on the rule beside it, not as a filled
-                                -- bar: the articulations below carry their own colours, and a solid
-                                -- band above them competes with what it is heading.
-                                -- Only where the group's colour is being shown at all:
-                                -- with the switch off a heading falls back to the list's
-                                -- own colours, which is what the two "or"s below give it.
-                                local headingColor = showGroupColor and articulation_colors.rgba(
-                                    articulation_colors.forGroup(key.group, key.groupColor), 1)
+                                    -- The group's colour: the one chosen for it, or the one its name is
+                                    -- given. Every map has the second -- see derivedGroupColor -- so a
+                                    -- group heading reads as that group whether or not anyone set
+                                    -- anything, and the same group is the same colour in every map.
+                                    --
+                                    -- On the heading's text and on the rule beside it, not as a filled
+                                    -- bar: the articulations below carry their own colours, and a solid
+                                    -- band above them competes with what it is heading.
+                                    -- Only where the group's colour is being shown at all:
+                                    -- with the switch off a heading falls back to the list's
+                                    -- own colours, which is what the two "or"s below give it.
+                                    local headingColor = showGroupColor and articulation_colors.rgba(
+                                        articulation_colors.forGroup(key.group, key.groupColor), 1)
 
-                            --if (layerCollabsed[layerNumber]) or (settings.listOverview_showLayerText and (#layer > 1 or settings.listOverview_showLayerTextWithSingleArticulation))  then 
-                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), headingColor or 0xAAAAAAFF)
-                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Separator(), headingColor or 0x4D4D4DFF)
-                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderHovered(), 0x00000000 )
-                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Header(), 0x00000000)
-                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderActive(), 0x00000000)
+                                --if (layerCollabsed[layerNumber]) or (settings.listOverview_showLayerText and (#layer > 1 or settings.listOverview_showLayerTextWithSingleArticulation))  then 
+                                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), headingColor or 0xAAAAAAFF)
+                                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Separator(), headingColor or 0x4D4D4DFF)
+                                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderHovered(), 0x00000000 )
+                                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Header(), 0x00000000)
+                                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderActive(), 0x00000000)
                             
-                                reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_SeparatorTextAlign(), 0.5, 0.5) 
-                                local layerName = key.group
+                                    reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_SeparatorTextAlign(), 0.5, 0.5) 
+                                    local layerName = key.group
                             
-                                reaper.ImGui_SeparatorText(ctx, key.group)
-                                --if reaper.ImGui_Selectable(ctx,layerName, true) then 
-                                    --reaper.TrackFX_SetParam(track, fxNumber, artSliders[layerNumber].param + 1, layerCollabsed[layerNumber] and 0 or 1) 
-                                --end
-                                reaper.ImGui_PopStyleColor(ctx,5)
-                                reaper.ImGui_PopStyleVar(ctx)
-                                groupX, groupY = reaper.ImGui_GetItemRectMin(ctx) 
+                                    reaper.ImGui_SeparatorText(ctx, key.group)
+                                    --if reaper.ImGui_Selectable(ctx,layerName, true) then 
+                                        --reaper.TrackFX_SetParam(track, fxNumber, artSliders[layerNumber].param + 1, layerCollabsed[layerNumber] and 0 or 1) 
+                                    --end
+                                    reaper.ImGui_PopStyleColor(ctx,5)
+                                    reaper.ImGui_PopStyleVar(ctx)
+                                    groupX, groupY = reaper.ImGui_GetItemRectMin(ctx) 
 
-                                if not groupCollabsed[layerNumber] then
-                                    --reaper.ImGui_Separator(ctx)
-                                end
-                            end             
-                        end      
+                                    if not groupCollabsed[layerNumber] then
+                                        --reaper.ImGui_Separator(ctx)
+                                    end
+                                end             
+                            end      
                     
-                        -- A row that carries its own answer gives it, and a row from a
-                        -- script is compared against what its layer has chosen.
-                        --
-                        -- Instrument X's articulations are the first kind: a note holds
-                        -- any number of them at once, so there is no one chosen row for
-                        -- the layer to name. Every such row has a true or a false here,
-                        -- never a nil, so nil still means "ask the layer".
-                        isSelected = key.on
-                        if isSelected == nil then
-                            isSelected = not key.live and key.artInLayer == artSelected[layerNumber]
-                        end
-                        local buttonTitle
-                        --if #key.group > 0 then
-                            buttonTitle = ((not settings.listOverview_showGroupNameAsHeader and key.group and key.group ~= "") and (key.group .. ": " ) or "") 
-                            .. key.title--:gsub("+ ", "+")--:gsub(" ", "\n")                                                    -- .. " " .. colorGradient
-                        --else
-                        ----    buttonTitle = key.title:gsub("+ ", "+")--:gsub(" ", "\n")                                      -- .. " " .. colorGradient
-                        --end
-                        if key.live and not settings.listOverview_showLayerText then 
-                            buttonTitle = buttonTitle .. " [L]"
-                        end
-
-                        -- The gutter before the name holds the icon, or the colour square,
-                        -- or the square around the icon.
-                        --
-                        -- Every name is indented by it, whether or not this articulation
-                        -- has anything to put there: a list where some names start further
-                        -- in than others reads as a ragged edge rather than as a column.
-                        -- An articulation with neither simply has an empty gutter.
-                        local hasIcon = anyIcon and articulation_icons.has(key.icon)
-                        local hasChip = not colorFull and articulation_colors.has(key.color)
-                        local gutter = anyIcon and iconPad or (anyColor and not colorFull and chipPad)
-                        if gutter then buttonTitle = gutter .. buttonTitle end
-
-                        -- A coloured articulation is drawn as a filled row, which is how
-                        -- Reaticulate draws one and where an imported map's colours came
-                        -- from. The fill is the Selectable's own Header colour rather
-                        -- than a rectangle on the draw list: a draw list goes on top of
-                        -- the row, so a rectangle would cover the name and the icon.
-                        --
-                        -- Telling the Selectable it is selected is what makes it paint
-                        -- that Header at all. The chosen articulation is then told apart
-                        -- by being drawn solid while the others are dimmed, so the colour
-                        -- says which articulation it is and the strength says which one
-                        -- is on.
-                        -- Filling the row is one of the two ways a colour is shown, and the
-                        -- settings say which. The other draws a square and leaves the row
-                        -- alone, so the theme's own highlight goes on saying which
-                        -- articulation is chosen.
-                        local fill = colorFull
-                            and articulation_colors.rgba(key.color, isSelected and 1 or 0.45)
-                            or nil
-                        local pushed = 0
-                        if fill then
-                            local hover = articulation_colors.rgba(key.color, isSelected and 1 or 0.7)
-                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Header(), fill)
-                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderHovered(), hover)
-                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderActive(), articulation_colors.rgba(key.color, 1))
-                            -- Black on a light colour, white on a dark one. The name has
-                            -- to be readable on whatever was picked, and half of
-                            -- Reaticulate's own palette is light enough to need black.
-                            reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(),
-                                isSelected and articulation_colors.textOn(key.color) or 0xFFFFFFFF)
-                            pushed = 4
-                        end
-
-                        -- A Selectable puts its label at the top of whatever height it is
-                        -- given, so on a row grown to hold an icon the name floated above
-                        -- it. The y half of this centres the name in the row, which is
-                        -- where the icon is too. The x half is the left alignment it had.
-                        reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_SelectableTextAlign(), 0, 0.5)
-                        local picked = reaper.ImGui_Selectable(ctx, buttonTitle .. "##" .. layerNumber .. ":".. artNum,
-                            fill and true or isSelected, 0, 0, rowHeight)
-                        reaper.ImGui_PopStyleVar(ctx)
-                        if pushed > 0 then reaper.ImGui_PopStyleColor(ctx, pushed) end
-                        if picked then 
-                            articulationChange = true                        
-                            changeArticulation(key, key.articulation, focusIsOn, nil, true)
-                        end
-
-                        -- A gap between one filled row and the next.
-                        --
-                        -- Spacing them further apart does not make one: ImGui grows a
-                        -- Selectable's rect by the item spacing on purpose, so that a
-                        -- run of selected rows draws as one unbroken block. That is the
-                        -- right default for a list and the wrong one here, where each
-                        -- row is a different colour and they ran together.
-                        --
-                        -- So the top edge of the row is painted back to the window's own
-                        -- colour, which is what a gap looks like. Only between rows, not
-                        -- above the first: that edge belongs to the layer above it.
-                        if fill and artNum > 1 then
-                            local gapX, gapY = reaper.ImGui_GetItemRectMin(ctx)
-                            local gapX2 = select(1, reaper.ImGui_GetItemRectMax(ctx))
-                            reaper.ImGui_DrawList_AddRectFilled(draw_list, gapX, gapY,
-                                gapX2, gapY + colorFullGap,
-                                reaper.ImGui_GetStyleColor(ctx, reaper.ImGui_Col_WindowBg()))
-                        end
-
-                        if hasIcon or hasChip then
-                            local itemX, itemY = reaper.ImGui_GetItemRectMin(ctx)
-                            local _, itemY2 = reaper.ImGui_GetItemRectMax(ctx)
-                            local middle = itemY + (itemY2 - itemY) / 2
-                            -- One left edge for everything in the gutter, so the square,
-                            -- the icon and the square around the icon all start together.
-                            local gutterLeft = itemX + gutterInset
-
-                            -- On a filled row the icon takes the text's colour, not the
-                            -- theme's: a white icon on a light fill is as unreadable as
-                            -- white text would be.
-                            local tint = iconTint
-                            if fill then
-                                tint = isSelected and articulation_colors.textOn(key.color) or 0xFFFFFFFF
+                            -- A row that carries its own answer gives it, and a row from a
+                            -- script is compared against what its layer has chosen.
+                            --
+                            -- Instrument X's articulations are the first kind: a note holds
+                            -- any number of them at once, so there is no one chosen row for
+                            -- the layer to name. Every such row has a true or a false here,
+                            -- never a nil, so nil still means "ask the layer".
+                            isSelected = key.on
+                            if isSelected == nil then
+                                isSelected = not key.live and key.artInLayer == artSelected[layerNumber]
+                            end
+                            local buttonTitle
+                            --if #key.group > 0 then
+                                buttonTitle = ((not settings.listOverview_showGroupNameAsHeader and key.group and key.group ~= "") and (key.group .. ": " ) or "") 
+                                .. key.title--:gsub("+ ", "+")--:gsub(" ", "\n")                                                    -- .. " " .. colorGradient
+                            --else
+                            ----    buttonTitle = key.title:gsub("+ ", "+")--:gsub(" ", "\n")                                      -- .. " " .. colorGradient
+                            --end
+                            if key.live and not settings.listOverview_showLayerText then 
+                                buttonTitle = buttonTitle .. " [L]"
                             end
 
-                            if hasChip then
-                                local solid = articulation_colors.rgba(key.color, 1)
+                            -- The gutter before the name holds the icon, or the colour square,
+                            -- or the square around the icon.
+                            --
+                            -- Every name is indented by it, whether or not this articulation
+                            -- has anything to put there: a list where some names start further
+                            -- in than others reads as a ragged edge rather than as a column.
+                            -- An articulation with neither simply has an empty gutter.
+                            local hasIcon = anyIcon and articulation_icons.has(key.icon)
+                            local hasChip = not colorFull and articulation_colors.has(key.color)
+                            local gutter = anyIcon and iconPad or (anyColor and not colorFull and chipPad)
+                            if gutter then buttonTitle = gutter .. buttonTitle end
+
+                            -- A coloured articulation is drawn as a filled row, which is how
+                            -- Reaticulate draws one and where an imported map's colours came
+                            -- from. The fill is the Selectable's own Header colour rather
+                            -- than a rectangle on the draw list: a draw list goes on top of
+                            -- the row, so a rectangle would cover the name and the icon.
+                            --
+                            -- Telling the Selectable it is selected is what makes it paint
+                            -- that Header at all. The chosen articulation is then told apart
+                            -- by being drawn solid while the others are dimmed, so the colour
+                            -- says which articulation it is and the strength says which one
+                            -- is on.
+                            -- Filling the row is one of the two ways a colour is shown, and the
+                            -- settings say which. The other draws a square and leaves the row
+                            -- alone, so the theme's own highlight goes on saying which
+                            -- articulation is chosen.
+                            local fill = colorFull
+                                and articulation_colors.rgba(key.color, isSelected and 1 or 0.45)
+                                or nil
+                            local pushed = 0
+                            if fill then
+                                local hover = articulation_colors.rgba(key.color, isSelected and 1 or 0.7)
+                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Header(), fill)
+                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderHovered(), hover)
+                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_HeaderActive(), articulation_colors.rgba(key.color, 1))
+                                -- Black on a light colour, white on a dark one. The name has
+                                -- to be readable on whatever was picked, and half of
+                                -- Reaticulate's own palette is light enough to need black.
+                                reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(),
+                                    isSelected and articulation_colors.textOn(key.color) or 0xFFFFFFFF)
+                                pushed = 4
+                            end
+
+                            -- A Selectable puts its label at the top of whatever height it is
+                            -- given, so on a row grown to hold an icon the name floated above
+                            -- it. The y half of this centres the name in the row, which is
+                            -- where the icon is too. The x half is the left alignment it had.
+                            reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_SelectableTextAlign(), 0, 0.5)
+                            local picked = reaper.ImGui_Selectable(ctx, buttonTitle .. "##" .. layerNumber .. ":".. artNum,
+                                fill and true or isSelected, 0, 0, rowHeight)
+                            reaper.ImGui_PopStyleVar(ctx)
+                            if pushed > 0 then reaper.ImGui_PopStyleColor(ctx, pushed) end
+                            if picked then 
+                                articulationChange = true                        
+                                changeArticulation(key, key.articulation, focusIsOn, nil, true)
+                            end
+
+                            -- A gap between one filled row and the next.
+                            --
+                            -- Spacing them further apart does not make one: ImGui grows a
+                            -- Selectable's rect by the item spacing on purpose, so that a
+                            -- run of selected rows draws as one unbroken block. That is the
+                            -- right default for a list and the wrong one here, where each
+                            -- row is a different colour and they ran together.
+                            --
+                            -- So the top edge of the row is painted back to the window's own
+                            -- colour, which is what a gap looks like. Only between rows, not
+                            -- above the first: that edge belongs to the layer above it.
+                            if fill and artNum > 1 then
+                                local gapX, gapY = reaper.ImGui_GetItemRectMin(ctx)
+                                local gapX2 = select(1, reaper.ImGui_GetItemRectMax(ctx))
+                                reaper.ImGui_DrawList_AddRectFilled(draw_list, gapX, gapY,
+                                    gapX2, gapY + colorFullGap,
+                                    reaper.ImGui_GetStyleColor(ctx, reaper.ImGui_Col_WindowBg()))
+                            end
+
+                            -- A bar down each side of the row that is sounding.
+                            --
+                            -- The highlight says which articulation was chosen and this says
+                            -- which one is being played, which with "Stay on last selected
+                            -- articulation" switched on are two different questions: the
+                            -- keyboard goes on playing the chosen one while a recording plays
+                            -- something else underneath. See last_selected.lua.
+                            if last_selected.isPlaying(artPlaying, layerNumber, key.artInLayer, key.live) then
+                                local barX, barY = reaper.ImGui_GetItemRectMin(ctx)
+                                local barX2, barY2 = reaper.ImGui_GetItemRectMax(ctx)
+                                last_selected.drawBars(draw_list, barX, barY, barX2, barY2,
+                                    reaper.ImGui_GetStyleColor(ctx, reaper.ImGui_Col_Text()))
+                            end
+
+                            if hasIcon or hasChip then
+                                local itemX, itemY = reaper.ImGui_GetItemRectMin(ctx)
+                                local _, itemY2 = reaper.ImGui_GetItemRectMax(ctx)
+                                local middle = itemY + (itemY2 - itemY) / 2
+                                -- One left edge for everything in the gutter, so the square,
+                                -- the icon and the square around the icon all start together.
+                                local gutterLeft = itemX + gutterInset
+
+                                -- On a filled row the icon takes the text's colour, not the
+                                -- theme's: a white icon on a light fill is as unreadable as
+                                -- white text would be.
+                                local tint = iconTint
+                                if fill then
+                                    tint = isSelected and articulation_colors.textOn(key.color) or 0xFFFFFFFF
+                                end
+
+                                if hasChip then
+                                    local solid = articulation_colors.rgba(key.color, 1)
+                                    if hasIcon then
+                                        -- Around the icon: the square becomes the icon's
+                                        -- background, so the two are one mark rather than two
+                                        -- things competing for the gutter.
+                                        local boxW = math.ceil(articulation_icons.widthFor(iconHeight)) + chipPadding * 2
+                                        local boxH = math.ceil(iconHeight) + chipPadding * 2
+                                        reaper.ImGui_DrawList_AddRectFilled(draw_list, gutterLeft,
+                                            middle - boxH / 2, gutterLeft + boxW, middle + boxH / 2,
+                                            solid, 4)
+                                        -- and the icon has to be readable on it
+                                        tint = articulation_colors.textOn(key.color)
+                                    else
+                                        reaper.ImGui_DrawList_AddRectFilled(draw_list, gutterLeft + 1,
+                                            middle - chipHeight / 2, gutterLeft + 1 + chipWidth,
+                                            middle + chipHeight / 2, solid, 2)
+                                    end
+                                end
+
                                 if hasIcon then
-                                    -- Around the icon: the square becomes the icon's
-                                    -- background, so the two are one mark rather than two
-                                    -- things competing for the gutter.
-                                    local boxW = math.ceil(articulation_icons.widthFor(iconHeight)) + chipPadding * 2
-                                    local boxH = math.ceil(iconHeight) + chipPadding * 2
-                                    reaper.ImGui_DrawList_AddRectFilled(draw_list, gutterLeft,
-                                        middle - boxH / 2, gutterLeft + boxW, middle + boxH / 2,
-                                        solid, 4)
-                                    -- and the icon has to be readable on it
-                                    tint = articulation_colors.textOn(key.color)
-                                else
-                                    reaper.ImGui_DrawList_AddRectFilled(draw_list, gutterLeft + 1,
-                                        middle - chipHeight / 2, gutterLeft + 1 + chipWidth,
-                                        middle + chipHeight / 2, solid, 2)
+                                    -- Inside the square when there is one, which means past
+                                    -- its padding and no further: adding the gutter's own
+                                    -- inset on top of that put the icon off to the right of
+                                    -- the square it is supposed to sit in.
+                                    local iconLeft = gutterLeft + (hasChip and chipPadding or 2)
+                                    articulation_icons.draw(draw_list, key.icon, iconLeft,
+                                        middle - iconHeight / 2, iconHeight, tint)
                                 end
                             end
-
-                            if hasIcon then
-                                -- Inside the square when there is one, which means past
-                                -- its padding and no further: adding the gutter's own
-                                -- inset on top of that put the icon off to the right of
-                                -- the square it is supposed to sit in.
-                                local iconLeft = gutterLeft + (hasChip and chipPadding or 2)
-                                articulation_icons.draw(draw_list, key.icon, iconLeft,
-                                    middle - iconHeight / 2, iconHeight, tint)
+                            --liveArticulationOff
+                            if reaper.ImGui_IsItemHovered(ctx) then
+                                local edited = reaper.ImGui_IsItemActivated( ctx )
+                                if edited then 
+                                    changeArticulation(key, key.articulation, focusIsOn)
+                                end
+                            end
+                            notation_events.buttons_tooltip()
+                            if not layerX then 
+                                layerX, layerY = reaper.ImGui_GetItemRectMin(ctx) 
                             end
                         end
-                        --liveArticulationOff
-                        if reaper.ImGui_IsItemHovered(ctx) then
-                            local edited = reaper.ImGui_IsItemActivated( ctx )
-                            if edited then 
-                                changeArticulation(key, key.articulation, focusIsOn)
-                            end
-                        end
-                        notation_events.buttons_tooltip()
-                        if not layerX then 
-                            layerX, layerY = reaper.ImGui_GetItemRectMin(ctx) 
-                        end
-                    end
-                    if spacedForColor then reaper.ImGui_PopStyleVar(ctx) end
+                        if spacedForColor then reaper.ImGui_PopStyleVar(ctx) end
                 
-                end
+                    end
             
-                if layerColor and layerX then 
-                    layerX2, layerY2 = reaper.ImGui_GetItemRectMax(ctx)
-                    reaper.ImGui_DrawList_AddRect(draw_list, layerX, layerY, layerX2, layerY2, layerColor, 6)
-                    reaper.ImGui_Spacing(ctx)
+                    if layerColor and layerX then 
+                        layerX2, layerY2 = reaper.ImGui_GetItemRectMax(ctx)
+                        reaper.ImGui_DrawList_AddRect(draw_list, layerX, layerY, layerX2, layerY2, layerColor, 6)
+                        reaper.ImGui_Spacing(ctx)
+                    end
                 end
-            end
-        end 
+            end 
+
+            reaper.ImGui_EndChild(ctx)
+        end
         
         if not isWindowFocused then
             --reaper.JS_Window_SetFocus(focusedPopupWindowList) 

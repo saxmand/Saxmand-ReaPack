@@ -8,6 +8,10 @@ local export = {}
 local auto_articulation = require("auto_articulation")
 local auto_articulation_ui = require("auto_articulation_ui")
 
+-- Whether a note carrying an articulation moves what was chosen, or only what is playing.
+-- Read out of the same ExtState the script is told it from, so there is one answer.
+local last_selected = require("last_selected")
+
 
 
 
@@ -43,6 +47,20 @@ local function notation_events_settings()
     end
     setToolTipFunc("The note lengths the four kinds are divided by, and the words an\n" ..
         "articulation's name is looked for under where it has no icon.")
+
+    -- What a note played live comes out as. A note off the timeline carries its own
+    -- articulation and is unaffected either way; this is about the ones that do not.
+    local stayOn = last_selected.storedOn()
+    if reaper.ImGui_Checkbox(ctx, "Stay on last selected articulation", stayOn) then
+        last_selected.storeOn(not stayOn)
+    end
+    setToolTipFunc("A note played live comes out as the articulation you chose, whatever\n" ..
+        "the recording playing under it is on.\n\n" ..
+        "Choose Legato, play a phrase that ends on a Staccato, then play the\n" ..
+        "keyboard: with this on you get the Legato. With it off the recording\n" ..
+        "leaves the script wherever it ended, which is what it used to do.\n\n" ..
+        "The surfaces mark the two apart: the articulation you chose is the\n" ..
+        "highlighted one, and bars either side of a button show what is playing.")
 
     if reaper.ImGui_Checkbox(ctx, "Add current articulation to new notes", settings.add_current_articulation_to_new_notes) then
         settings.add_current_articulation_to_new_notes = not settings.add_current_articulation_to_new_notes
@@ -140,7 +158,9 @@ function export.options()
         local midi_editor = reaper.MIDIEditor_GetActive()
 
         local instrumentX = require("instrument_x_setup")
-        local linked = track and instrumentX.core.get_link(track)
+        -- No link is read where the link is held back (core.is_enabled), so Options is
+        -- the script's own menu and nothing else.
+        local linked = instrumentX.core.is_enabled() and track and instrumentX.core.get_link(track)
         if linked and linked ~= "" then
             instrumentXOptions(linked, instrumentX)
             reaper.ImGui_EndMenu(ctx)

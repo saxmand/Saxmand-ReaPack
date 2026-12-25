@@ -24,3 +24,21 @@ Articulation Scripts/settings/
 # A screenshot the OCR capture used to leave inside the package. It is written to the
 # temp folder now; this keeps an old copy from coming back.
 Articulation Scripts/Functions/reaper_ocr_capture.png
+
+# Where a user keeps icons of their own. It sits beside the installed package, which on
+# this machine is the repository itself, so it would otherwise turn up as untracked files
+# and could be published by a too-broad `git add`.
+Articulation Icons/
+
+# luac writes this beside whatever it was pointed at when it is run without -o. It is
+# bytecode of a single file, belongs to nobody, and Functions/*.lua in @provides would
+# not ship it -- but Functions/*.dat would, under a name nothing loads.
+luac.out
+*/luac.out
+*/*/luac.out
+
+# A rejected patch's backup, and the globals checker, both local working files.
+*.rej
+*.rej.orig
+.dev_globals_check.py
+.vscode/

@@ -91,6 +91,8 @@ dynamic_layers = require("dynamic_layers")
 -- Which articulation a note's length calls for. The server only carries the switch for
 -- one track here; the choosing itself is the reader's and the engine's.
 auto_articulation = require("auto_articulation")
+-- Whether a note carrying an articulation moves what was chosen, or only what is playing.
+last_selected = require("last_selected")
 -- And the part that notices there are recorded notes to ask about.
 auto_articulation_apply = require("auto_articulation_apply")
 articulation_reader = require("read_articulation_script")
@@ -334,6 +336,9 @@ local instrumentXAskedAt, instrumentXWanted, instrumentXFolderMissing = 0, false
 local INSTRUMENT_X_ASK_EVERY = 0.5
 
 local function mirrorInstrumentX()
+    -- Held back until the link is part of a release: nothing can be linked, so there is
+    -- nothing to mirror and no folder to watch. (instrument_x_core.is_enabled)
+    if not instrument_x.enabled() then return end
     local now = reaper.time_precise()
     if now - instrumentXAskedAt >= INSTRUMENT_X_ASK_EVERY then
         instrumentXAskedAt = now
@@ -369,6 +374,9 @@ local function instrumentXIsShowing()
 end
 
 local function mirrorInstrumentXArticulations(theTrack, theFxName)
+    -- As above. The signature stays nil, so instrumentXIsShowing() stays false and every
+    -- surface reads the track as a track with no link.
+    if not instrument_x.enabled() then return end
     local now = reaper.time_precise()
     local signature = (theTrack and not theFxName) and instrument_x_articulations.signature(theTrack) or nil
 
@@ -503,6 +511,168 @@ local function publishInstrumentXToWeb()
     local first = instrument_x_articulations.firstOn(triggerTables)
     reaper.SetExtState("articulationMapOnDevice", "selectedArticulationIdx",
         first and tostring(first.programChange) or "", false)
+end
+
+-- What every surface is told about the map they are holding, wherever it came from.
+--
+-- The layer questions are the same three the keyboard trigger and the List Overview
+-- ask, answered here because only the server knows what the map is set to from one
+-- moment to the next, and the presses come back the same way. None of it reads a
+-- script: a map the Creator is showing has no script and is laid out by the same
+-- rules. See live_preview.lua.
+local function serveMapToSurfaces(focusIsOn)
+    -- Which layers the arrangement is letting through, for the web surface to
+    -- draw by: the same question the keyboard trigger and the List Overview ask,
+    -- asked here because only the server knows what the script is set to from one
+    -- moment to the next. A few bytes, so it goes every loop like the rest.
+    reaper.SetExtState("articulationMapOnDevice", "visibleLayers",
+        dynamic_layers.visibleText(triggerTableLayers, artSelected, articulationLayerInfo),
+        false)
+    -- And the most that can ever be on show at once, which a surface laying out a
+    -- row or a column per layer has to know before it can size anything. Only the
+    -- script can say it: which layers are two faces of one thing is in the names
+    -- it carries, not in what the page is sent -- and so is which layers the
+    -- arrangement can put on show together, which is the other half of the answer.
+    --
+    -- Counted both ways, lines that are layers and lines that are groups, since a
+    -- surface put to one or the other needs its own count. The lists below say how
+    -- full each line can be; these say how many of them there can be.
+    reaper.SetExtState("articulationMapOnDevice", "maxLayers",
+        dynamic_layers.maxLines(triggerTableLayers, articulationLayerInfo) .. ":" ..
+        dynamic_layers.maxLines(triggerTableLayers, articulationLayerInfo, true),
+        false)
+    -- And how many keys that is: the most that can be on show at once, and the
+    -- most any one line of them can hold. A surface told to keep its keys the
+    -- same size as the layers come and go is sized from these.
+    local maxKeys, widestLayer =
+        dynamic_layers.maxArticulations(triggerTableLayers, articulationLayerInfo)
+    reaper.SetExtState("articulationMapOnDevice", "maxArticulations",
+        maxKeys .. ":" .. widestLayer, false)
+    -- And line by line, for a surface that gives a layer rows or columns of its
+    -- own: how many rows a line needs cannot be worked out from a total.
+    reaper.SetExtState("articulationMapOnDevice", "maxPerLayer",
+        table.concat(dynamic_layers.maxPerLayer(triggerTableLayers,
+            articulationLayerInfo), ":"), false)
+    -- And the same again a group at a time, for a surface that gives each group a
+    -- line rather than each layer. Counted here for the same reason: which layers
+    -- are two faces of one thing is in the names the script carries.
+    reaper.SetExtState("articulationMapOnDevice", "maxPerGroup",
+        table.concat(dynamic_layers.maxPerGroup(triggerTableLayers,
+            articulationLayerInfo), ":"), false)
+    -- What the layers are called, for a surface that writes the name beside the
+    -- line. The page is told the group of every articulation already; the layer's
+    -- name is the script's, and nothing else on the page carries it.
+    reaper.SetExtState("articulationMapOnDevice", "layerNames",
+        dynamic_layers.namesText(triggerTableLayers, articulationLayerInfo), false)
+    
+    
+    
+    local articulationPressedFromDevice = reaper.GetExtState("articulationMapOnDevice", "setArticulationFromDevicePressed")
+    if articulationPressedFromDevice ~= "" then
+        if triggerTables and triggerTables[articulationPressedFromDevice + 1] then
+            changeArticulation(triggerTables[articulationPressedFromDevice + 1], triggerTables[articulationPressedFromDevice + 1].articulation, focusIsOn)
+        end
+        reaper.SetExtState("articulationMapOnDevice", "setArticulationFromDevicePressed", "", false)
+    end
+
+    local articulationReleasedFromDevice = reaper.GetExtState("articulationMapOnDevice", "setArticulationFromDeviceReleased")
+    if articulationReleasedFromDevice ~= "" then
+        if triggerTables and triggerTables[articulationReleasedFromDevice + 1] then
+            changeArticulation(triggerTables[articulationReleasedFromDevice + 1], triggerTables[articulationReleasedFromDevice + 1].articulation, focusIsOn, nil, true)
+        end
+        reaper.SetExtState("articulationMapOnDevice", "setArticulationFromDeviceReleased", "", false)
+    end
+end
+
+-- The Creator's own table, in place of whatever is on the track
+--
+-- With Live preview on, the surfaces show the map being edited and follow it as it is
+-- typed. Nothing has been generated and nothing has been put on a track: the map comes
+-- across as the JSON a script carries at the top of it and is read by the same two
+-- functions a script's read uses, so it is laid out by exactly the rules the real script
+-- would be. See live_preview.lua.
+local live_preview = require("live_preview")
+local livePreviewSignature = nil
+
+local function livePreviewIsShowing()
+    return livePreviewSignature ~= nil
+end
+
+-- Said when something else has written over the tables, so that the mirror below reads the
+-- preview again rather than leaving the surfaces on whatever replaced it.
+function forgetLivePreview()
+    livePreviewSignature = nil
+end
+
+-- Read when the Creator says it has written something, and not otherwise: the stamp
+-- changes once per edit, where the map itself is a few hundred lines of JSON.
+local function mirrorLivePreview()
+    local signature = live_preview.signature()
+    if signature == livePreviewSignature then return end
+    local wasShowing = livePreviewSignature ~= nil
+    livePreviewSignature = signature
+
+    if signature then
+        triggerTables, triggerTableLayers, triggerTableKeys, artSliders,
+            articulationNotFoundParam, delay_map, articulationLayerInfo =
+                articulation_reader.readMapTable(live_preview.offered(),
+                    live_preview.offeredName())
+        -- What is chosen in each layer is the server's own answer here, because there is no
+        -- script holding it. It stands across an edit -- renaming an articulation is not
+        -- choosing another one -- but a layer that has lost the row that was chosen goes
+        -- back to its first, and a layer that is new starts on it.
+        artSelected = artSelected or {}
+        layerCollabsed, groupCollabsed = {}, {}
+        for layer, chosenIn in pairs(artSelected) do
+            local inLayer = triggerTableLayers[layer]
+            -- One past a layer's last articulation is nothing chosen in it, which is how a
+            -- layer holding one articulation is switched off. It is a position rather than
+            -- a row, so it is not asked to be one: asking for the row put every switch
+            -- that had just been switched off straight back on again.
+            local count = dynamic_layers.articulationsIn(inLayer)
+            if not inLayer or math.floor(chosenIn) > count then
+                artSelected[layer] = nil
+            end
+        end
+        for layer in ipairs(triggerTableLayers) do
+            if artSelected[layer] == nil then
+                -- A layer holding one articulation is a switch, and a switch starts off --
+                -- the position past its only articulation. The same answer the generated
+                -- script's slider starts on, so the preview and the real thing agree about
+                -- a map nobody has touched yet. See initIndex in export.lua.
+                artSelected[layer] =
+                    dynamic_layers.layerIsASwitch(triggerTableLayers, layer) and 1 or 0
+            end
+        end
+    elseif wasShowing then
+        -- Back to whatever the track really has. Asked for rather than done here: the read
+        -- is in one place, and it knows about the converter and the rest of what a track
+        -- changing means.
+        lastTrack = nil
+        artSelected, artPlaying = {}, {}
+    end
+end
+
+-- What the surfaces are told about the map the Creator is showing. The same as a script's
+-- branch, with the one difference that nothing is read off a script: what is chosen is
+-- what the surfaces have been clicking, and it is handed back so the Creator can play it.
+local function publishLivePreviewToWeb(focusIsOn)
+    artSelected = artSelected or {}
+    local chosen = {}
+    for _, sl in ipairs(artSliders or {}) do
+        local inLayer = triggerTableLayers and triggerTableLayers[sl.layer]
+        local at = inLayer and inLayer[math.floor(artSelected[sl.layer] or 0) + 1]
+        chosen[#chosen + 1] = at and at.programChange or ""
+    end
+    reaper.SetExtState("articulationMapOnDevice", "selectedArticulationIdx",
+        table.concat(chosen, ";"), false)
+    -- Nothing is sounding a preview on its own: there is no script for a note to move, so
+    -- what was chosen is all there is to mark. See last_selected.lua.
+    reaper.SetExtState("articulationMapOnDevice", "playingArticulationIdx", "", false)
+    reaper.SetExtState("articulationMapOnDevice", "stayOnLastSelected", "0", false)
+    live_preview.storeChosen(artSelected, triggerTableLayers,
+        dynamic_layers.visibleFor(triggerTableLayers, artSelected, articulationLayerInfo))
+    serveMapToSurfaces(focusIsOn)
 end
 
 -- The web surface's track arrows
@@ -650,6 +820,7 @@ local function loop()
             converterManualInputMapName             = nil
             converterManualOutputTriggerTableLayers = nil
             converterManualOutputMapName            = nil
+            converterManualOutputLayerInfo          = nil
             converterLastFxName                     = nil
         end
         if reaper.GetExtState("articulationMapConverter", "browserMode") ~= "" then
@@ -657,6 +828,11 @@ local function loop()
         end
 
         triggerTables, triggerTableLayers, triggerTableKeys, artSliders, articulationNotFoundParam, delay_map, articulationLayerInfo = readArticulationScript(track, fxName)
+
+        -- That has just put the selected track's script where a preview was. Forgetting
+        -- what is showing makes the mirror below read it again, in this same pass, so a
+        -- track being selected does not take the Creator's map off the surfaces.
+        forgetLivePreview()
 
         lastTrack = track
         last_fxNumber = fxNumber
@@ -671,12 +847,6 @@ local function loop()
         end
 
         if track then
-            trackNameRet, trackName = reaper.GetTrackName(track)
-            if trackNameRet then
-                reaper.SetExtState("articulationMapOnDevice", "trackName", trackName, false)
-            end
-
-            
             --
             if settings.draw_delay_lines_on_piano_roll and delay_map and midi_editor then 
                 engine:setDelayMapProvider(function(track)
@@ -692,10 +862,28 @@ local function loop()
     -- for a track with no script): a linked track's articulations go in its stead.
     mirrorInstrumentXArticulations(track, fxName)
 
-    fx_is_bypassed = (track and fxNumber) and not reaper.TrackFX_GetEnabled(track, fxNumber) or false
+    -- And the Creator's table in place of either of them. Last, so it wins: somebody
+    -- watching their own map asked to see it, and what happens to be on the selected
+    -- track is not what they asked for.
+    mirrorLivePreview()
+
+    -- Whether to grey the surfaces out and write "Articulation Script Bypassed" across
+    -- them.
+    --
+    -- Not while a preview is showing. A preview is the Creator's table and not the track's
+    -- script, and the Creator switches the track's script off for as long as the preview is
+    -- up -- so reading the track's bypass greyed out the very thing that had been asked
+    -- for, over a script the preview is deliberately standing in for.
+    if livePreviewIsShowing() then
+        fx_is_bypassed = false
+    else
+        fx_is_bypassed = (track and fxNumber) and not reaper.TrackFX_GetEnabled(track, fxNumber) or false
+    end
     reaper.SetExtState("articulationMapOnDevice", "fx_is_bypassed", fx_is_bypassed and "1" or "0", false)
     
-    if track and triggerTables then
+    -- Or a preview, which belongs to the Creator and not to a track: with nothing selected
+    -- there is still a map to show. See live_preview.lua.
+    if (track or livePreviewIsShowing()) and triggerTables then
         -- A recording, or notes dropped in from retrospective MIDI, each note given the
         -- articulation its own length calls for. Asked every pass: it is a count of the
         -- track's items until one of them is new, and does nothing at all until then.
@@ -709,23 +897,53 @@ local function loop()
                 auto_articulation.trackSetting(track))
             -- Never on a linked track. Its articulations belong to Instrument X and are
             -- written as notation rather than as note text, so naming a note for one of
-            -- them here would write something nothing reads.
-            and not instrumentXIsShowing())
+            -- them here would write something nothing reads. And never against a preview,
+            -- which is a map that is on no track and has nothing to play what it names.
+            and not instrumentXIsShowing() and not livePreviewIsShowing(),
+            -- How far apart two notes may be and still be one phrase: the script's own
+            -- answer, so the naming and the playing agree about where a phrase stops.
+            (instrumentSettings or {}).maxLegatoSpacingInMiliseconds)
 
-        if fxNumber then
+        -- A script's sliders say what is chosen, and a preview has none: read anyway, the
+        -- whole block below would overwrite the preview's answer with the track's.
+        if fxNumber and not livePreviewIsShowing() then
             local enableFxVal = reaper.GetExtState("articulationMapOnDevice", "enable_fx")
             if enableFxVal == "1" then
                 reaper.SetExtState("articulationMapOnDevice", "enable_fx", "0", false)
                 reaper.TrackFX_SetEnabled(track, fxNumber, true)
             end
             artSelected = {}
+            artPlaying = {}
             layerCollabsed = {}
             groupCollabsed = {}
-            
+
+            -- The script is told whether to stay on the articulation that was chosen, so
+            -- that it and the surfaces answer to one switch rather than two. Only on a
+            -- change: writing a parameter every pass would fill the undo history with a
+            -- setting nobody touched. See last_selected.lua.
+            if artSliders.stayOnLastSelectedParam then
+                local wanted = last_selected.storedOn() and 1 or 0
+                local says = reaper.TrackFX_GetParam(track, fxNumber,
+                    artSliders.stayOnLastSelectedParam)
+                if math.floor(says + 0.5) ~= wanted then
+                    reaper.TrackFX_SetParam(track, fxNumber,
+                        artSliders.stayOnLastSelectedParam, wanted)
+                end
+            end
+
             local selectedArticulationsInLayers = {}
+            local playingArticulationsInLayers = {}
             for i, sl in ipairs(artSliders) do
                 local selectedArtNumber = reaper.TrackFX_GetParam(track, fxNumber, sl.param)
-                artSelected[sl.layer] = math.floor(selectedArtNumber)
+                -- Two questions on a script new enough to tell them apart: which
+                -- articulation the person CHOSE, which is the one the surfaces highlight
+                -- and the one a note played live comes out as, and which one is SOUNDING,
+                -- which a recording moves as it rolls. On an older map there is only the
+                -- one number, and nothing to mark as playing. See last_selected.lua.
+                artSelected[sl.layer] = sl.chosenParam
+                    and math.floor(reaper.TrackFX_GetParam(track, fxNumber, sl.chosenParam))
+                    or math.floor(selectedArtNumber)
+                artPlaying[sl.layer] = sl.chosenParam and math.floor(selectedArtNumber) or nil
                 local collabsed = math.floor(reaper.TrackFX_GetParam(track, fxNumber, sl.param + 1)) == 1
                 layerCollabsed[sl.layer] = collabsed
                 
@@ -734,6 +952,10 @@ local function loop()
                 --if triggerTableLayers[sl.layer] and triggerTableLayers[sl.layer][artSelected[sl.layer]+1] then 
                 local prgNumber = triggerTableLayers[sl.layer] and triggerTableLayers[sl.layer][artSelected[sl.layer]+1] and triggerTableLayers[sl.layer][artSelected[sl.layer]+1].programChange or ""
                 table.insert(selectedArticulationsInLayers, prgNumber)
+                local playingPrg = artPlaying[sl.layer] and triggerTableLayers[sl.layer]
+                    and triggerTableLayers[sl.layer][artPlaying[sl.layer] + 1]
+                    and triggerTableLayers[sl.layer][artPlaying[sl.layer] + 1].programChange or ""
+                table.insert(playingArticulationsInLayers, playingPrg)
                 
                 --reaper.SetExtState("articulationMapOnDevice", "selectedArticulationIdx" .. sl.layer, triggerTableLayers[sl.layer][artSelected[sl.layer]+1].programChange, false)
                 --end
@@ -750,69 +972,36 @@ local function loop()
                         reaper.SetExtState("articulationMapOnDevice", "setArticulationFromDevice" .. sl.layer, "", false)
                     end ]]                    
             end
+
+            -- Marked only where the mark can be trusted. The surfaces are laid out for
+            -- what was chosen, so what is playing is only pointed at while the two put the
+            -- same layers on screen -- see last_selected.playingFits.
+            if next(artPlaying) ~= nil
+                and not last_selected.playingFits(triggerTableLayers, artSelected,
+                                                  artPlaying, articulationLayerInfo) then
+                artPlaying = {}
+                for at = 1, #playingArticulationsInLayers do
+                    playingArticulationsInLayers[at] = ""
+                end
+            end
+
             if #selectedArticulationsInLayers == #artSliders then 
                 local selectedArticulationsInLayersText = table.concat(selectedArticulationsInLayers, ";")  
                 --reaper.ShowConsoleMsg(selectedArticulationsInLayersText .. "\n")
                 reaper.SetExtState("articulationMapOnDevice", "selectedArticulationIdx", selectedArticulationsInLayersText, false)
+                -- And what is sounding, for the page to draw the bars against. Written
+                -- beside the chosen one rather than instead of it: the surfaces show both.
+                reaper.SetExtState("articulationMapOnDevice", "playingArticulationIdx",
+                    table.concat(playingArticulationsInLayers, ";"), false)
+                reaper.SetExtState("articulationMapOnDevice", "stayOnLastSelected",
+                    last_selected.storedOn() and "1" or "0", false)
             end
 
-            -- Which layers the arrangement is letting through, for the web surface to
-            -- draw by: the same question the keyboard trigger and the List Overview ask,
-            -- asked here because only the server knows what the script is set to from one
-            -- moment to the next. A few bytes, so it goes every loop like the rest.
-            reaper.SetExtState("articulationMapOnDevice", "visibleLayers",
-                dynamic_layers.visibleText(triggerTableLayers, artSelected, articulationLayerInfo),
-                false)
-            -- And the most that can ever be on show at once, which a surface laying out a
-            -- row or a column per layer has to know before it can size anything. Only the
-            -- script can say it: which layers are two faces of one thing is in the names
-            -- it carries, not in what the page is sent.
-            reaper.SetExtState("articulationMapOnDevice", "maxLayers",
-                tostring(dynamic_layers.maxShown(triggerTableLayers, articulationLayerInfo)),
-                false)
-            -- And how many keys that is: the most that can be on show at once, and the
-            -- most any one line of them can hold. A surface told to keep its keys the
-            -- same size as the layers come and go is sized from these.
-            local maxKeys, widestLayer =
-                dynamic_layers.maxArticulations(triggerTableLayers, articulationLayerInfo)
-            reaper.SetExtState("articulationMapOnDevice", "maxArticulations",
-                maxKeys .. ":" .. widestLayer, false)
-            -- And line by line, for a surface that gives a layer rows or columns of its
-            -- own: how many rows a line needs cannot be worked out from a total.
-            reaper.SetExtState("articulationMapOnDevice", "maxPerLayer",
-                table.concat(dynamic_layers.maxPerLayer(triggerTableLayers,
-                    articulationLayerInfo), ":"), false)
-            -- And the same again a group at a time, for a surface that gives each group a
-            -- line rather than each layer. Counted here for the same reason: which layers
-            -- are two faces of one thing is in the names the script carries.
-            reaper.SetExtState("articulationMapOnDevice", "maxPerGroup",
-                table.concat(dynamic_layers.maxPerGroup(triggerTableLayers,
-                    articulationLayerInfo), ":"), false)
-            -- What the layers are called, for a surface that writes the name beside the
-            -- line. The page is told the group of every articulation already; the layer's
-            -- name is the script's, and nothing else on the page carries it.
-            reaper.SetExtState("articulationMapOnDevice", "layerNames",
-                dynamic_layers.namesText(triggerTableLayers, articulationLayerInfo), false)
-            
-            
-            
-            local articulationPressedFromDevice = reaper.GetExtState("articulationMapOnDevice", "setArticulationFromDevicePressed")
-            if articulationPressedFromDevice ~= "" then
-                if triggerTables and triggerTables[articulationPressedFromDevice + 1] then
-                    changeArticulation(triggerTables[articulationPressedFromDevice + 1], triggerTables[articulationPressedFromDevice + 1].articulation, focusIsOn)
-                end
-                reaper.SetExtState("articulationMapOnDevice", "setArticulationFromDevicePressed", "", false)
-            end
-
-            local articulationReleasedFromDevice = reaper.GetExtState("articulationMapOnDevice", "setArticulationFromDeviceReleased")
-            if articulationReleasedFromDevice ~= "" then
-                if triggerTables and triggerTables[articulationReleasedFromDevice + 1] then
-                    changeArticulation(triggerTables[articulationReleasedFromDevice + 1], triggerTables[articulationReleasedFromDevice + 1].articulation, focusIsOn, nil, true)
-                end
-                reaper.SetExtState("articulationMapOnDevice", "setArticulationFromDeviceReleased", "", false)
-            end
+            serveMapToSurfaces(focusIsOn)
 
             --selectedArticulationIdx, minval, maxval = reaper.TrackFX_GetParam(track, fxNumber, 0) -- 0 is the parameter index, 0 is the parameter value
+        elseif livePreviewIsShowing() then
+            publishLivePreviewToWeb(focusIsOn)
         elseif instrumentXIsShowing() then
             publishInstrumentXToWeb()
         end
@@ -842,13 +1031,39 @@ local function loop()
             --notShowingSurface = true
         end
         ]]
-    if not track then trackName = "[No Track]"; triggerTableLayers = {} end
+    -- The name of the track being shown, kept current.
+    --
+    -- It can change without the focus changing -- somebody renames the track that is
+    -- already selected -- and the name used to be read only where the focus is picked up,
+    -- so a rename reached no surface until the selection moved away and came back.
+    --
+    -- One GetTrackName a pass, which is among the cheapest things REAPER answers, and
+    -- nothing written unless the answer has actually moved: the surfaces in here read the
+    -- global, the page reads the ext state, and a name sitting still touches neither.
+    -- A preview first, whatever is selected. The surfaces are showing the Creator's table,
+    -- so naming them after a track would say that the track's own map is what is on them --
+    -- and the one thing somebody looking at a preview has to be able to tell is that this
+    -- is not that. Its layers are not the selected track's to be thrown away either.
+    if livePreviewIsShowing() then
+        if trackName ~= "LIVE PREVIEW" then
+            trackName = "LIVE PREVIEW"
+            reaper.SetExtState("articulationMapOnDevice", "trackName", trackName, false)
+        end
+    elseif track then
+        local named, name = reaper.GetTrackName(track)
+        if named and name ~= trackName then
+            trackName = name
+            reaper.SetExtState("articulationMapOnDevice", "trackName", name, false)
+        end
+    else
+        trackName = "[No Track]"; triggerTableLayers = {}
+    end
 
     local listOverview_command_state = reaper.GetToggleCommandState(listOverview_command_id) == 1
     -- A linked track counts as having something to show: its articulations are
     -- Instrument X's rather than a map's, but they are there.
     if listOverview_command_state and (not settings.listOverview_onlyShowWhenTheresAMap
-            or fxNumber or instrumentXIsShowing()) then
+            or fxNumber or instrumentXIsShowing() or livePreviewIsShowing()) then
         if midi_editor or not settings.listOverview_onlyShowOnMidiEditor then
 
             local windowIsFocused, closeWindow = listOverviewSurface(focusIsOn, false) -- show the list overview
@@ -904,8 +1119,8 @@ local function loop()
         --if not last_listOverview_command_state then last_listOverview_command_state = listOverview_command_state end 
         if keyboardTrigger_command_state then
             -- Or a linked track, whose articulations come from Instrument X instead of
-            -- from a script on the track.
-            if fxNumber or instrumentXIsShowing() then
+            -- from a script on the track -- or a preview, which comes from the Creator.
+            if fxNumber or instrumentXIsShowing() or livePreviewIsShowing() then
                 keyboardTriggerSurface(focusIsOn, focusHwnd)
             --else
                 --local keyboardTrigger_command_state = reaper.GetToggleCommandState(keyboardTrigger_command_id) == 1

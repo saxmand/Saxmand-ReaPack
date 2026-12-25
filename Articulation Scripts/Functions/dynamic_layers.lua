@@ -22,6 +22,58 @@
 
 local export = {}
 
+-- How many articulations a layer offers.
+--
+-- A live articulation is not one of them: it has no place on the layer's slider, and the
+-- generator leaves live rows out of the layers entirely. So a layer holding one
+-- articulation and a live trigger still offers one choice.
+--
+-- An entry that is not a table counts, so a caller holding plain rows is not an error.
+function export.articulationsIn(inLayer)
+    local count = 0
+    for _, art in ipairs(inLayer or {}) do
+        if type(art) ~= "table" or not art.live then count = count + 1 end
+    end
+    return count
+end
+
+-- A layer offering one articulation is a switch, not a choice: its slider's second
+-- position is nothing chosen at all, and sitting there is the switch being off.
+--
+-- The generator writes a layer's slider as 0 .. the number of rows in the layer, so every
+-- layer has a position past its last articulation; the script's own menu puts a layer of
+-- one straight onto it (`Idx = Idx == 0 ? 1 : 0`), and the text reads a part it does not
+-- know back as it. Which makes this the rule the surfaces have to agree with, and the
+-- reason it is here: the server and the articulation changer both ask it.
+function export.layerIsASwitch(layers, layer)
+    return export.articulationsIn(layers and layers[layer]) == 1
+end
+
+-- Whether a layer has an articulation to speak for it.
+--
+-- A layer's positions run one PAST its last articulation, and sitting there is nothing
+-- chosen in that layer -- which is how a layer holding a single articulation is switched
+-- off. Such a layer has no articulation to be asked about, so it says nothing about the
+-- layers it has a say over.
+--
+-- Saying nothing is not the same as letting everything through, which is what it used to
+-- come to. A layer is shown when ONE layer above it lets it through -- a tick wins over an
+-- untick -- so a switched-off toggle was a permissive voice that overrode every other
+-- layer's hiding: switching a toggle off brought back every layer the articulation above
+-- it had put away, and the ones that depended on the toggle showed whatever was chosen.
+--
+-- Which is also what a toggle ought to mean. A layer of two rows, "on" and "off", with the
+-- arrangement set on "on" alone, hides on "off" -- and a toggle layer is that layer with
+-- the second row left implicit, so it answers the same way.
+--
+-- chosen counts from one, as the stored arrangement does. count is how many articulations
+-- the layer holds, or nothing from a caller that does not know -- there being no "past the
+-- last" to be past, the question does not arise and the answer is yes.
+function export.speaksFor(count, chosen)
+    if type(count) ~= "number" or count < 1 then return true end
+    return (tonumber(chosen) or 1) <= count
+end
+
 -- A later layer, given either as the layer itself or as just its number. Indexing a number
 -- is an error in Lua rather than nil, so this cannot be written as `later.number or later`.
 local function numberOf(later)
@@ -40,6 +92,17 @@ local function isArticulation(info)
         -- one of these: counting it here would number every articulation after it one too
         -- high as far as the generated script is concerned.
         and info.LiveArticulation ~= "Live"
+end
+
+-- A row that is a live trigger rather than an articulation.
+--
+-- The generated script gives every one of them a single layer of its own, after all the
+-- articulation layers -- see export.lua -- so they are one layer here too, whatever each
+-- of them is called.
+local function isLiveArticulation(info)
+    return type(info) == "table" and not info.isLane
+        and info.Title ~= nil and tostring(info.Title):match("%S") ~= nil
+        and info.LiveArticulation == "Live"
 end
 
 --------------------------------------------------------------------------------
@@ -345,7 +408,12 @@ function export.visible(layers, selected, stored, nameOf)
             local earlier = layers[j]
             if shown[earlier.number] and (deciders[earlier.number] or {})[layer.number] then
                 local chosen = (selected or {})[earlier.number] or 1
-                if not export.hides(stored, earlier.number, chosen, layer.number) then
+                -- Only where the caller said how many articulations the layer holds; see
+                -- speaksFor. A layer sitting past its last one says nothing at all.
+                local count = earlier.articulations
+                    and export.articulationsIn(earlier.articulations) or nil
+                if export.speaksFor(count, chosen)
+                    and not export.hides(stored, earlier.number, chosen, layer.number) then
                     visible = true
                     break
                 end
@@ -442,17 +510,30 @@ end
 -- says which layers are two faces of one thing, so nothing that asks about joins may drop
 -- it. A layer that was never named has only its number to go by. Keys can come back as
 -- either a number or text, since they went through json on the way.
-function export.storedName(layerInfo, number)
+local function writtenName(layerInfo, number)
     local info = layerInfo and (layerInfo[number] or layerInfo[tostring(number)])
     local name = info and info.name
     if type(name) == "string" and name ~= "" then return name end
-    return "Layer " .. number
+    return nil
+end
+
+function export.storedName(layerInfo, number)
+    return writtenName(layerInfo, number) or ("Layer " .. number)
+end
+
+-- The surfaces' own shape as visible() wants it: a list in layer order, each layer carrying
+-- its number and the articulations it holds.
+local function layersOf(triggerTableLayers)
+    local layers = {}
+    for number, articulations in ipairs(triggerTableLayers or {}) do
+        layers[#layers + 1] = { number = number, articulations = articulations }
+    end
+    return layers
 end
 
 function export.visibleFor(triggerTableLayers, artSelected, layerInfo)
-    local layers, selected = {}, {}
-    for number, articulations in ipairs(triggerTableLayers or {}) do
-        layers[#layers + 1] = { number = number, articulations = articulations }
+    local layers, selected = layersOf(triggerTableLayers), {}
+    for number in ipairs(triggerTableLayers or {}) do
         -- artSelected counts from zero, as the slider it comes from does
         selected[number] = ((artSelected and artSelected[number]) or 0) + 1
     end
@@ -468,6 +549,261 @@ end
 -- -- so a set counts once however many faces it has. A surface that lays its articulations
 -- out in a row or a column per layer is sized by this rather than by what is showing right
 -- now, so the keys keep their size and their places as layers come and go.
+--------------------------------------------------------------------------------
+-- The most that can be on show at once
+--------------------------------------------------------------------------------
+--
+-- A surface told to keep its keys the same size as the layers come and go is laid out for
+-- the most it will ever have to hold. Counting every layer answers that only for a map with
+-- no arrangement at all: where one is set, most maps can never show every layer at once,
+-- and laying the surface out for all of them makes every key smaller than it ever needed to
+-- be. On a map of nine layers that can show six, the rows came out half again as many as
+-- the surface will ever draw.
+--
+-- So the arrangement is walked. A layer is shown when one layer above it lets it through,
+-- and which layers that one lets through depends on what is chosen in it -- so the question
+-- is the most that any ONE set of choices can put on show. The layers are gone down once,
+-- carrying every "already let through" the choices so far can reach: what was chosen above
+-- a layer matters from there on only through which later layers it has opened, so two sets
+-- of choices that have opened the same layers are one state from there.
+--
+-- Two things keep that small. A choice whose reach sits inside another choice's reach is
+-- dropped -- showing more layers can only add to the count, so the smaller reach can never
+-- be the answer -- and a switched-off place is left out for the same reason, reaching
+-- nothing at all.
+--
+-- What a state is worth is read off the state itself at the end rather than added up on the
+-- way down, which is what lets a joined set be counted once however many of its faces the
+-- state holds -- the same way maxPerLayer and maxPerGroup count it. The three answers are
+-- about the same lines, and a walk that counted faces one by one made them disagree: a set
+-- whose second face can never be let through came back smaller than the one line the lists
+-- say that set is.
+--
+-- Capped even so, a state being a set of layers. Past the cap the answer goes back to being
+-- every layer, which is what it has always been and is never too small.
+local MOST_STATES = 4096
+local MOST_LAYERS = 40
+
+-- Every set of layers the arrangement can put on show, each as a set of bits by the layers'
+-- places in the list. Nothing at all where the map is past the cap.
+local function reachable(layers, stored, nameOf)
+    local n = #(layers or {})
+    if n == 0 then return {} end
+    if n > MOST_LAYERS then return nil end
+
+    local oneDimensional = export.oneDimensional(stored)
+    local says = export.says(layers, nameOf, oneDimensional)
+    local plain = oneDimensional and export.says(layers, nameOf, false) or says
+    -- Which of the two reaches each layer is read against, as visible() reads it: the
+    -- question is asked of the layer being let through, not of the one letting it.
+    local readAgainst = {}
+    for j = 1, n do
+        readAgainst[j] = says
+        if oneDimensional and not export.decided(says, layers, layers[j].number) then
+            readAgainst[j] = plain
+        end
+    end
+
+    -- Each layer's reach from each place its slider has, as a set of the layers after it.
+    -- One place past its last articulation, as the generated script writes the slider: that
+    -- place is nothing chosen in the layer, and a layer with nothing chosen in it says
+    -- nothing -- which is what switching a toggle off comes to.
+    local reach = {}
+    for i = 1, n do
+        local count = export.articulationsIn(layers[i].articulations)
+        local seen, masks = {}, {}
+        for chosen = 1, math.max(1, count) + 1 do
+            local mask = 0
+            if export.speaksFor(count, chosen) then
+                for j = i + 1, n do
+                    if (readAgainst[j][layers[i].number] or {})[layers[j].number]
+                        and not export.hides(stored, layers[i].number, chosen, layers[j].number) then
+                        mask = mask | (1 << (j - 1))
+                    end
+                end
+            end
+            if not seen[mask] then seen[mask] = true; masks[#masks + 1] = mask end
+        end
+        -- Only the reaches no other reach of this layer covers.
+        local keep = {}
+        for _, a in ipairs(masks) do
+            local covered = false
+            for _, b in ipairs(masks) do
+                if b ~= a and (a & b) == a then covered = true break end
+            end
+            if not covered then keep[#keep + 1] = a end
+        end
+        reach[i] = keep
+    end
+
+    -- Every "already let through" the choices can reach, the layers walked once. A layer
+    -- not in the state is a layer nothing let through, so it is passed over: what is not on
+    -- show has no say in what follows it.
+    local states = { [0] = true }
+    for i = 1, n do
+        local bit = 1 << (i - 1)
+        local onward, howMany = {}, 0
+        for mask in pairs(states) do
+            -- The first layer has nothing above it and is always there.
+            if i == 1 or (mask & bit) ~= 0 then
+                for _, add in ipairs(reach[i]) do
+                    local to = mask | add
+                    if onward[to] == nil then
+                        howMany = howMany + 1
+                        onward[to] = true
+                    end
+                end
+            elseif onward[mask] == nil then
+                howMany = howMany + 1
+                onward[mask] = true
+            end
+        end
+        if howMany > MOST_STATES then return nil end
+        states = onward
+    end
+
+    -- The first layer is in every state: nothing reaches back to it, so no reach ever sets
+    -- its bit, and every state is read with it put back.
+    local out = {}
+    for mask in pairs(states) do out[#out + 1] = mask | 1 end
+    return out
+end
+
+-- Worked out once per map rather than once a frame: every surface asks these on every pass,
+-- and the answers change only when the arrangement does.
+--
+-- Kept by what the two tables SAY rather than by which tables they are: the Creator ticks
+-- its boxes into the layerInfo it is already holding, so the same table is a different
+-- arrangement a moment later, and an answer kept by identity would be the answer to the
+-- arrangement before the tick. What the walk reads is written down here instead -- the
+-- layers, their names, their groups and every box that is ticked -- which is a few hundred
+-- bytes to put together against a walk that is the thing worth not doing twice.
+--
+-- One walk answers all of them. What a state is worth is read off the state, so the states
+-- are the map's and the weighing is the question's.
+-- Folded into one number rather than written out as text: this is asked on every pass of
+-- every surface, and a map of nine layers has a hundred and fifty boxes ticked in it --
+-- strings built and thrown away for all of them came to more than the walk they stand in
+-- front of. A name goes in as an id of its own, which is one table lookup.
+local nameIds, nameCount = {}, 0
+local function idOf(text)
+    local id = nameIds[text]
+    if id == nil then
+        nameCount = nameCount + 1
+        id = nameCount
+        nameIds[text] = id
+    end
+    return id
+end
+
+local function stamp(triggerTableLayers, layerInfo)
+    local h = export.oneDimensional(layerInfo) and 1 or 2
+    -- The boxes added and exclusive-ored rather than folded in order: what a table hands
+    -- back in pairs() is not an order, and the same arrangement has to come to the same
+    -- number however it is walked.
+    local boxes, mixed = 0, 0
+    for number, articulations in ipairs(triggerTableLayers or {}) do
+        h = h * 1000003 + number
+        h = h * 1000003 + idOf(tostring(export.storedName(layerInfo, number) or ""))
+        -- The groups as well as the count: a line is one group of one layer where the
+        -- surface is cut that way, so renaming a group is a different count of lines.
+        for _, art in ipairs(articulations or {}) do
+            h = h * 1000003 + idOf((type(art) == "table" and tostring(art.group or "")) or "")
+        end
+        local held = entry(layerInfo, number)
+        local hides = held and held.hides
+        if hides then
+            for art, targets in pairs(hides) do
+                -- Either key shape, as lookup() takes either: a record read back out of
+                -- json is keyed by text where the Creator keys it by number.
+                local a = tonumber(art) or idOf(tostring(art))
+                for later, hidden in pairs(targets or {}) do
+                    if hidden then
+                        local b = tonumber(later) or idOf(tostring(later))
+                        boxes = boxes + 1
+                        mixed = mixed ~
+                            ((number * 0x100000 + a * 0x400 + b) * 2654435761)
+                    end
+                end
+            end
+        end
+    end
+    return (h * 1000003 + boxes) ~ mixed
+end
+
+local mostMemo = {}
+local function walkOf(triggerTableLayers, layerInfo)
+    local mark = stamp(triggerTableLayers, layerInfo)
+    if mostMemo.mark ~= mark then
+        local layers = layersOf(triggerTableLayers)
+        local nameOf = function(number) return export.storedName(layerInfo, number) end
+        -- The set a layer is a face of, keyed the way maxPerLayer and maxPerGroup key it:
+        -- the name the faces are joined under, or the layer's own number where it is joined
+        -- to nothing, a number and a name never being one key.
+        local set = {}
+        for i, layer in ipairs(layers) do
+            set[i] = export.baseName(nameOf(layer.number)) or layer.number
+        end
+        mostMemo = {
+            mark = mark, answers = {},
+            -- false stands in for "there is no answer", so a map past the cap is not walked
+            -- again on every pass only to give up again.
+            states = reachable(layers, layerInfo, nameOf) or false,
+            set = set, list = layers,
+        }
+    end
+    return mostMemo
+end
+
+-- The most a state can be worth, the layers of a set counted once between them.
+local function mostFor(triggerTableLayers, layerInfo, kind, worthOf)
+    local walk = walkOf(triggerTableLayers, layerInfo)
+    if not walk.states then return nil end
+    if walk.answers[kind] == nil then
+        local worth = worthOf(walk.list, walk.set)
+        local best = 0
+        for _, mask in ipairs(walk.states) do
+            local here, counted = 0, {}
+            for i = 1, #walk.list do
+                if (mask & (1 << (i - 1))) ~= 0 and not counted[walk.set[i]] then
+                    counted[walk.set[i]] = true
+                    here = here + (worth[walk.set[i]] or 0)
+                end
+            end
+            if here > best then best = here end
+        end
+        walk.answers[kind] = best
+    end
+    return walk.answers[kind]
+end
+
+-- Whether the arrangement can ever put a layer on show at all, by its number. Nothing at
+-- all where the map is past the walk's cap, which is to say "no telling".
+--
+-- A line nothing can show is room a surface keeping its key size would hold open for ever:
+-- a layer of one articulation that hides the layer after it is off when it is not hiding
+-- it, and says nothing then -- so nothing ever lets that layer through.
+local function everShown(triggerTableLayers, layerInfo)
+    local walk = walkOf(triggerTableLayers, layerInfo)
+    if not walk.states then return nil end
+    if walk.answers.ever == nil then
+        local ever, union = {}, 0
+        for _, mask in ipairs(walk.states) do union = union | mask end
+        for i, layer in ipairs(walk.list) do
+            ever[layer.number] = (union & (1 << (i - 1))) ~= 0
+        end
+        walk.answers.ever = ever
+    end
+    return walk.answers.ever
+end
+
+-- A line of layers is one line per set, whatever each set holds.
+local function worthOne(layers, set)
+    local worth = {}
+    for i = 1, #layers do worth[set[i]] = 1 end
+    return worth
+end
+
 function export.maxShown(triggerTableLayers, layerInfo)
     local seen, count = {}, 0
     for number in ipairs(triggerTableLayers or {}) do
@@ -479,7 +815,13 @@ function export.maxShown(triggerTableLayers, layerInfo)
             count = count + 1
         end
     end
-    return count
+    -- Or rather, as many as the arrangement can ever put on show at once, which is never
+    -- more than that: the walk counts the sets a state holds, and a state holds some of
+    -- them. The count above stands where the walk cannot answer -- a map past its cap --
+    -- and is then an answer that is too large rather than too small, which is the way round
+    -- a surface keeping its key size needs it. Too small is keys that resize, which is the
+    -- thing the mode is for.
+    return mostFor(triggerTableLayers, layerInfo, "layers", worthOne) or count
 end
 
 -- The same answer for a surface that is not drawn in Lua: nought or one per layer, in
@@ -494,7 +836,16 @@ end
 -- them. A surface that gives a layer rows of its own, or that keeps its keys the same size
 -- as the layers come and go, is laid out from this rather than from what is on show.
 function export.maxPerLayer(triggerTableLayers, layerInfo)
-    local most, order = {}, {}
+    local most, order, canShow = {}, {}, {}
+    -- A line the arrangement can never put on show holds nothing: it keeps its place in
+    -- the list, so the lines after it are still the lines they were, but a surface keeping
+    -- its key size holds no room for it.
+    --
+    -- Asked of the line, not of each face: only one face of a set is ever on show, and
+    -- which of them that is belongs to the layer above them. A set with a face that can
+    -- come on show is a line, and the line is as full as its fullest face makes it --
+    -- which is the same answer whichever face is on.
+    local ever = everShown(triggerTableLayers, layerInfo)
     for number, articulations in ipairs(triggerTableLayers or {}) do
         local base = export.baseName(export.storedName(layerInfo, number))
         -- A layer joined to nothing stands for itself, keyed by its number: a number and
@@ -505,10 +856,13 @@ function export.maxPerLayer(triggerTableLayers, layerInfo)
             order[#order + 1] = key
             most[key] = 0
         end
+        if ever == nil or ever[number] then canShow[key] = true end
         if #articulations > most[key] then most[key] = #articulations end
     end
     local out = {}
-    for _, key in ipairs(order) do out[#out + 1] = most[key] end
+    for _, key in ipairs(order) do
+        out[#out + 1] = canShow[key] and most[key] or 0
+    end
     return out
 end
 
@@ -521,6 +875,9 @@ end
 -- laid out from this does not resize when the fuller face comes on show.
 function export.maxPerGroup(triggerTableLayers, layerInfo)
     local sets, order = {}, {}
+    -- As maxPerLayer leaves it out: a face that can never be on show brings the set no
+    -- lines, and a set no face of which can show brings none at all.
+    local ever = everShown(triggerTableLayers, layerInfo)
     for number, articulations in ipairs(triggerTableLayers or {}) do
         local base = export.baseName(export.storedName(layerInfo, number))
         -- Keyed as maxPerLayer keys it: a name where the layer has one, else the number,
@@ -532,6 +889,7 @@ function export.maxPerGroup(triggerTableLayers, layerInfo)
             sets[key] = set
             order[#order + 1] = key
         end
+        if ever == nil or ever[number] then set.canShow = true end
         -- This face's groups, counted, then taken against what the set already has.
         local here = {}
         for _, art in ipairs(articulations or {}) do
@@ -552,7 +910,9 @@ function export.maxPerGroup(triggerTableLayers, layerInfo)
     local out = {}
     for _, key in ipairs(order) do
         local set = sets[key]
-        for _, group in ipairs(set.order) do out[#out + 1] = set.most[group] end
+        for _, group in ipairs(set.order) do
+            out[#out + 1] = set.canShow and set.most[group] or 0
+        end
     end
     return out
 end
@@ -582,7 +942,62 @@ function export.maxArticulations(triggerTableLayers, layerInfo)
         total = total + count
         if count > widest then widest = count end
     end
-    return total, widest
+    -- The same bound as maxShown's, counted in keys rather than in layers: a map whose
+    -- arrangement never shows every layer at once never shows every key either, and a grid
+    -- laid out for all of them is a grid of keys smaller than the surface ever needs.
+    --
+    -- Only the total is asked of the walk. The widest line is one line's own count, and the
+    -- walk has nothing to add to it: a line that can never be on show holds nothing by the
+    -- time it is counted above, so it is never the widest.
+    local most = mostFor(triggerTableLayers, layerInfo, "keys", function(layers, set)
+        -- A set is one line, as full as its fullest face makes it, whichever face is
+        -- actually on show -- the line does not shrink when the thinner one arrives, so
+        -- neither does the room kept for it. Counted by rows, as maxPerLayer counts them,
+        -- so the total here and the lines there cannot disagree.
+        local worth = {}
+        for i, layer in ipairs(layers) do
+            local here = #(layer.articulations or {})
+            if (worth[set[i]] or -1) < here then worth[set[i]] = here end
+        end
+        return worth
+    end)
+    return most or total, widest
+end
+
+-- The most LINES that can be on show at once, for a surface that gives each layer, or each
+-- group within a layer, a line of its own.
+--
+-- maxPerLayer and maxPerGroup say how full each line can be, one entry per line; this says
+-- how many of those lines can be on show together. The two are asked side by side: a
+-- surface laid out for every line of every layer, on a map whose arrangement shows six
+-- layers of nine, draws every key at two thirds of the size it could.
+function export.maxLines(triggerTableLayers, layerInfo, byGroup)
+    if byGroup then
+        local most = mostFor(triggerTableLayers, layerInfo, "groups", function(layers, set)
+            -- A set's lines are every group any of its faces holds, as maxPerGroup counts
+            -- them: the faces can hold different groups, and a surface laid out for all of
+            -- them does not resize when the face with the extra group comes on show.
+            local seen, worth = {}, {}
+            for i, layer in ipairs(layers) do
+                local key = set[i]
+                seen[key] = seen[key] or {}
+                worth[key] = worth[key] or 0
+                for _, art in ipairs(layer.articulations or {}) do
+                    local group = (type(art) == "table" and art.group) or ""
+                    if not seen[key][group] then
+                        seen[key][group] = true
+                        worth[key] = worth[key] + 1
+                    end
+                end
+            end
+            return worth
+        end)
+        -- The list stands where the walk cannot answer, as it does for the layers. Every
+        -- line of it counts there: a line holds nothing only where the walk said it can
+        -- never be on show, and where there is no walk there is no such line.
+        return most or #export.maxPerGroup(triggerTableLayers, layerInfo)
+    end
+    return export.maxShown(triggerTableLayers, layerInfo)
 end
 
 function export.visibleText(triggerTableLayers, artSelected, layerInfo)
@@ -605,6 +1020,39 @@ function export.connected(layers, layerNumber, nameOf)
             out[#out + 1] = layer.number
         end
     end
+    return out
+end
+
+-- Every layer that stands for the same thing as this one.
+--
+-- connected answers about a SET: "Type:1" and "Type:2" are faces of one thing, and a name
+-- with no colon in it is a face of nothing. That leaves the plainest case out -- two
+-- layers both called "Dynamics". They read as one name on every surface, so they are one
+-- thing there, and two of anything that follows the name would be two answers to the same
+-- question: a layer sat in a colour of its own while another one with its name sat in a
+-- different one.
+--
+-- So this is what anything about how a layer LOOKS asks. connected stays what it was, and
+-- is what the arrangement asks, where a set's faces take turns and two layers that merely
+-- share a name do not.
+function export.sameThing(layers, layerNumber, nameOf)
+    local own = nameOf and nameOf(layerNumber)
+    local out, seen = {}, {}
+    for _, number in ipairs(export.connected(layers, layerNumber, nameOf)) do
+        if not seen[number] then
+            seen[number] = true
+            out[#out + 1] = number
+        end
+    end
+    if type(own) == "string" and own:match("%S") then
+        for _, layer in ipairs(layers or {}) do
+            if not seen[layer.number] and nameOf(layer.number) == own then
+                seen[layer.number] = true
+                out[#out + 1] = layer.number
+            end
+        end
+    end
+    table.sort(out)
     return out
 end
 
@@ -906,15 +1354,34 @@ end
 -- Numbering
 --------------------------------------------------------------------------------
 
--- A layer's number is where it first appears, counting from the top.
+-- A layer's name, as the Mappings table shows it: what was typed, or its number.
+--
+-- An unnamed layer answers to its own number, which is what lets one rule cover a table
+-- where nothing has been named and one where everything has: see export.renumbering.
+-- storedName is the same answer written out for somewhere there is room for it.
+function export.nameOf(layerInfo, layerNumber)
+    return writtenName(layerInfo, layerNumber) or tostring(layerNumber)
+end
+
+-- A layer IS its name. Its number is only where that name first appears, from the top.
 --
 -- This is what lets the Mappings table hold a layer's NAME: the number stops being
 -- something to type and becomes something that follows from the order of the rows.
 --
--- Returns old -> new, and whether anything actually moves. Counted over the same rows
--- layersFrom uses, so the Creator's tabs and this agree on what the layers are.
-function export.renumbering(tableInfo)
+-- And because it is the NAMES that are counted, a name cannot be two layers. "Type"
+-- being layer 3 here and layer 5 there would be one thing asked about twice, with two
+-- colours and two places in the hiding to answer for it, so two layers answering to one
+-- name are one layer -- wherever in the table each of them was named, and whether they
+-- were named just now or came off the disk that way.
+--
+-- Returns old -> new, whether anything actually moves, and the old numbers in the order
+-- they were met. Counted over the same rows layersFrom uses, so the Creator's tabs and
+-- this agree on what the layers are -- and then over the live triggers, which are a layer
+-- the tabs have nothing to say about but the Layer column still shows a number for.
+function export.renumbering(tableInfo, layerInfo)
     local seen, order = {}, {}
+    local numberFor, count = {}, 0
+    local map, moved = {}, false
     for row = 1, #(tableInfo or {}) do
         local info = tableInfo[row]
         if isArticulation(info) then
@@ -922,15 +1389,196 @@ function export.renumbering(tableInfo)
             if not seen[layer] then
                 seen[layer] = true
                 order[#order + 1] = layer
+                local name = export.nameOf(layerInfo, layer)
+                if not numberFor[name] then
+                    count = count + 1
+                    numberFor[name] = count
+                end
+                map[layer] = numberFor[name]
+                if layer ~= numberFor[name] then moved = true end
             end
         end
     end
-    local map, moved = {}, false
-    for new, old in ipairs(order) do
-        map[old] = new
-        if old ~= new then moved = true end
+
+    -- The live articulations, pinned to the layer the generated script gives them: the one
+    -- after every articulation layer.
+    --
+    -- Numbered here for the same reason the rest are. Left out, the number they happen to
+    -- sit on is never brought down and never dropped, so layerForName puts every new layer
+    -- after it and the Layer cell climbs away from the layers the map really has --
+    -- Emotional Violin's live rows sat on layer 10 of a map with two, and naming anything
+    -- else made layer 11, then 12. It is also how a name typed on them went missing:
+    -- renumber drops a layer no row mentions, and as far as it could tell no row mentioned
+    -- layer 10.
+    --
+    -- Not counted by name, because the script does not count them by name either -- one
+    -- layer, one slider, however many of them there are and whatever they are called.
+    --
+    -- And only where the number is theirs alone: a live row sharing a number with
+    -- articulation rows cannot be moved off it without taking that layer's name and colour
+    -- with it, and one row carries one number.
+    local liveTarget = count + 1
+    for row = 1, #(tableInfo or {}) do
+        local info = tableInfo[row]
+        if isLiveArticulation(info) then
+            local layer = tonumber(info.Layer) or 1
+            if not seen[layer] then
+                seen[layer] = true
+                order[#order + 1] = layer
+                map[layer] = liveTarget
+                if layer ~= liveTarget then moved = true end
+            end
+        end
     end
-    return map, moved
+    return map, moved, order
+end
+
+-- Two layers that turn out to be one name, made one.
+--
+-- The one nearer the top of the table answers for both, and the other is asked only
+-- where the first has nothing to say -- the name is counted from the top, so what it
+-- carries is counted from there too.
+--
+-- A colour somebody picked is the exception: it beats one that was merely handed out by
+-- the numbering, whichever of the two was first, because only one of them was meant.
+-- And the arrangement is the union of the two, since each articulation in it speaks only
+-- for itself and the two layers cannot have spoken for the same one.
+local function mergeLayerEntry(into, entry, map)
+    for key, value in pairs(entry) do
+        -- hidesNames is not carried over either. It says which articulation each place in
+        -- the arrangement was set on, and the merged layer's places are both layers' rows
+        -- end to end -- so the first layer's answer is not the merged layer's answer, and
+        -- inheriting it would have every later move followed by the wrong titles.
+        -- followTitles writes the merged layer's own the moment this returns.
+        if key ~= "hides" and key ~= "hidesNames" and into[key] == nil then
+            into[key] = value
+        end
+    end
+    if entry.color and not entry.autoColor and into.autoColor then
+        into.color = entry.color
+        into.autoColor = nil
+    end
+    if type(entry.hides) == "table" then
+        into.hides = into.hides or {}
+        for articulation, laterLayers in pairs(entry.hides) do
+            local remapped = into.hides[articulation] or {}
+            for later, hidden in pairs(laterLayers) do
+                local newLater = map[tonumber(later)]
+                if newLater and remapped[newLater] == nil then remapped[newLater] = hidden end
+            end
+            into.hides[articulation] = remapped
+        end
+    end
+end
+
+-- The articulations of one layer, by their titles, in the order the table shows them.
+local function titlesIn(tableInfo, layerNumber)
+    local titles = {}
+    for row = 1, #(tableInfo or {}) do
+        local info = tableInfo[row]
+        if isArticulation(info) and (tonumber(info.Layer) or 1) == layerNumber then
+            titles[#titles + 1] = tostring(info.Title or "")
+        end
+    end
+    return titles
+end
+
+-- The arrangement follows the articulation it was set on, when that articulation moves.
+--
+-- hides is keyed by an articulation's PLACE in its layer, which is the one thing about it
+-- that a move changes. Two rows changing places inside a layer, or a row inserted above
+-- one, moved everything the layer had been told onto whichever articulation had taken that
+-- place -- silently, since the ticks still looked right, just against the wrong names.
+--
+-- So each layer that has been told something remembers the titles it was told it about,
+-- and the places are answered against those:
+--
+--   * The title still at that place answers for it. A row RENAMED in place keeps what it
+--     was told -- the place is what did not change, so the place is what is matched on.
+--   * Otherwise the place now holding that title takes it, which is a row that MOVED: the
+--     title is what did not change, so the title is what is matched on. Where several hold
+--     it, the nearest to where it was.
+--   * A title that has gone, with its place still there, leaves what it was told where it
+--     is: that is a row RENAMED, which a deleted row cannot be told from here, and a
+--     rename must not move anything.
+--   * A title that has gone along with its place is a row that has LEFT the layer, and
+--     what the layer was told about it goes with it. Left behind it would come back the
+--     moment the layer grew that place again, on whatever row happened to take it --
+--     which is the thing this is here to stop.
+--
+-- Which is the same rule the layers themselves are numbered by, one level down: a layer is
+-- its name, and so is an articulation within its layer.
+--
+-- A layer told nothing remembers nothing, so a map that hides nothing still stores nothing.
+local function followTitles(tableInfo, layerInfo)
+    local changed = false
+    for key, record in pairs(layerInfo or {}) do
+        local layerNumber = tonumber(key)
+        if layerNumber and type(record) == "table" then
+            if type(record.hides) ~= "table" or next(record.hides) == nil then
+                if record.hidesNames ~= nil then record.hidesNames = nil; changed = true end
+            else
+                local now = titlesIn(tableInfo, layerNumber)
+                local was = record.hidesNames
+                if type(was) == "table" then
+                    -- Where each place has gone, by the rule above.
+                    local to = {}
+                    for old = 1, #was do
+                        local title = tostring(was[old])
+                        if now[old] == title then
+                            to[old] = old
+                        else
+                            local best
+                            for new = 1, #now do
+                                if now[new] == title then
+                                    if not best or math.abs(new - old) < math.abs(best - old) then
+                                        best = new
+                                    end
+                                end
+                            end
+                            -- false, not nil: pairs would not walk a nil, and this has to
+                            -- be told from a place that was never asked about.
+                            to[old] = best or (old <= #now and old or false)
+                        end
+                    end
+                    -- Rebuilt rather than moved in place: a place's new number is often one
+                    -- another place is still sitting on. Two places that answer to one
+                    -- place have their layers put together, which can only happen where a
+                    -- title went missing and another took its old place.
+                    local moved = false
+                    for old in pairs(to) do if to[old] ~= old then moved = true end end
+                    if moved then
+                        local rebuilt = {}
+                        for artKey, laterLayers in pairs(record.hides) do
+                            local old = tonumber(artKey)
+                            -- A place this layer was never told the title of is left where
+                            -- it is: there is nothing to follow it by.
+                            local new = old == nil and artKey or (to[old] == nil and old or to[old])
+                            if new ~= false then
+                                local into = rebuilt[new] or {}
+                                for later, hidden in pairs(laterLayers) do
+                                    if into[later] == nil then into[later] = hidden end
+                                end
+                                rebuilt[new] = into
+                            end
+                        end
+                        record.hides = next(rebuilt) ~= nil and rebuilt or nil
+                        changed = true
+                    end
+                end
+                -- What the layer has now been told its places are, for the next move to be
+                -- answered against.
+                local same = type(was) == "table" and #was == #now
+                if same then
+                    for i = 1, #now do
+                        if was[i] ~= now[i] then same = false; break end
+                    end
+                end
+                if not same then record.hidesNames = now; changed = true end
+            end
+        end
+    end
+    return layerInfo, changed
 end
 
 -- Applies a renumbering to the rows and to the stored arrangement.
@@ -945,12 +1593,19 @@ end
 --
 -- Returns the new layerInfo and whether anything moved.
 function export.renumber(tableInfo, layerInfo)
-    local map, moved = export.renumbering(tableInfo)
-    if not moved then return layerInfo, false end
+    local map, moved, order = export.renumbering(tableInfo, layerInfo)
+    -- A layer's number and an articulation's place inside it move for different reasons:
+    -- rows changing places within one layer move nobody's number at all. So the places are
+    -- answered whether or not the numbers did, and afterwards in the branch below, where
+    -- the rows' Layer values have been rewritten and the layer keys have settled.
+    if not moved then
+        local _, reindexed = followTitles(tableInfo, layerInfo)
+        return layerInfo, reindexed
+    end
 
     for row = 1, #(tableInfo or {}) do
         local info = tableInfo[row]
-        if isArticulation(info) then
+        if isArticulation(info) or isLiveArticulation(info) then
             local layer = tonumber(info.Layer) or 1
             if map[layer] then info.Layer = map[layer] end
         end
@@ -965,26 +1620,20 @@ function export.renumber(tableInfo, layerInfo)
         if tonumber(old) == nil then
             renumbered[old] = entry
         end
-        local new = map[tonumber(old)]
+    end
+
+    -- The layers themselves, in the order they were met rather than in whatever order
+    -- pairs hands them over: where two of them turn out to be one name, which of the two
+    -- answers for it is the whole question, and the answer is the one nearer the top.
+    for _, old in ipairs(order) do
+        local entry = (layerInfo or {})[old] or (layerInfo or {})[tostring(old)]
+        local new = map[old]
         if new and type(entry) == "table" then
-            local copy = {}
-            for key, value in pairs(entry) do
-                if key ~= "hides" then copy[key] = value end
-            end
-            if type(entry.hides) == "table" then
-                copy.hides = {}
-                for articulation, laterLayers in pairs(entry.hides) do
-                    local remapped = {}
-                    for later, hidden in pairs(laterLayers) do
-                        local newLater = map[tonumber(later)]
-                        if newLater then remapped[newLater] = hidden end
-                    end
-                    copy.hides[articulation] = remapped
-                end
-            end
-            renumbered[new] = copy
+            renumbered[new] = renumbered[new] or {}
+            mergeLayerEntry(renumbered[new], entry, map)
         end
     end
+    followTitles(tableInfo, renumbered)
     return renumbered, true
 end
 

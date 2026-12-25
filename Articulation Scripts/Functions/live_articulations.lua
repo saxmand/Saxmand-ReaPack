@@ -332,6 +332,26 @@ function export.convertProgramChangesToArticulations(take)
     for n = 0, noteCount - 1 do
         local retval, selected, muted, notePpqpos, _, noteChannel, notePitch = reaper.MIDI_GetNote(take, n)
         if retval then
+            -- A note is one thing or the other.
+            --
+            -- Either it fired a live articulation, in which case it did not sound -- the
+            -- generated script swallows the note the trigger is made of -- or it is a note
+            -- that was played, with whatever the layers were set to on it. A note named
+            -- both ways says it was a trigger AND was playing, which is not something that
+            -- can happen, and the trigger it names would fire again every time the text was
+            -- read back.
+            --
+            -- So the live articulation is the whole of the name where there is one, and the
+            -- layers are not asked. Which is what naming one by hand already does: it
+            -- replaces whatever the note said before.
+            local liveName = export.nameOnNote(liveNameFor(notePpqpos))
+            if liveName then
+                local text = "NOTE " .. noteChannel .. " " .. notePitch .. " text "
+                    .. '"' .. liveName .. '"'
+                reaper.MIDI_InsertTextSysexEvt(take, selected, muted, notePpqpos, 15, text, true)
+                goto continue
+            end
+
             local arts, chosen = {}, {}
             for _, layer in ipairs(layerNumbers) do
                 local changes = changesByLayer[layer]
@@ -362,15 +382,13 @@ function export.convertProgramChangesToArticulations(take)
             for i, layer in ipairs(layerNumbers) do
                 if shown[layer] ~= false then parts[#parts + 1] = arts[i] end
             end
-            local liveName = export.nameOnNote(liveNameFor(notePpqpos))
-            if liveName then parts[#parts + 1] = liveName end
-
             local newName = table.concat(parts, " / ")
             if newName ~= "" then
                 local text = "NOTE " .. noteChannel .. " " .. notePitch .. " text " .. '"' .. newName .. '"'
                 reaper.MIDI_InsertTextSysexEvt(take, selected, muted, notePpqpos, 15, text, true)
             end
         end
+        ::continue::
     end
 
     reaper.MIDI_Sort(take)

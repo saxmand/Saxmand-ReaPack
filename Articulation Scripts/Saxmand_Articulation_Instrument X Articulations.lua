@@ -11,6 +11,11 @@ local r = reaper
 local dir = debug.getinfo(1, "S").source:match("^@(.*[/\\])")
 local C = dofile(dir .. "Functions/instrument_x_core.lua")
 
+-- Held back until the link is part of a release. The action is not in the package that
+-- ships, so nothing can reach this there; it is asked here as well so that the one
+-- answer in the core is the only thing that has to change when it does ship.
+if not C.is_enabled() then return end
+
 local ed = r.MIDIEditor_GetActive()
 local active = ed and r.MIDIEditor_GetTake(ed)
 if not (active and r.ValidatePtr2(0, active, "MediaItem_Take*")) then

@@ -49,12 +49,33 @@
 
         buttons {
             cursor: pointer;
+            /* Below the options button and the transport, never beside them.
+
+               Those two float left, and a float is only out of the flow as far as the
+               boxes around it: a line of text, or a row of inline keys, is narrowed to
+               what is left beside it. The keys are inline -- that is what makes them wrap
+               and fill the surface -- so the first row of them was shortened by the width
+               of the whole bar and started to the right of it, with nothing in the room it
+               left.
+
+               Whether it happened at all came down to a fraction of a pixel. The two line
+               breaks above the keys are about as tall as the bar is, so the first row of
+               keys begins at very nearly the bar's own bottom edge: a browser that made
+               the bar a pixel taller than those two lines narrowed that row, and one that
+               made it a pixel shorter did not. The same page was right on an iPad and
+               wrong in a browser on a computer for that reason and no other.
+
+               A block, so that clearing applies to it at all -- it is inline by default,
+               and clear does nothing to an inline box. The keys inside it are laid out as
+               before: the block takes the page's centring and hands it to them. */
+            display: block;
+            clear: both;
         }
 
         /* Rows vertically: the columns stand at the left, as the lines across do, so a
-           column keeps its place whether the layers beside it are on show or not. A block
-           of its own, because an inline box has no alignment of its own to give them --
-           they would take the page's, which is centred, as the surface itself is. */
+           column keeps its place whether the layers beside it are on show or not. The
+           alignment is its own rather than the page's, which is centred, as the surface
+           itself is. */
         buttons.leftward {
             display: block;
             text-align: left;
@@ -293,6 +314,22 @@
             max-width: 100%;
             overflow-wrap: anywhere;
         }
+
+        /* Held down. Brighter, with a ring inside the edge.
+           A key's colours are each set on it one at a time -- its background by what is
+           selected, its border by its layer -- and those are written on the element, so a
+           colour named here would be overruled by them. A brightening and a ring are not:
+           they are drawn over whatever the key is already wearing, and read the same on a
+           key that is selected, on one that is not, and on "No Map". */
+        button.art.held {
+            filter: brightness(1.5);
+            box-shadow: inset 0 0 0 3px rgba(255, 255, 255, 0.9);
+        }
+
+        /* Nothing but the press. With this left to the browser, a press that moves a
+           little is a pan or a zoom instead, the key is told its touch was cancelled, and
+           a live articulation stops the moment the finger shifts. */
+        button.art { touch-action: none; }
     </style>
     <script src="main.js"></script>
 
@@ -311,13 +348,93 @@
             else obj.appendChild(document.createTextNode(text));
         }
 
-        function mouseDownEventHandler(msg) {
-            return function (e) {
-                if (typeof e == 'undefined') e = event;
-                if (e.preventDefault) e.preventDefault();
-                wwr_req(msg);
-                return false;
+        // A key going down and coming up again, which are two messages rather than one.
+        //
+        // A live articulation plays for as long as the key is held and stops when it is
+        // let go: the script wants the press and the release, as it gets them from the
+        // Keyboard Trigger. This page only ever sent the press, so a live articulation
+        // started and then held its note down for ever -- nothing told it to stop.
+        //
+        // Every key sends both, live or not. An articulation that is not live reads the
+        // release and returns (change_articulation), so nothing out here has to know
+        // which kind a key is -- and nothing is left to go wrong on a surface drawn from
+        // a map whose live articulations the page cannot see.
+        //
+        // One at a time, because one at a time is what the script can be told: the press
+        // and the release are each a single slot REAPER reads once around its loop, so a
+        // second key held beside the first is a key it would never hear of. A new press
+        // lets the one before it go.
+        let heldButton = null;      // its index, as the id of its element: a string
+        let heldElement = null;
+
+        function pressButton(index, element) {
+            const b = String(index);
+            if (heldButton === b) return;       // already down: a second pointer on it
+            if (heldButton !== null) releaseHeld();
+            heldButton = b;
+            heldElement = element || null;
+            // Lit the moment it is pressed rather than when REAPER answers: a live
+            // articulation is never one of the selected ones, so nothing came back to
+            // light it and a press on one looked like a press on nothing.
+            if (heldElement) heldElement.classList.add("held");
+            wwr_req("SET/EXTSTATE/articulationMapOnDevice/setArticulationFromDevicePressed/" + b);
+        }
+
+        function releaseHeld() {
+            if (heldButton === null) return;
+            const b = heldButton;
+            const element = heldElement;
+            heldButton = null;
+            heldElement = null;
+            if (element) element.classList.remove("held");
+            wwr_req("SET/EXTSTATE/articulationMapOnDevice/setArticulationFromDeviceReleased/" + b);
+        }
+
+        // The press is the key's; the release is the window's.
+        //
+        // A finger that slides off the key before it lifts, a mouse let go somewhere
+        // else, a gesture the browser takes over, the page left or put in the background:
+        // in every one of those the key itself hears nothing more, and a key that never
+        // hears its release is a note held down for ever. Caught above all of them
+        // instead, where there is nothing for the press to miss.
+        function bindRelease() {
+            const go = function () { releaseHeld(); };
+            if (window.PointerEvent) {
+                window.addEventListener("pointerup", go);
+                window.addEventListener("pointercancel", go);
             }
+            window.addEventListener("touchend", go);
+            window.addEventListener("touchcancel", go);
+            window.addEventListener("mouseup", go);
+            window.addEventListener("blur", go);
+            document.addEventListener("visibilitychange", function () {
+                if (document.hidden) releaseHeld();
+            });
+        }
+
+        // Pointer events where the browser has them: one kind of press covers the mouse,
+        // the finger and the pen, so a tablet cannot send both and start the articulation
+        // twice. Touch and mouse where it has not, for an iPad too old for them -- and
+        // there the touch is stopped from becoming a mouse press as well.
+        function bindPress(button) {
+            if (window.PointerEvent) {
+                button.onpointerdown = function (e) {
+                    if (e.button > 0) return;   // the right button is not a press
+                    if (e.preventDefault) e.preventDefault();
+                    pressButton(this.id, this);
+                };
+                return;
+            }
+            button.ontouchstart = function (e) {
+                if (e.preventDefault) e.preventDefault();
+                pressButton(this.id, this);
+                return false;
+            };
+            button.onmousedown = function (e) {
+                if (e.preventDefault) e.preventDefault();
+                pressButton(this.id, this);
+                return false;
+            };
         }
 
         // What the script says about how the surfaces are drawn, shared with the Keyboard
@@ -360,11 +477,18 @@
         // script is set to right now. The script works it out -- the same question the
         // keyboard trigger and the List Overview ask -- and says it in a few bytes.
         let visibleLayers = "";
-        // The most layers that can ever be on show at once, which only the script can say:
-        // which layers are two faces of one thing is in the names it carries. The modes
-        // that give a layer a line of its own are sized by this rather than by what is
-        // showing, so the keys keep their size and their places as layers come and go.
+        // The most lines that can ever be on show at once, which only the script can say:
+        // which layers are two faces of one thing is in the names it carries, and so is
+        // which layers the arrangement can put on show together. The modes that give a
+        // layer a line of its own are sized by this rather than by what is showing, so the
+        // keys keep their size and their places as layers come and go.
+        //
+        // Counted both ways -- lines that are layers, and lines that are groups within a
+        // layer -- since the two are different counts and the surface is put to one or the
+        // other. It is not the length of the lists below: those hold a line for every
+        // layer, and a map with an arrangement set can rarely show every layer at once.
         let maxLayers = 0;
+        let maxGroupLines = 0;
         // And how many keys that comes to: the most that can be on show at once, and the
         // most that any one layer holds. Two faces of one set never show together, so the
         // script counts a set once, by its fullest face.
@@ -389,6 +513,10 @@
         let trackName = "";
         let lastDrawn = null;
         let lastSelected = "";
+        // Which articulation is sounding, as against which one was chosen, and whether the
+        // two are being told apart at all. See last_selected.lua.
+        let lastPlaying = "";
+        let stayOnLast = true;
         // The action the start button presses. REAPER settles the name of a script's
         // action when the script is installed, so it is not the same on two machines: a
         // name written into the page is right on the one it was taken from and nothing at
@@ -894,17 +1022,22 @@
             // layers are two faces of one set -- and counted both ways, one list for lines
             // that are layers and one for lines that are groups.
             const maxLine = (groupLines() && maxPerGroup.length) ? maxPerGroup : maxPerLayer;
-            var maxLineCount = maxLine.length;
             var maxInOneLine = 0;
             for (var m = 0; m < maxLine.length; ++m) {
                 maxInOneLine = Math.max(maxInOneLine, maxLine[m]);
             }
-            // The two the script sends as plain numbers count a line the way maxPerLayer
-            // does, so they are only an answer to lines that are layers. They are taken
-            // alongside the list rather than instead of it: they are what the page went by
-            // before the list was sent at all.
+            // How many of those lines can be on show at once: the script's own count, not
+            // the length of the list. The list holds a line for every layer, and a map
+            // whose arrangement shows eight layers of nine still has nine lines in it --
+            // laying the surface out for all of them keeps a row open that is never drawn.
+            var maxLineCount = (groupLines() && maxPerGroup.length)
+                ? (maxGroupLines || maxPerGroup.length)
+                : (maxLayers || maxPerLayer.length);
+            // The widest line the script counts is counted the way maxPerLayer counts a
+            // line, so it is only an answer to lines that are layers. It is taken alongside
+            // the list rather than instead of it: it is what the page went by before the
+            // list was sent at all.
             if (!groupLines() || !maxPerGroup.length) {
-                maxLineCount = Math.max(maxLineCount, maxLayers || 0);
                 maxInOneLine = Math.max(maxInOneLine, maxInLayer || 0);
             }
 
@@ -950,9 +1083,15 @@
                 // surface needs as many rows as the layers need between them -- and as
                 // many columns, where it is laid out down rather than across.
                 if (lineBreaks()) {
+                    // Only as many lines as can be on show at once, the fullest of them
+                    // first. Every line of every layer is more lines than the surface ever
+                    // draws, and each of them asks for a row of its own.
+                    const fullest = lineSizes.slice().sort(function (a, b) { return b - a; });
+                    const howMany = Math.max(perLine.length,
+                                             Math.min(maxLineCount, fullest.length));
                     var need = 0;
-                    for (var l = 0; l < lineSizes.length; ++l) {
-                        need += Math.ceil(lineSizes[l]
+                    for (var l = 0; l < howMany; ++l) {
+                        need += Math.ceil(fullest[l]
                                           / (layout === "vertical" ? rows : columns));
                     }
                     if (layout === "vertical") columns = Math.max(1, need);
@@ -1082,8 +1221,14 @@
                 }
                 button.appendChild(bottom);
 
-                button.ontouchstart = mouseDownEventHandler("SET/EXTSTATE/articulationMapOnDevice/setArticulationFromDevicePressed/" + (b));
-                button.onmousedown = mouseDownEventHandler("SET/EXTSTATE/articulationMapOnDevice/setArticulationFromDevicePressed/" + (b));
+                bindPress(button);
+                // A key that was down when the surface was last built is down on this one
+                // too: the press is held by its index, not by the element it was made on,
+                // so a redraw in the middle of a hold does not lose the light.
+                if (heldButton === String(b)) {
+                    heldElement = button;
+                    button.classList.add("held");
+                }
 
                 if (title == "No Map") {
                     button.style.background = "#555";
@@ -1259,6 +1404,7 @@
             // The buttons are new, so whatever was lit is not lit any more, and the
             // start button is off the surface whether it was on it or not.
             lastSelected = "";
+            lastPlaying = "";
             startButtonMark = null;
         }
 
@@ -1283,9 +1429,41 @@
             }
         }
 
+        // A bar down each side of the button that is sounding.
+        //
+        // The filled background says which articulation was chosen and this says which one
+        // is being played. With "Stay on last selected articulation" switched on the two
+        // are different questions: the keyboard goes on playing the chosen one while a
+        // recording plays something else underneath. Switched off there is nothing to tell
+        // apart, so nothing is drawn.
+        //
+        // Inset shadows rather than borders, so nothing on the surface moves when a bar
+        // appears or goes.
+        function showPlaying(list) {
+            const want = stayOnLast ? (list || "") : "";
+            if (want === lastPlaying) return;
+            const wasOn = lastPlaying ? lastPlaying.split(';') : [];
+            for (var i = 0; i < wasOn.length; ++i) {
+                const el = document.getElementById(Math.floor(wasOn[i]));
+                if (el) el.style.boxShadow = "";
+            }
+            lastPlaying = want;
+            if (!articulationsFound) return;
+            const isOn = want ? want.split(';') : [];
+            for (var i = 0; i < isOn.length; ++i) {
+                const number = isOn[i];
+                if (number !== "" && number >= 0) {
+                    const el = document.getElementById(Math.floor(number));
+                    if (el) el.style.boxShadow =
+                        "inset 3px 0 0 #fff, inset -3px 0 0 #fff";
+                }
+            }
+        }
+
         // Draws from what is held, and only when something it is drawn from has changed.
         function redrawIfNeeded() {
             const mark = [lastArticulations, lastStyle, visibleLayers, maxLayers,
+                          maxGroupLines,
                           maxKeys, maxInLayer, maxPerLayer.join(":"),
                           maxPerGroup.join(":"), layerNames.join(";"),
                           layout, keepSize, newLineOnLayer, newLineOnGroup, showLineNames,
@@ -1364,6 +1542,9 @@
         function wwr_onreply(results) {
             var ar = results.split("\n");
             var selected = null;
+            // Read anew every reply, the way the selection is: what is sounding is only
+            // what this reply said is sounding, never what the last one said.
+            var playing = null;
             for (var i = 0; i < ar.length; ++i) {
                 var tok = ar[i].split("\t");
                 if (tok && tok.length > 0) {
@@ -1404,7 +1585,9 @@
                                 lastStyle = tok[3] ? tok[3] : "";
                             }
                             if (tok[2] == "maxLayers") {
-                                maxLayers = parseInt(tok[3], 10) || 0;
+                                const both = String(tok[3] || "").split(":");
+                                maxLayers = parseInt(both[0], 10) || 0;
+                                maxGroupLines = parseInt(both[1], 10) || 0;
                             }
                             if (tok[2] == "maxPerLayer") {
                                 maxPerLayer = [];
@@ -1439,6 +1622,12 @@
                             if (tok[2] == "selectedArticulationIdx") {
                                 selected = tok[3] || "";
                             }
+                            if (tok[2] == "playingArticulationIdx") {
+                                playing = tok[3] || "";
+                            }
+                            if (tok[2] == "stayOnLastSelected") {
+                                stayOnLast = tok[3] !== "0";
+                            }
                             if (tok[2] == "surfaceLayoutKey") {
                                 layoutKey = tok[3] || "";
                             }
@@ -1459,6 +1648,7 @@
             if (scriptIsRunning) {
                 redrawIfNeeded();
                 if (selected !== null) showSelected(selected);
+                if (playing !== null) showPlaying(playing);
             }
 
             let fullname = "Articulation Map Surface"
@@ -1483,6 +1673,7 @@
             else createStartButton();
         });
 
+        bindRelease();
         scriptIsRunning = true;
         wwr_start();
         wwr_req_recur(
@@ -1500,6 +1691,8 @@
         "GET/EXTSTATE/articulationMapOnDevice/surfaceLayoutKey;" +
         "GET/EXTSTATE/articulationMapOnDevice/surfaceLayout;" +
         "GET/EXTSTATE/articulationMapOnDevice/selectedArticulationIdx;" +
+        "GET/EXTSTATE/articulationMapOnDevice/playingArticulationIdx;" +
+        "GET/EXTSTATE/articulationMapOnDevice/stayOnLastSelected;" +
         "GET/EXTSTATE/articulationMapOnDevice/mapName;" +
         "GET/EXTSTATE/articulationMapOnDevice/trackName",
         10

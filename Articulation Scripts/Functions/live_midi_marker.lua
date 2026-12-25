@@ -24,11 +24,16 @@ export.gmem = "SaxmandArticulationLive"
 
 -- Kept in step with the reader the generator emits. Raise it when the layout changes, and
 -- an older copy on disk is replaced.
-export.version = 1
+--
+-- 2: the marker says it is running, every block, in the slot after the counter. A script
+--    reads the marker when it is there and falls back to the transport when it is not,
+--    and before this there was nothing to tell those two apart -- a region nobody has
+--    written to and a region whose marker has simply not been played yet look the same.
+export.version = 2
 
 export.source = [[
 desc:Saxmand Articulation - Live MIDI marker (input FX)
-//version:1
+//version:2
 // Put this in the track's INPUT FX chain, with an articulation script in the track's own
 // FX chain. Input FX only see live input, never the track's items, so what passes through
 // here is by definition played rather than played back.
@@ -48,6 +53,7 @@ out_pin:none
 @init
 // One region per track. Within a region:
 //   base+0     how many events have been noted
+//   base+1     the last time this marker ran, so a script can tell it is there
 //   base+4...  a ring of RING entries: status, data1, data2, time in seconds
 RING = 255;
 REGION = 1024;
@@ -65,6 +71,10 @@ now >= next_check ? (
   base = region_of(trk);
   next_check = now + 0.25;
 );
+// Every block, whether anything was played or not: this is how the script on the track
+// knows there is a marker in front of it at all. Without it an unplayed marker and no
+// marker look exactly alike, and the script would guess when it had no need to.
+gmem[base + 1] = now;
 while (midirecv(ofs, m1, m2, m3)) (
   w = gmem[base];
   p = base + 4 + (w % RING) * 4;

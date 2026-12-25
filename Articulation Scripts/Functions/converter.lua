@@ -22,6 +22,7 @@ converterPendingInputData           = converterPendingInputData           or nil
 converterLayerSelectEnabled         = converterLayerSelectEnabled         or {}
 converterLayerSelectFocused         = converterLayerSelectFocused         or 1
 converterLayerSelectTrigger         = converterLayerSelectTrigger         or false
+converterLayerSelectOpen            = converterLayerSelectOpen            or {}   -- {[layerNum]=false} folded layers; absent means open
 converterShowMappingsMode           = converterShowMappingsMode           or false
 converterHasStoredMappings          = converterHasStoredMappings          or false
 converterCachedScriptMappings       = converterCachedScriptMappings       or {}
@@ -30,14 +31,32 @@ converterManualInputTriggerTableLayers  = converterManualInputTriggerTableLayers
 converterManualInputMapName             = converterManualInputMapName             or nil
 converterManualOutputTriggerTableLayers = converterManualOutputTriggerTableLayers or nil
 converterManualOutputMapName            = converterManualOutputMapName            or nil
+converterManualOutputLayerInfo          = converterManualOutputLayerInfo          or nil
 converterWindowHwnd                     = converterWindowHwnd                     or nil
 
 local EXTSTATE_NS  = "articulationMap_converter"
 local EXTSTATE_KEY = "mappings"
 
+-- How many combinations of the chosen input layers count as too many to work through.
+local MANY_VARIATIONS = 1000
+
 -- When the user picks an output script in the browser, use its layers instead of the track's.
 local function effectiveLayers()
     return converterManualOutputTriggerTableLayers or triggerTableLayers
+end
+
+-- The arrangement that goes with those layers, which is where their names are kept.
+local function effectiveLayerInfo()
+    if converterManualOutputTriggerTableLayers then return converterManualOutputLayerInfo end
+    return articulationLayerInfo
+end
+
+-- What to call a layer on screen: the name the map gave it, or "Layer N" when it gave none.
+-- Faces of one set are told apart by a ":N" the surfaces never show, so this drops it too --
+-- only one face of a set is ever on show, and they all stand for the same thing.
+local function layerName(layerInfo, layerNum)
+    if not dynamic_layers or not dynamic_layers.storedName then return "Layer " .. layerNum end
+    return dynamic_layers.shownName(dynamic_layers.storedName(layerInfo, layerNum))
 end
 
 -- ──────────────────────────────────────────────────────────────────────────────
@@ -933,13 +952,14 @@ end
 -- and uses converterOutputLayerArtIdx as the keyboard cursor instead of the stored mapping.
 local function renderAvailableList(ctx)
     local layers = effectiveLayers() or {}
+    local layerInfo = effectiveLayerInfo()
     for layerNumber, layer in ipairs(layers) do
         local isLayerFocused = converterFocusedTable == "output"
             and layerNumber == converterOutputFocusedLayer
         if #layers > 1 and not layer[1].live then
             local headerColor = isLayerFocused and 0xFFFFFFFF or 0xAAAAAAFF
             reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), headerColor)
-            reaper.ImGui_SeparatorText(ctx, "Layer " .. layerNumber)
+            reaper.ImGui_SeparatorText(ctx, layerName(layerInfo, layerNumber))
             reaper.ImGui_PopStyleColor(ctx)
         end
         local nonLiveIdx = 0
@@ -997,9 +1017,11 @@ function export.setManualOutput(data)
     if data then
         converterManualOutputTriggerTableLayers = data.triggerTableLayers
         converterManualOutputMapName            = data.mapName
+        converterManualOutputLayerInfo          = data.layerInfo
     else
         converterManualOutputTriggerTableLayers = nil
         converterManualOutputMapName            = nil
+        converterManualOutputLayerInfo          = nil
     end
     converterLastFxName = nil
     export.refreshOriginals()
@@ -1011,6 +1033,7 @@ end
 function export.setPendingInputData(data)
     converterPendingInputData   = data
     converterLayerSelectEnabled = {}
+    converterLayerSelectOpen    = {}
     converterLayerSelectFocused = 1
     for layerNum in pairs(data.triggerTableLayers) do
         converterLayerSelectEnabled[layerNum] = true
@@ -1041,11 +1064,13 @@ local function renderLayerSelectPopup(ctx)
     for k in pairs(data.triggerTableLayers) do table.insert(layerNums, k) end
     table.sort(layerNums)
 
-    local arrowUp   = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_UpArrow(),   true)
-    local arrowDown = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_DownArrow(), true)
-    local space     = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Space(),     false)
-    local enter     = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Enter(),     false)
-    local escape    = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Escape(),    false)
+    local arrowUp    = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_UpArrow(),    true)
+    local arrowDown  = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_DownArrow(),  true)
+    local arrowLeft  = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_LeftArrow(),  true)
+    local arrowRight = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_RightArrow(), true)
+    local space      = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Space(),      false)
+    local enter      = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Enter(),      false)
+    local escape     = reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Escape(),     false)
 
     if arrowUp   then converterLayerSelectFocused = math.max(1, converterLayerSelectFocused - 1) end
     if arrowDown then converterLayerSelectFocused = math.min(#layerNums, converterLayerSelectFocused + 1) end
@@ -1053,34 +1078,93 @@ local function renderLayerSelectPopup(ctx)
         local layerNum = layerNums[converterLayerSelectFocused]
         if layerNum then converterLayerSelectEnabled[layerNum] = not converterLayerSelectEnabled[layerNum] end
     end
+    if arrowLeft or arrowRight then
+        local layerNum = layerNums[converterLayerSelectFocused]
+        if layerNum then converterLayerSelectOpen[layerNum] = arrowRight and true or false end
+    end
 
     reaper.ImGui_Text(ctx, 'Opening "' .. (data.mapName or "Script") .. '"')
     reaper.ImGui_Separator(ctx)
+
+    -- Every layer in, or not. The tick is what the list below adds up to, so it reads off
+    -- the moment one layer is left out, and clicking it then brings the rest in.
+    local allOn = #layerNums > 0
+    for _, layerNum in ipairs(layerNums) do
+        if not converterLayerSelectEnabled[layerNum] then allOn = false break end
+    end
+    if reaper.ImGui_Checkbox(ctx, "Select all##converterLayerSelect", allOn) then
+        for _, layerNum in ipairs(layerNums) do
+            converterLayerSelectEnabled[layerNum] = not allOn
+        end
+    end
+
+    -- A map with many layers is a long popup, so the articulations each one holds can be
+    -- folded away -- together from here, one at a time by the arrow on the layer itself.
+    local anyOpen = false
+    for _, layerNum in ipairs(layerNums) do
+        if converterLayerSelectOpen[layerNum] ~= false then anyOpen = true break end
+    end
+    reaper.ImGui_SameLine(ctx)
+    if reaper.ImGui_Button(ctx, anyOpen and "Close layers" or "Open layers") then
+        for _, layerNum in ipairs(layerNums) do
+            converterLayerSelectOpen[layerNum] = not anyOpen
+        end
+    end
 
     if reaper.ImGui_BeginChild(ctx, "##layerSelectList", 320, 300, 0) then
         for i, layerNum in ipairs(layerNums) do
             local layer   = data.triggerTableLayers[layerNum]
             local enabled = converterLayerSelectEnabled[layerNum] == true
             local focused = i == converterLayerSelectFocused
-            local label   = (enabled and "[x] " or "[ ] ") .. "Layer " .. layerNum
-            if reaper.ImGui_Selectable(ctx, label, focused) then
+            local open    = converterLayerSelectOpen[layerNum] ~= false
+            local titles  = {}
+            for _, art in ipairs(layer) do
+                if not art.live then titles[#titles + 1] = art.articulation end
+            end
+            local held = #titles
+            -- What stands under an open layer, and what the tooltip says about a folded
+            -- one: the same list cut off in the same place, so a layer of a hundred does
+            -- not fill the screen either way.
+            local listed = {}
+            for n = 1, math.min(held, 20) do listed[n] = titles[n] end
+            if held > 20 then listed[#listed + 1] = "... and " .. (held - 20) .. " more" end
+            -- Folded, the articulations underneath are no longer the count, so it is said
+            -- here instead: how big a layer is, is what deciding to include it turns on.
+            local label = layerName(data.layerInfo, layerNum)
+                .. (open and "" or (" (" .. held .. ")"))
+            if reaper.ImGui_ArrowButton(ctx, "##openLayer" .. layerNum,
+                    open and reaper.ImGui_Dir_Down() or reaper.ImGui_Dir_Right()) then
+                converterLayerSelectOpen[layerNum] = not open
+                converterLayerSelectFocused        = i
+            end
+            reaper.ImGui_SameLine(ctx)
+            -- The tick is the thing that says whether a layer is in, so it is a real one
+            -- rather than a bracket in the name: it is what the eye goes to down a list of
+            -- twenty, and it can be hit without hitting the row.
+            if reaper.ImGui_Checkbox(ctx, "##includeLayer" .. layerNum, enabled) then
                 converterLayerSelectFocused         = i
                 converterLayerSelectEnabled[layerNum] = not enabled
             end
-            reaper.ImGui_Indent(ctx)
-            local shown = 0
-            for _, art in ipairs(layer) do
-                if not art.live then
-                    shown = shown + 1
-                    if shown <= 20 then
-                        reaper.ImGui_TextDisabled(ctx, art.articulation)
-                    end
+            reaper.ImGui_SameLine(ctx)
+            -- The name still toggles it too -- the row is the bigger target, and arrowing
+            -- down the list and hitting space is the same gesture -- and it carries the
+            -- focus highlight, which a checkbox has nowhere to put.
+            -- Two faces of one set are called the same thing, so the id carries the number.
+            if reaper.ImGui_Selectable(ctx, label .. "##selectLayer" .. layerNum, focused) then
+                converterLayerSelectFocused         = i
+                converterLayerSelectEnabled[layerNum] = not enabled
+            end
+            if open then
+                reaper.ImGui_Indent(ctx)
+                for _, text in ipairs(listed) do
+                    reaper.ImGui_TextDisabled(ctx, text)
                 end
+                reaper.ImGui_Unindent(ctx)
+            elseif held > 0 then
+                -- Folded, what the layer holds is out of sight, and what it holds is what
+                -- there is to decide by. Hovering it says so without unfolding it again.
+                setToolTipFunc(table.concat(listed, "\n"))
             end
-            if shown > 20 then
-                reaper.ImGui_TextDisabled(ctx, "... and " .. (shown - 20) .. " more")
-            end
-            reaper.ImGui_Unindent(ctx)
         end
         reaper.ImGui_EndChild(ctx)
     end
@@ -1099,18 +1183,37 @@ local function renderLayerSelectPopup(ctx)
         end
     end
     if not anyEnabled then count = 0 end
-    reaper.ImGui_Text(ctx, "with " .. count .. " articulation variation" .. (count == 1 and "" or "s"))
+    local countText = "with " .. count .. " articulation variation" .. (count == 1 and "" or "s")
+    -- Past a thousand the list is no longer something anyone maps by hand, and the layers
+    -- multiply out of sight, so the count itself pulses red rather than sitting there as
+    -- one more number: the way out is to leave a layer out, which is what this popup is.
+    if count > MANY_VARIATIONS then
+        local pulse = 0.5 + 0.5 * math.sin(reaper.ImGui_GetTime(ctx) * 4)
+        local fade  = math.floor(0xFF * (1 - pulse))
+        reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(),
+            0xFF000000 | (fade << 16) | (fade << 8) | 0xFF)
+        reaper.ImGui_Text(ctx, countText)
+        reaper.ImGui_PopStyleColor(ctx)
+    else
+        reaper.ImGui_Text(ctx, countText)
+    end
 
     if not anyEnabled then reaper.ImGui_BeginDisabled(ctx) end
     if reaper.ImGui_Button(ctx, "Open") or (enter and anyEnabled) then
-        local filteredLayers, newIdx = {}, 1
+        -- The layers left out go, and the rest close the gaps, so what each layer is
+        -- called has to move with it or the names would point at the layers they were.
+        local filteredLayers, filteredInfo, newIdx = {}, {}, 1
         for _, layerNum in ipairs(layerNums) do
             if converterLayerSelectEnabled[layerNum] then
                 filteredLayers[newIdx] = data.triggerTableLayers[layerNum]
+                local info = data.layerInfo
+                    and (data.layerInfo[layerNum] or data.layerInfo[tostring(layerNum)])
+                if info then filteredInfo[newIdx] = info end
                 newIdx = newIdx + 1
             end
         end
         data.triggerTableLayers = filteredLayers
+        data.layerInfo          = next(filteredInfo) and filteredInfo or nil
         export.setManualInput(data)
         converterPendingInputData = nil
         reaper.ImGui_CloseCurrentPopup(ctx)
@@ -1300,6 +1403,7 @@ function export.converterSurface(_)
                     reaper.ImGui_SeparatorText(ctx, "Choose input layer popup")
                     reaper.ImGui_Text(ctx, "Use arrow up/down to select layer")
                     reaper.ImGui_Text(ctx, "Use space to toggle selected layer")
+                    reaper.ImGui_Text(ctx, "Use arrow left/right to fold or unfold selected layer")
                     reaper.ImGui_Text(ctx, "Use enter to open with the enabled layers")
                     reaper.ImGui_Text(ctx, "Use escape to cancel")
                     reaper.ImGui_SeparatorText(ctx, "Execution")

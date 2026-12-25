@@ -113,6 +113,10 @@ end
 -- Builds the menu. What draws it is the caller's business: gfx out of a plain action,
 -- ImGui out of a surface.
 function export.entries()
+-- Held back until the link is part of a release (C.is_enabled). An empty menu rather
+-- than a built one, so nothing here registers its actions or touches the link folder on
+-- a machine where none of it is on offer.
+if not C.is_enabled() then return {} end
 local track = C.context_track()
 register()
 C.ensure_dir()
@@ -306,6 +310,49 @@ else
         if n then set_offset(n, "set start offset") end
       end },
     } })
+    -- Which Instrument X this link means, where the project is running more than one.
+    --
+    -- They are all called the same thing and the link pairs by Instrument X track name,
+    -- so nothing out here can tell two of them apart by itself. Offered only where the
+    -- question exists: more than one instrument in the project, or a choice already made
+    -- that somebody may want to see and undo.
+    local insts = C.ix_instruments()
+    local pinnedFx = C.get_link_fx(track)
+    if #insts > 1 or pinnedFx then
+      local perTrack = {}
+      for _, inst in ipairs(insts) do perTrack[inst.track] = (perTrack[inst.track] or 0) + 1 end
+      local master = r.GetMasterTrack(0)
+      local function where(inst)
+        local w = inst.track == master and "Master" or name_of(inst.track)
+        if w == "" then w = "unnamed track" end
+        -- Two on one track read the same otherwise: all that is left to tell them apart
+        -- by is where in the chain each one sits.
+        if (perTrack[inst.track] or 0) > 1 then return ("%s · fx %d"):format(w, inst.fx + 1) end
+        return w
+      end
+      local items, chosen = {}, nil
+      for _, inst in ipairs(insts) do
+        local isIt = pinnedFx ~= nil and inst.guid == pinnedFx
+        local label = where(inst)
+        if isIt then chosen = label end
+        items[#items + 1] = { label = label, checked = isIt, fn = function()
+          r.Undo_BeginBlock()
+          C.set_link_fx(track, inst.guid)
+          r.Undo_EndBlock("IX Link: choose Instrument X instance", -1)
+        end }
+      end
+      table.insert(items, 1, { sep = true })
+      table.insert(items, 1, { label = "Automatic (the first one holding this track)",
+        checked = chosen == nil, fn = function()
+          r.Undo_BeginBlock()
+          C.set_link_fx(track, nil)
+          r.Undo_EndBlock("IX Link: Instrument X instance automatic", -1)
+        end })
+      add({ sub = "Instrument X: " .. (chosen
+              or (pinnedFx and "automatic (the one chosen is no longer here)" or "automatic")),
+            items = items })
+    end
+
     add({ label = "Rewrite this track's articulations  (tidy up hand-written notation)", fn = function()
       r.Undo_BeginBlock2(0)
       local n = C.render_track(track, C.untagged_mode(), C.vocab_map(C.get_vocab(ixname)))
@@ -551,6 +598,7 @@ end
 -- Builds it and shows it at the mouse, in a window of its own. For an action, which has
 -- no ImGui context to put it in.
 function export.open()
+  if not C.is_enabled() then return end
   C.popup(export.entries())
 end
 
@@ -579,6 +627,7 @@ local wanted
 local pending
 
 function export.request()
+  if not C.is_enabled() then return end
   wanted = true
 end
 
@@ -626,6 +675,9 @@ end
 -- surface that draws the menu draws the picker too and there is one thing for a surface to
 -- remember rather than two.
 function export.imguiFrame(ctx)
+  -- The picker goes with it: it is opened from this menu and from nowhere else, so where
+  -- the menu is held back there is nothing for it to be opened by either.
+  if not C.is_enabled() then return end
   require("instrument_picker").imguiFrame(ctx)
 
   -- What was picked last frame, run now. By this point the menu has closed, so the

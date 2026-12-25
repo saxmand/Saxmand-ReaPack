@@ -5,6 +5,11 @@ Every PNG in this folder is offered in the icon picker, under its own file name.
 folder is read again about once a second, so a file dropped in while the Creator is
 open shows up without anything being restarted.
 
+Folders inside this one are read too, as deep as you care to nest them, so icons can
+be sorted by instrument or by where they came from. A folder is only a way of keeping
+them: an icon is still named by its file name alone, with no folder in front of it, so
+two files of one name in two folders are one icon and only one of them is used.
+
 These sit beside the icons that ship with the scripts, and win over them: a file named
 after one of those replaces it, which is how an icon you do not like gets changed
 without editing anything inside the scripts.
@@ -38,9 +43,9 @@ HOW TO ADD ONE
 --------------
 
 1.  Draw it, or have something draw it -- the prompt below is written for that.
-2.  Save it into this folder, named for the icon.
+2.  Save it into this folder, or any folder inside it, named for the icon.
 3.  In the Creator, open the icon picker on any articulation and search for the name.
-    If it is not there, press Icon folder in the picker, which looks again.
+    If it is not there, press User icon folder in the picker, which looks again.
 4.  The web surface serves these as files of their own. It picks a new one up the next
     time the map is published, which is as soon as anything in it changes.
 

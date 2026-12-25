@@ -54,6 +54,23 @@ export.NAMES = {
     { "legato", "sustain", "sustains", "sus", "long", "leg" },
 }
 
+-- A legato is not the same thing as a sustain, and the fourth kind holds both.
+--
+-- It matters where notes are played into one another: a phrase played that way is a legato
+-- phrase however short its notes are, and a library's legato patch is what plays it. A
+-- sustain patch is not -- it would just be a short note on a long sound. So an articulation
+-- has to be able to say which of the two it is, and these are the words that say legato.
+--
+-- A word of more than three letters is matched against the start of a word: "legat" finds
+-- "Legato", "Legatissimo" and "Legato fast" while stopping short of "Legno", which is a
+-- stick laid on a string; "slur" finds "Slurred". A shorter word is matched whole, so
+-- "Leg." is a legato and "Legno" is still a stick.
+export.LEGATO = { "legat", "slur", "leg", "lg" }
+
+-- And the icons that say it. Not note-whole, which is the guesser's answer for a sustain;
+-- note-tied is its answer for a slurred legato, which is this.
+export.LEGATO_ICONS = { "legato", "note-tied" }
+
 -- The icons each kind is drawn with, matched against the start of the icon's name: the
 -- sheet names a whole family after what it is -- spiccato-brushed, legato-con-sord,
 -- tenuto-half -- so the family answers for every one of its members.
@@ -67,6 +84,29 @@ export.ICONS = {
     { "portato", "tenuto", "marcato" },
     { "legato", "note-tied", "note-whole" },
 }
+
+-- How close two notes may start and still be a chord, in seconds.
+--
+-- A chord is notes played together and a legato phrase is notes played into one another,
+-- and the only thing that tells them apart is how far apart they start. Nobody puts a
+-- chord down to the tick, so "together" has to be a window rather than a moment, and
+-- 30ms is about as loose as a hand gets before it is heard as spread.
+--
+-- In seconds, like the lengths, and not in ticks: a hand does not know the tempo.
+export.CHORD = 0.03
+
+-- How much air there may be between two notes and still count as one played into the
+-- other, in seconds, where the script does not say.
+--
+-- Notes do not have to overlap to be a phrase: a note whose stop IS the next one's start
+-- is played into it, and a player's hand leaves a little air besides. The script carries
+-- the answer to this already -- "Max time to reset legato" is the span after which the
+-- plugin decides a phrase has ended -- so that is what is used wherever a map has one, and
+-- the naming and the playing then agree about where a phrase stops. This is the fallback
+-- for a map that carries none.
+--
+-- Zero, so out of the box nothing but touching counts, which is the case asked for.
+export.JOIN = 0
 
 -- The column a map says it in, and how many kinds there are.
 export.FIELD = "AutoArt"
@@ -168,6 +208,8 @@ export.SECTION = "articulationMapOnDevice"
 export.ON_KEY = "autoArticulation"
 export.SLOTS_KEY = "autoArticulationSlots"
 export.NAMES_KEY = "autoArticulationNames"
+export.CHORD_KEY = "autoArticulationChord"
+export.JOIN_KEY = "autoArticulationJoin"
 
 -- The switch itself, which every surface shows and any of them can move: the web page's
 -- menu, the list overview's options, and whatever comes next. Off until it is asked for --
@@ -205,6 +247,45 @@ end
 function export.storeNames(names)
     if not (reaper and reaper.SetExtState) then return end
     reaper.SetExtState(export.SECTION, export.NAMES_KEY, export.writeNames(names), true)
+end
+
+-- The chord window. One number, so it needs no wire form of its own; anything that does
+-- not read as a length answers the default, as the lengths and the words do. Zero is a
+-- real answer and means only notes starting on the same tick are a chord.
+function export.storedChord()
+    if not (reaper and reaper.GetExtState) then return export.CHORD end
+    local seconds = tonumber(reaper.GetExtState(export.SECTION, export.CHORD_KEY))
+    if not seconds or seconds < 0 then return export.CHORD end
+    return seconds
+end
+
+function export.storeChord(seconds)
+    if not (reaper and reaper.SetExtState) then return end
+    seconds = tonumber(seconds)
+    if not seconds or seconds < 0 then seconds = export.CHORD end
+    reaper.SetExtState(export.SECTION, export.CHORD_KEY, tostring(seconds), true)
+end
+
+function export.storedJoin()
+    if not (reaper and reaper.GetExtState) then return export.JOIN end
+    local seconds = tonumber(reaper.GetExtState(export.SECTION, export.JOIN_KEY))
+    if not seconds or seconds < 0 then return export.JOIN end
+    return seconds
+end
+
+function export.storeJoin(seconds)
+    if not (reaper and reaper.SetExtState) then return end
+    seconds = tonumber(seconds)
+    if not seconds or seconds < 0 then seconds = export.JOIN end
+    reaper.SetExtState(export.SECTION, export.JOIN_KEY, tostring(seconds), true)
+end
+
+-- The gap to use for this script, in seconds: its own "Max time to reset legato", in
+-- milliseconds as the map carries it, or what is written here where the map carries none.
+function export.joinWithin(scriptMilliseconds)
+    local ms = tonumber(scriptMilliseconds)
+    if ms and ms >= 0 then return ms / 1000 end
+    return export.storedJoin()
 end
 
 --------------------------------------------------------------------------------
@@ -323,6 +404,127 @@ function export.kindGuessed(row, names)
 end
 
 --------------------------------------------------------------------------------
+-- Which articulation is the legato
+--------------------------------------------------------------------------------
+
+-- Whether a name holds one of the legato words. See export.LEGATO for the two ways they
+-- are matched and why.
+local function legatoWord(text)
+    for _, word in ipairs(wordsOf(text)) do
+        for _, under in ipairs(export.LEGATO) do
+            if #under > 3 then
+                if word:sub(1, #under) == under then return true end
+            elseif word == under then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function legatoIcon(icon)
+    icon = tostring(icon or ""):lower()
+    if icon == "" then return false end
+    for _, name in ipairs(export.LEGATO_ICONS) do
+        if icon == name or icon:sub(1, #name + 1) == name .. "-" then return true end
+    end
+    return false
+end
+
+-- Whether one row of a map is a legato proper rather than a sustain.
+--
+-- Two questions. It must not be some shorter kind -- asked the usual way, so a number in
+-- the column has its usual last word and a row the user called the spiccato is not made a
+-- legato by the word "legato" sitting in its group. A row of no kind at all is allowed
+-- through: a library writing its legato "Lg" is one the shared word list has never heard
+-- of, and it is still a legato.
+--
+-- And then its own name or icon has to say legato rather than sustain: a row numbered 4 and
+-- called "Sustain" is the long kind and is not this.
+function export.isLegato(row, names)
+    if type(row) ~= "table" then return false end
+    local kind = export.kindOf(row, names)
+    if kind and kind ~= export.KINDS then return false end
+    return legatoIcon(row.Icon or row.icon)
+        or legatoWord(row.Title or row.title)
+        or legatoWord(row.Group or row.group)
+end
+
+-- The first legato of a map, or nothing where it has none. The first, as every other
+-- reading here takes the first of a kind.
+function export.legatoRow(rows, names, isArticulation)
+    for row = 1, #(rows or {}) do
+        if (not isArticulation or isArticulation(row))
+           and export.isLegato(rows[row], names) then
+            return row
+        end
+    end
+    return nil
+end
+
+-- Which of a take's notes are played into one another.
+--
+-- Given the notes as { ppq =, endPpq =, channel = }, answers the set of indexes that are:
+-- a note running into a later one, and that later one. Both of them, because a legato
+-- phrase is legato from the first note to the last, and the last note of one runs into
+-- nothing.
+--
+-- Running into it, not necessarily over it. A note whose stop IS the next one's start is
+-- played into it, and a hand leaves a little air besides -- joinWithin, in seconds, is how
+-- much air still counts, and comes from the script's own "Max time to reset legato" where
+-- the map carries one. See export.joinWithin. Nothing is a measurable gap without the
+-- times to measure it in, so notes carrying none have to touch.
+--
+-- Starting together is not overlapping. A chord is notes at one moment, not one note
+-- played into another, and a map's legato is not what plays it.
+--
+-- "At one moment" is chordWithin wide, in seconds -- see export.CHORD. A chord put down by
+-- hand is spread, and a spread chord read as a legato phrase would hand a whole recording
+-- its legato. Measured off note.at, the moment each note starts in seconds; notes that do
+-- not carry one fall back to the tick they start on, which is what this did before there
+-- was a window at all.
+--
+-- Channel by channel: two channels of one take are two parts, and a part does not become a
+-- legato because another part is sounding under it.
+function export.overlaps(notes, chordWithin, joinWithin)
+    local held, order = {}, {}
+    for index = 1, #(notes or {}) do order[index] = index end
+    -- By the moment they start, so the search for what a note runs into can stop at the
+    -- first note that starts after it ends.
+    table.sort(order, function(a, b)
+        if notes[a].ppq == notes[b].ppq then return a < b end
+        return notes[a].ppq < notes[b].ppq
+    end)
+    for at = 1, #order do
+        local one = notes[order[at]]
+        for after = at + 1, #order do
+            local two = notes[order[after]]
+            -- Sorted by where they start, so once one starts too late to be run into, so
+            -- does every note after it.
+            local gap
+            if one.ends and two.at then
+                gap = two.at - one.ends
+            else
+                -- Ticks are all there is, and a tick is not a span of time.
+                gap = (two.ppq > one.endPpq) and math.huge or (two.ppq - one.endPpq)
+            end
+            if gap > (joinWithin or 0) then break end
+            local apart
+            if one.at and two.at then
+                apart = two.at - one.at
+            else
+                apart = (two.ppq > one.ppq) and math.huge or 0
+            end
+            if apart > (chordWithin or 0) and (one.channel or 0) == (two.channel or 0) then
+                held[order[at]] = true
+                held[order[after]] = true
+            end
+        end
+    end
+    return held
+end
+
+--------------------------------------------------------------------------------
 -- The answer
 --------------------------------------------------------------------------------
 
@@ -347,13 +549,26 @@ end
 -- was only guessed at won over the row the user had actually numbered -- a map whose
 -- Marcato Spizz is drawn with the spiccato icon handed every short note its Marcato
 -- Spizz, while the Spiccato with a 1 against it sat further down and was never reached.
-function export.forLength(rows, seconds, slots, names, isArticulation)
-    local said, guessed = {}, {}
+--
+-- And a map that says, says it all: once the column holds a number, the numbers in it are
+-- the whole list of articulations this feature may reach for, and a kind nobody was given
+-- is a kind the user left out on purpose. A map numbered 1, 2 and 4 goes straight from 2
+-- to 4, rather than a guess filling the 3 back in behind the user's back. Guessing is for
+-- a map that has never said anything -- most of them.
+--
+-- overlapping says this note is played into the one beside it, which the length cannot
+-- say: a phrase played that way is a legato phrase however short its notes are, so the
+-- long kind answers for it instead of the length. Where the map says nothing, a row whose
+-- name or icon says "legato" is taken ahead of whatever else the long kind would be --
+-- that kind holds legato AND sustain, and a sustain is not what plays a phrase.
+function export.forLength(rows, seconds, slots, names, isArticulation, overlapping)
+    local said, guessed, says = {}, {}, false
     for row = 1, #(rows or {}) do
         local entry = rows[row]
         if type(entry) == "table" and (not isArticulation or isArticulation(row)) then
             local kind = export.kindSaid(entry)
             if kind then
+                says = true
                 if not said[kind] then said[kind] = row end
             else
                 kind = export.kindGuessed(entry, names)
@@ -361,8 +576,14 @@ function export.forLength(rows, seconds, slots, names, isArticulation)
             end
         end
     end
-    for kind = export.kindForLength(seconds, slots), export.KINDS do
-        local at = said[kind] or guessed[kind]
+    if overlapping and not says then
+        local legato = export.legatoRow(rows, names, isArticulation)
+        if legato then return legato, export.KINDS end
+    end
+    local from = overlapping and export.KINDS or export.kindForLength(seconds, slots)
+    for kind = from, export.KINDS do
+        local at = said[kind]
+        if at == nil and not says then at = guessed[kind] end
         if at then return at, kind end
     end
     return nil
