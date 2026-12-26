@@ -1,7 +1,7 @@
 -- @description Articulation Scripts
 -- @author Saxmand
 -- @package Articulation Scripts
--- @version 1.8.0
+-- @version 1.9.0
 -- @about
 --   A complete system for the MOST advanced articulation system
 -- @provides
@@ -25,150 +25,31 @@
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Popup List Overview Surface.lua
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Converter.lua
 -- @changelog
---   Scripts need regenerating for the changes to the generated script to take effect.
 --   Added
---   + Dynamic Layers. A tab in the Script Creator where each articulation says which of
---     the layers after it are on offer. A layer nothing lets through is off, and its
---     slider, its popup entries and its buttons on every surface go with it; a note's
---     text then names only the layers that were actually on show, and is read back the
---     same way.
---   + Layers can be joined by name. "Extra:Type" and "Extra:Beater" are two faces of one
---     set, shown as Type and Beater: one header folds them together in the Creator, a
---     tick applies across the set, and in the generated script neither face hides the
---     other.
---   + One dimensioned layers, where everything a row does not let through is off rather
---     than only what it unticks.
---   + Auto articulation. A new "AA" column takes 1 to 4, and a note that was just
---     recorded or inserted retrospectively is given an articulation chosen by how long it
---     is. The four time slots and the names each one looks for can be edited; there is a
---     switch per script and per track, and one in the instrument settings for all of
---     them. It steps aside as soon as you set an articulation yourself.
---   + Articulation icons. A picker on every articulation, a guess from the name, and
---     twenty-three icons beyond the ones on the sheet. Your own icons live in a folder of
---     your own -- the picker's "User icon folder" button opens it, and it lives beside the
---     installed package, in Scripts/Saxmand ReaPack -- and an update never overwrites them. "How to add your own icons.txt" in there says what one has to look
---     like, in terms an image generator can follow.
---   + Importers for Cubase and Nuendo expression maps, Logic, Studio One, Cakewalk,
---     Digital Performer and Dorico, beside the Reaticulate converter.
---   + Filter Length: filter on how long a note is, in milliseconds, with Fixed, Minimum,
---     Maximum, Within and Outside like the other filters. The chain is read ahead through
---     PDC and the note is placed with a delay.
---   + Preview in the Script Browser. A map as its Setup table, Web surface, Keyboard
---     trigger or List overview. The web surface is drawn at an iPad's 4:3 inside an
---     outline of the device, so the wrapping shown is the real wrapping, and the layout
---     options sit on the preview -- select several scripts and set them all at once.
---   + Web surface: an options menu with Horizontally, Vertically, Rows horizontally and
---     Rows vertically; group and layer names beside each row or column; "Keep size on
---     dynamic layers"; "New row/column on new layer"; group and layer colours on the
---     buttons and, if asked for, on the names; a transport bar; and arrows for the next
---     and previous track, which move REAPER's own focus with them.
---   + Undo and redo now cover an articulation's icon and its colour.
---   + Right-clicking Add Articulation offers Add Multiple Articulations.
---   + Live preview, on the Creator's bottom row. With it ticked, the script is written
---     out again whenever the map has been changed and has sat still for a moment, and
---     updated on every track that has it, keeping each FX's settings. The surfaces, the
---     FX window and the embedded UI then show what is in the table rather than what was
---     last saved. It overwrites the script's file, so it is off until you ask for it.
---   + Stay on last selected articulation, in the options menu on every surface. With it
---     on, the articulation last chosen is the one that plays, rather than the one the last
---     note named. Choosing one on a surface marks it, and playing a note moves the mark.
---   + Toggle layers. A layer holding a single articulation is a switch: off by default, and
---     a layer whose name is its articulation's name is folded away in Dynamic Layers as a
---     row with nothing to decide. Layers that depend on a toggle are on show only while it
---     is on, the same way a layer hangs on any other choice.
---   + A keyswitch or a CC value can be "T" on a toggle layer: 127 while it is on, and 1 or
---     0 when it is off -- 1 for a keyswitch, 0 for a CC.
---   + Live Articulation. A map can send its keyswitches and CCs by having an articulation
---     clicked rather than by attaching it to a note. It does not use Delay or Layer, nor
---     anything else that is about an incoming note.
---   + The Converter asks which of a map's layers to bring across: a tick per layer with
---     Select all above them, the layers' own names, what each one holds listed underneath
---     or in a tooltip when it is folded, and the count of variations turning red past a
---     thousand, where the way out is to leave a layer behind.
---   Changed
---   + The surface previews in the Scripts Browser answer a press: clicking an
---     articulation chooses it, and the layers the map hangs on that choice go on and off
---     show as they would on the real thing. The Keyboard Trigger and List Overview
---     previews have a frame round them, as the web surface preview has its tablet, and
---     the keyboard's key names are drawn at the size the surface would give them on a key
---     that size rather than at the window's own.
---   + The web surface's view settings are stored per articulation script and read back
---     when that script is the one on the device.
---   + The web surface's title is centred across the screen, and the navigation and
---     transport buttons are the size of the settings button.
---   + OCR recognises numbers. Right-click the OCR button in the Creator to change what it
---     will accept.
---   + The Keyboard Trigger keeps its proportions as the key-size slider moves, and icon
---     size follows the key size.
---   + Keys a US keyboard does not have now trigger articulations on the Keyboard Trigger
---     surface.
---   + The Creator's Extra column is split in two. What a map sends beyond its notes --
---     the transposition, the trill, the live trigger, the layer a trigger belongs to and
---     its colour, the note length an articulation is for -- stays under "Extras", with
---     Notation at the bottom of it. What a map looks like is under "Organize and look":
---     the names it is grouped by, the colours those and the articulations are drawn in,
---     the icons before them, and the keys and numbers a surface reaches an articulation
---     by. "Layer colors" can be removed and added back the way Group can.
---   + Every column header opens a popup, and every popup ends with "Clear all".
---   + The colour bars at the top and bottom of a key on the Keyboard Trigger are drawn
---     behind its text and icon.
---   + The track's name is held at the top of the List Overview, with a line under it
---     saying where the scrolling starts. The articulations scroll under the name rather
---     than taking it with them.
---   + Dynamic Layers settings follow their layers. Reordering articulations moves the
---     settings by name, and renaming a layer keeps them by position, so neither loses what
---     was already set up.
---   + The icon picker has Find, on cmd+F, which goes by the articulation's name; the icon
---     column header offers Auto fill for selected, Clear selected and Open user icon
---     folder; and the picker reads icons in subfolders of the user's own folder.
---   + Dynamic Layers column headers offer Select all and Unselect all.
---   + A live trigger and an articulation name are exclusive. A converted recording gives a
---     live trigger only its trigger text, and giving one an articulation takes that away.
+--   + Inline MIDI editor. A take edited inside the arrange view is now a focus of its own,
+--     shown as Inline, and an articulation chosen on any surface lands on the notes
+--     selected in it exactly as it does in the editor window -- one inline editor at a
+--     time. The focus is taken by CLICKING in the editor rather than by the mouse passing
+--     over it, and held until something else takes it: a click elsewhere in the arrange,
+--     on the track panel or in the mixer, the editor window being opened, the inline
+--     editor being closed, or the track or item being changed by a shortcut. Clicking one
+--     of this package's own windows leaves it alone, so choosing an articulation on the
+--     List Overview is not a change of what it is being chosen for. Needs SWS, which is
+--     the only thing that can see an inline editor at all; without it the editor reads as
+--     the item it is drawn in, the way it did before.
+--   + Razor areas. Draw one across the arrange with the razor tool and it becomes a focus
+--     of its own, shown as Razor: the articulation you choose is written on the notes that
+--     START inside the area, in every item the areas reach, so a note whose tail runs into
+--     the area is left as it was. The focus goes to the first item inside the area, or to
+--     the first track it is drawn on where the areas reach no MIDI. Areas drawn on
+--     envelope lanes are about that envelope's points and are left out.
+--   + "Razor sets articulations on all notes in items" in Options, off to begin with. With
+--     it on, the area only picks which items are meant and every note in those items is
+--     set.
+--   + Where the focus is now shows on the web surface as well, in grey in the top right --
+--     [Track], [Item], [Editor], [Inline] or [Razor] -- and the script name beside it
+--     gives up the centre and crops rather than running underneath it.
 --   Fixed
---   + One-dimensional dynamic layers were not one-dimensional in the generated script. A
---     box left ticked for a layer the Creator no longer offers -- because the map was made
---     one-dimensional after it was ticked -- was still read, so a layer could be on show
---     with nothing selected that calls for it. The script now holds a layer to the same
---     reach the Creator and the surfaces hold it to.
---   + The track's name on the surfaces did not follow a rename until the selection moved
---     away and back.
---   + A live articulation pressed on the web surface was never let go of. The page sent
---     the press and nothing else, so the note it started was never told to stop -- in a
---     browser with the mouse and on a tablet alike, and whether the finger lifted, slid
---     off the key, or the page was left altogether. A key also lights up now while it is
---     held: a live articulation is not one of the selected ones, so nothing ever came
---     back from REAPER to light it and a press on one looked like a press on nothing.
---   + "Layer colors" could not be removed in the Creator.
---   + The Creator could stop with "excessive creation of short-lived resources" once
---     enough icons had been drawn.
---   + Rolling the Keyboard Trigger window up into its header reported a missing
---     PopStyleVar on every frame.
---   + The background server removed any input FX used for live marking, including ones
---     that have nothing to do with the articulation system.
---   + "Click to edit script" in the List Overview opened the Creator on a new script
---     rather than the one clicked.
---   + The web surface did not wrap its buttons to fill the screen, and "No Map" took up
---     only part of it.
---   + A script whose name has brackets in it -- "Piccolo Trumpet [BB]" -- showed no
---     articulations on any surface. The bracketed part was taken off before the file was
---     looked for, which is right when REAPER added it because two FX in a chain share a
---     name, and wrong when it is part of the name. The name as given is tried first now.
---   + Group colours were used on the surfaces even where the script does not enable them.
---   + The Keyboard Trigger could leave a layer out, and a key pressed twice in a row sent
---     its articulation only once.
---   + "Outside" let through exactly what "Within" does, in every filter that offers it --
---     velocity, length, speed, interval and count -- so the lane beneath it never ran. It
---     is the whole range but the band now, and one bound given reaches the top of the
---     range the way "Within" does rather than the bottom.
---   + Switching articulation from a surface sent the switch without the note-offs for what
---     was already sounding.
---   + A layer holding a single articulation was not read as on or off from an
---     articulation's text, and stayed in the generated script's UI while it was off.
---   + Live preview left the track's own articulation script bypassed when it was turned
---     off, or when the track or the Creator was left.
---   + The web surface's "Keep size on dynamic layers" kept room for more rows than the map
---     could ever show.
---   + Changing the vendor on several scripts at once in the Browser could stop it, and the
---     list did not read the change back until it was closed and opened again.
---   + "Has an articulation script been changed" asked to confirm where nothing had been
---     changed, and asked at all on a script with no articulations yet written in it.
+--   + Drawing delay lines on the piano roll asked SWS for a take's GUID, which REAPER
+--     answers itself. A feature that has nothing to do with SWS no longer needs it
+--     installed.
