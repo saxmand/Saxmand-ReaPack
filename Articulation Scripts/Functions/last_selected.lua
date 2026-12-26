@@ -37,6 +37,27 @@ function export.storeOn(on)
     reaper.SetExtState(export.SECTION, export.ON_KEY, on and "1" or "0", true)
 end
 
+-- Whether what is playing is marked on the surfaces at all.
+--
+-- Separate from the switch above because the two are different wants: staying on the
+-- articulation you chose is about what the keyboard plays, and this is only about whether
+-- the bars are drawn for it. Somebody who wants the first without the second has no way to
+-- say so otherwise, and the bars are the part that is in the way.
+--
+-- An ExtState for the same reason the switch is one: the web surface marks what is playing
+-- too, and an ExtState is all that page can be told.
+export.INDICATE_KEY = "indicatePlayingArticulation"
+
+function export.indicating()
+    if not (reaper and reaper.GetExtState) then return true end
+    return reaper.GetExtState(export.SECTION, export.INDICATE_KEY) ~= "0"
+end
+
+function export.storeIndicating(on)
+    if not (reaper and reaper.SetExtState) then return end
+    reaper.SetExtState(export.SECTION, export.INDICATE_KEY, on and "1" or "0", true)
+end
+
 -- The mark for what is playing: a bar down each side of the articulation.
 --
 -- Down the sides and not over it, because what was CHOSEN already has the middle -- it is
@@ -47,10 +68,14 @@ export.BAR = 3
 -- Whether this articulation is the one sounding.
 --
 -- Answers false where the switch is off, so nothing draws the bars when there is nothing
--- to tell apart, and false for a live trigger, which is never the articulation a note is
--- played with. artPlaying counts from zero, as the slider it comes from does.
+-- to tell apart; false where the bars have been turned off on their own; and false for a
+-- live trigger, which is never the articulation a note is played with. artPlaying counts
+-- from zero, as the slider it comes from does.
+--
+-- Both switches are asked here rather than at the two places that draw, so a surface
+-- written later cannot forget one of them.
 function export.isPlaying(artPlaying, layerNumber, artInLayer, live)
-    if live or not export.storedOn() then return false end
+    if live or not export.storedOn() or not export.indicating() then return false end
     if type(artPlaying) ~= "table" then return false end
     return artPlaying[layerNumber] == artInLayer
 end

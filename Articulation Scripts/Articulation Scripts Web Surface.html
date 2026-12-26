@@ -599,6 +599,9 @@
         // two are being told apart at all. See last_selected.lua.
         let lastPlaying = "";
         let stayOnLast = true;
+        // Whether what is playing is marked at all. Nothing stored is on, as in the
+        // script, so a page opened before the setting existed marks it as it did.
+        let indicatePlaying = true;
         // The action the start button presses. REAPER settles the name of a script's
         // action when the script is installed, so it is not the same on two machines: a
         // name written into the page is right on the one it was taken from and nothing at
@@ -1522,7 +1525,7 @@
         // Inset shadows rather than borders, so nothing on the surface moves when a bar
         // appears or goes.
         function showPlaying(list) {
-            const want = stayOnLast ? (list || "") : "";
+            const want = (stayOnLast && indicatePlaying) ? (list || "") : "";
             if (want === lastPlaying) return;
             const wasOn = lastPlaying ? lastPlaying.split(';') : [];
             for (var i = 0; i < wasOn.length; ++i) {
@@ -1710,6 +1713,9 @@
                             if (tok[2] == "stayOnLastSelected") {
                                 stayOnLast = tok[3] !== "0";
                             }
+                            if (tok[2] == "indicatePlayingArticulation") {
+                                indicatePlaying = tok[3] !== "0";
+                            }
                             if (tok[2] == "surfaceLayoutKey") {
                                 layoutKey = tok[3] || "";
                             }
@@ -1787,6 +1793,7 @@
         "GET/EXTSTATE/articulationMapOnDevice/selectedArticulationIdx;" +
         "GET/EXTSTATE/articulationMapOnDevice/playingArticulationIdx;" +
         "GET/EXTSTATE/articulationMapOnDevice/stayOnLastSelected;" +
+        "GET/EXTSTATE/articulationMapOnDevice/indicatePlayingArticulation;" +
         "GET/EXTSTATE/articulationMapOnDevice/mapName;" +
         "GET/EXTSTATE/articulationMapOnDevice/trackName;" +
         "GET/EXTSTATE/articulationMapOnDevice/focus",

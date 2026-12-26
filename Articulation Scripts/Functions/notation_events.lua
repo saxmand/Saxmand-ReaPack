@@ -54,6 +54,20 @@ local function notation_events_settings()
     if reaper.ImGui_Checkbox(ctx, "Stay on last selected articulation", stayOn) then
         last_selected.storeOn(not stayOn)
     end
+
+    -- Beside it, because it is about the same pair of articulations: whether the one that
+    -- is sounding is marked where it is not the one you chose. Only the bars -- what the
+    -- keyboard plays is the switch to its left.
+    reaper.ImGui_SameLine(ctx)
+    local indicating = last_selected.indicating()
+    if reaper.ImGui_Checkbox(ctx, "Indicate playing articulation", indicating) then
+        last_selected.storeIndicating(not indicating)
+    end
+    setToolTipFunc("Bars down each side of an articulation show what the recording is\n" ..
+        "playing, where that is not the one you chose.\n\n" ..
+        "Turning this off leaves the articulation you chose highlighted as it\n" ..
+        "always is, and stops marking the other one. What the keyboard plays\n" ..
+        "does not change -- that is the switch beside this one.")
     setToolTipFunc("A note played live comes out as the articulation you chose, whatever\n" ..
         "the recording playing under it is on.\n\n" ..
         "Choose Legato, play a phrase that ends on a Staccato, then play the\n" ..
