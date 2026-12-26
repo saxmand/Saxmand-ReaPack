@@ -1170,38 +1170,100 @@ end
 -- Remove a take's articulation notation text wherever it no longer matches the track's current
 -- articulation script (this also covers the track having no articulation script at all, since
 -- nothing can match in that case).
+-- The name out of a note's text event.
+--
+-- The quote is whichever character the name itself does not contain: a double quote
+-- normally, a single one for a name like `Cymbal 20"`, a backtick for a name holding both.
+-- So the closing quote is the next copy of whichever one opened. See file_handling.noteText,
+-- which is the other end of this.
+--
+-- Not anchored at the end either: REAPER writes a note's other fields after this one, so a
+-- note that also carries a staff, a stem or a score marking still carries a name -- and
+-- converting a take to notation leaves exactly that behind.
+local function nameFromNoteMsg(msg)
+    if not msg then return nil end
+    local quote, rest = msg:match('^NOTE %d+ %d+ text%s+(["\'`])(.*)$')
+    if not quote then
+        -- Unquoted: an event written by hand, or by something that is not us.
+        return msg:match('^NOTE %d+ %d+ text%s+(%S+)')
+    end
+    return rest:match('^([^' .. quote .. ']*)')
+end
+
+-- Which layers a name's parts can belong to, in the order the parts are written in.
+--
+-- A live articulation never takes a place in a name, so a live layer is not one of them.
+-- Every other layer is -- INCLUDING one the dynamic-layer rules are not showing right now.
+-- That is the whole point: the text was written while the sliders stood somewhere else, and
+-- what is on show moves every time a toggle does. Checking a note against today's
+-- arrangement would delete its text for having been written yesterday, which is not what
+-- this setting offers to do.
+local function nameableLayers(artSliders)
+    local numbers = {}
+    for i, slider in ipairs(artSliders or {}) do
+        if not slider.live then numbers[#numbers + 1] = slider.layer or i end
+    end
+    return numbers
+end
+
+-- Whether a name is one this script could have written.
+--
+-- The parts are counted off against those layers in order, and a layer may be skipped: a
+-- layer switched off when the note was written left no part behind, so part two can belong
+-- to layer three. This is the part that was wrong -- part N was read as layer N, so the
+-- first map with a live layer or a folded one had every note it had written itself deleted.
+--
+-- An EMPTY part is a layer that was on show with nothing chosen in it, which the script
+-- writes and which names no articulation. It takes a layer without naming one.
+--
+-- Aligned rather than asked "is this word anywhere in the map", so that a name whose parts
+-- belong to the right layers in the wrong order is still refused. What the setting is for
+-- is a take that came off another instrument, where no part names anything here at all --
+-- and with no script on the track there are no layers, so nothing matches, which is the
+-- behaviour it has always promised.
+local function nameMatchesScript(name, triggerTableLayers, artSliders)
+    local numbers = nameableLayers(artSliders)
+    local at = 1
+    for _, part in ipairs(splitNoteText(name)) do
+        if part == "" then
+            if at > #numbers then return false end
+            at = at + 1
+        else
+            local found = false
+            while at <= #numbers and not found do
+                for _, art in ipairs((triggerTableLayers or {})[numbers[at]] or {}) do
+                    if art.articulation == part then
+                        found = true
+                        break
+                    end
+                end
+                at = at + 1
+            end
+            if not found then return false end
+        end
+    end
+    return true
+end
+
 function export.removeNonMatchingArticulationText(take)
     if not take or not reaper.TakeIsMIDI(take) then return end
 
     local takeTrack = reaper.GetMediaItemTake_Track(take)
     if not takeTrack then return end
 
-    local _, triggerTableLayers = readArticulationScript(takeTrack)
+    local _, triggerTableLayers, _, artSliders = readArticulationScript(takeTrack)
 
     local _, _, _, textCount = reaper.MIDI_CountEvts(take)
     local removedAny = false
     for i = textCount - 1, 0, -1 do
         local retval, _, _, _, _type, msg = reaper.MIDI_GetTextSysexEvt(take, i)
         if retval and _type == 15 then
-            local text = msg and msg:match('^NOTE %d+ %d+ text%s+"?([^"]*)"?$')
+            local text = nameFromNoteMsg(msg)
             if text then
+                -- An empty name says nothing about any layer and nothing writes one, so it
+                -- goes the way it always has.
                 local matches = text ~= ""
-                for layerIndex, articulationName in ipairs(split_exact(text)) do
-                    local layerList = triggerTableLayers[layerIndex]
-                    local found = false
-                    if layerList then
-                        for _, art in ipairs(layerList) do
-                            if art.articulation == articulationName then
-                                found = true
-                                break
-                            end
-                        end
-                    end
-                    if not found then
-                        matches = false
-                        break
-                    end
-                end
+                    and nameMatchesScript(text, triggerTableLayers, artSliders)
                 if not matches then
                     reaper.MIDI_DeleteTextSysexEvt(take, i)
                     removedAny = true
