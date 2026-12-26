@@ -7,6 +7,9 @@
 --   * an empty block -- "x ? ( );" -- from a list that turned out to hold nothing
 --   * unbalanced parentheses, from a close emitted for a block that was never opened
 --   * a string literal left open, from an unescaped quote in an articulation name
+--   * a #name in a function's parameter list, which EEL2 allows only at global or
+--     instance scope and refuses outright with "#string can only be in instance() or
+--     globals()"
 --
 -- Verified against every installed script by comparing its verdict with ysfx, the engine
 -- behind the JSFX Playground: the same answer on all but one.
@@ -115,6 +118,22 @@ function export.check(text)
             problems[#problems + 1] = {
                 line = lineNo,
                 message = "a string literal is left open -- an unescaped quote in a name",
+            }
+        end
+
+        -- A function's parameters. "#string can only be in instance() or globals()" is
+        -- what REAPER answers a #name here with, and it refuses the whole file for it --
+        -- so this is a compile error that no amount of careful generating downstream can
+        -- recover from, and there is no JSFX engine here to meet it any earlier.
+        --
+        -- Only the parameter list. A #name in the body, or at global or instance scope,
+        -- is ordinary EEL2 and is what every script the package writes is built on.
+        local params = code:match("^%s*function%s+[%w_]+%s*%(([^)]*)%)")
+        if params and params:find("#", 1, true) then
+            problems[#problems + 1] = {
+                line = lineNo,
+                message = "a #name in a function's parameter list -- EEL2 allows a named"
+                    .. " string only at global or instance scope; pass it by plain name",
             }
         end
 
