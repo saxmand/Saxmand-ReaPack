@@ -732,7 +732,7 @@ end
 -- The takes a conversion is about: every selected item's, or the MIDI editor's where no item
 -- is selected. Within a take it is the selected notes where there are any and every note
 -- where there are none, which is what `selectedOnly` comes back as per take.
-function export.takes(midiEditor)
+function export.takes(midiEditor, focusedTake)
     local out, seen = {}, {}
 
     local function add(take)
@@ -747,6 +747,13 @@ function export.takes(midiEditor)
     end
     if #out == 0 and midiEditor then
         add(reaper.MIDIEditor_GetTake(midiEditor))
+    end
+    -- The take being focused, where neither of those found anything. An item opened inline
+    -- is the case this is for: it is edited in the arrange view with no MIDI editor to ask,
+    -- and it is not necessarily selected either -- clicking into an inline editor does not
+    -- have to select the item it belongs to.
+    if #out == 0 then
+        add(focusedTake)
     end
     return out
 end

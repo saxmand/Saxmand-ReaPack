@@ -201,7 +201,9 @@ local function notationConverting(midi_editor)
     end
 
     local function convert(what)
-        local takes = notation_convert.takes(midi_editor)
+        -- take is the server's own: the take the focus is on, which for an item opened
+        -- inline is the only way to reach it. Selected items still come first.
+        local takes = notation_convert.takes(midi_editor, take)
         if #takes == 0 then
             lastConversion = { what = what, said = "Nothing selected and no take open." }
             return
@@ -220,7 +222,8 @@ local function notationConverting(midi_editor)
         "The articulation text STAYS. A map always has articulations the grid has\n" ..
         "no marking for, so look at what came out before stripping it.\n\n" ..
         "Selected notes where there are any, every note in the take where there\n" ..
-        "are none. Selected items, or the open editor's take.")
+        "are none. Selected items first, then the open editor's take, then the\n" ..
+        "take being focused -- an item opened inline needs no editor.")
 
     if reaper.ImGui_Selectable(ctx, "Notation to articulation text", false) then
         convert("toText")
@@ -320,17 +323,31 @@ function export.options()
             end
         
         
-            if reaper.ImGui_BeginMenu(ctx, "Notation") then
+        else
+            reaper.ImGui_Text(ctx, "Open midi editor to see midi editor options")
+        end
+
+        -- Notation sits outside the editor check that the View options are behind.
+        --
+        -- Nothing on it needs an editor: converting works from the selected items and only
+        -- falls back to the editor's take where none are selected (notation_convert.takes),
+        -- so an item focused in the arrange view or opened inline is the usual way to reach
+        -- this -- and behind that check the menu was missing exactly when it was wanted.
+        --
+        -- The one entry that IS a MIDI editor action of REAPER's own still asks for an
+        -- editor, because there is nothing to send the command to without one. Where there
+        -- is neither an editor nor a converter there is nothing to put on the menu, so it
+        -- is not offered rather than offered empty.
+        if (midi_editor or notation_convert) and reaper.ImGui_BeginMenu(ctx, "Notation") then
+            if midi_editor then
                 if reaper.ImGui_Selectable(ctx, "Remove all notation for selected notes", false) then
                     reaper.MIDIEditor_OnCommand(midi_editor, 41298) --Notation: Remove all notation for selected notes
                 end
-
-                notationConverting(midi_editor)
-
-                reaper.ImGui_EndMenu(ctx)
             end
-        else
-            reaper.ImGui_Text(ctx, "Open midi editor to see midi editor options")
+
+            notationConverting(midi_editor)
+
+            reaper.ImGui_EndMenu(ctx)
         end
 
 
