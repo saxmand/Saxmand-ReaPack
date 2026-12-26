@@ -327,6 +327,22 @@ local function notationConverting(midi_editor)
         "the ones the Dorico importer has always used. The dynamics already in the\n" ..
         "take are replaced, so running it twice gives one set.")
 
+    if reaper.ImGui_Selectable(ctx, "Dynamic markings to CC", false,
+            reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
+        convert("dynamicsToCC")
+    end
+    setToolTipFunc("The other way round: reads the dynamic markings in the take -- from a\n" ..
+        "MusicXML import, or written by hand -- and writes them into the CC lane the\n" ..
+        "map's Dynamics tab names. Every CC it names, each by its own numbers; CC1\n" ..
+        "by the standard numbers where the map sets none.\n\n" ..
+        "A level sets the lane. A hairpin ramps to the level written at its end, or\n" ..
+        "one level on where nothing is written there -- and cresc. or dim. written\n" ..
+        "as text runs until the next marking.\n\n" ..
+        "A change of level is eased in over the half beat before it, and the first\n" ..
+        "level is set a beat early, for an instrument that plays ahead of the beat.\n\n" ..
+        "The lane's old points are replaced, on the whole take. The markings stay,\n" ..
+        "and note velocities are not touched.")
+
     if reaper.ImGui_Selectable(ctx, "Remove dynamic markings", false,
             reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
         convert("removeDynamics")

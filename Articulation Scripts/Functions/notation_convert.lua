@@ -886,7 +886,54 @@ function export.commit(take, edits)
         end
     end
 
+    -- A lane's points, for the dynamics written out as CC. They are numbered apart from the
+    -- text events, so none of this moves an index above: the old points go highest first,
+    -- for the same reason the text ones do, and the new ones go in after.
+    local ccGone, ccAsked = {}, {}
+    for _, edit in ipairs(edits) do
+        if edit.kind == "delCC" and not ccAsked[edit.index] then
+            ccAsked[edit.index] = true
+            ccGone[#ccGone + 1] = edit.index
+        end
+    end
+    table.sort(ccGone, function(a, b) return a > b end)
+    for _, index in ipairs(ccGone) do
+        reaper.MIDI_DeleteCC(take, index)
+    end
+
+    -- A point's shape cannot go in with the point: MIDI_InsertCC has nowhere to say it, and
+    -- MIDI_SetCCShape wants an index the point does not have until the take is sorted. So
+    -- the shapes are kept by where each point is, and set once the points can be found.
+    local shapes, shaped = {}, false
+    for _, edit in ipairs(edits) do
+        if edit.kind == "addCC" then
+            local chan = edit.chan or 0
+            if reaper.MIDI_InsertCC(take, false, false, edit.ppq, 176, chan, edit.cc,
+                    edit.value) then
+                if (edit.shape or 0) ~= 0 then
+                    shapes[edit.cc .. "|" .. chan .. "|" .. math.floor(edit.ppq + 0.5)] = edit.shape
+                    shaped = true
+                end
+            else
+                refused = refused + 1
+            end
+        end
+    end
+
     reaper.MIDI_Sort(take)
+
+    if shaped then
+        local _, _, ccCount = reaper.MIDI_CountEvts(take)
+        for i = 0, ccCount - 1 do
+            local ok, _, _, ppq, chanmsg, chan, number = reaper.MIDI_GetCC(take, i)
+            if ok and chanmsg == 176 then
+                local shape = shapes[number .. "|" .. chan .. "|" .. math.floor(ppq + 0.5)]
+                if shape then reaper.MIDI_SetCCShape(take, i, shape, 0, true) end
+            end
+        end
+        reaper.MIDI_Sort(take)
+    end
+
     -- What REAPER actually took, not merely that there was something to hand it. Answering
     -- true for a write that never happened is how a conversion came to look like it had
     -- done nothing at all, with nothing anywhere saying otherwise.
@@ -1004,6 +1051,13 @@ local PLANNERS = {
         if not ok then return {}, { removed = 0 } end
         return fromMidi.planRemove(take)
     end,
+    -- The other way round from `dynamics`: the markings a score carries, written into the
+    -- lanes the map's Dynamics tab names.
+    dynamicsToCC = function(take, ctx)
+        local ok, toMidi = pcall(require, "dynamics_to_midi")
+        if not ok then return {}, { markings = 0 } end
+        return toMidi.plan(take, ctx and ctx.instrumentSettings)
+    end,
 }
 
 export.UNDO = {
@@ -1014,6 +1068,7 @@ export.UNDO = {
     removeNotation = "Remove all notation",
     dynamics   = "Generate dynamic markings",
     removeDynamics = "Remove dynamic markings",
+    dynamicsToCC = "Dynamic markings to CC",
 }
 
 function export.run(what, ctx, takes)
@@ -1022,8 +1077,9 @@ function export.run(what, ctx, takes)
 
     local merged = { converted = 0, skipped = 0, stripped = 0, kept = 0, staff = 0,
                      engraved = 0, markings = 0, gradual = 0, points = 0, removed = 0,
+                     replaced = 0, stranded = 0,
                      uncovered = {}, noWord = {}, lonely = {}, unplaced = {},
-                     overruled = {}, takes = 0 }
+                     overruled = {}, unread = {}, takes = 0 }
 
     local function gather(into, from, key)
         for _, entry in ipairs(from or {}) do
@@ -1061,17 +1117,22 @@ function export.run(what, ctx, takes)
             pcall(mirror.mirror_notation_to_unique_text_events, take)
         end
         for _, field in ipairs({ "converted", "skipped", "stripped", "kept", "staff",
-                                 "engraved", "markings", "gradual", "points", "removed" }) do
+                                 "engraved", "markings", "gradual", "points", "removed",
+                                 "replaced", "stranded" }) do
             merged[field] = merged[field] + (report[field] or 0)
         end
         -- Which lane the dynamics were read from, and whether the map had numbers of its
         -- own. Not summed: they are the same answer for every take of one track.
         merged.from = merged.from or report.from
+        -- And which lanes they were written to, going the other way.
+        merged.to = merged.to or report.to
         if report.standard ~= nil then merged.standard = report.standard end
+        if report.fallback ~= nil then merged.fallback = report.fallback end
         gather(merged.uncovered, report.uncovered,
             function(entry) return entry.layer .. "\0" .. entry.title end)
         gather(merged.noWord, report.noWord)
         gather(merged.lonely, report.lonely)
+        gather(merged.unread, report.unread)
         gather(merged.unplaced, report.unplaced)
         gather(merged.overruled, report.overruled,
             function(entry) return entry.layer .. "\0" .. entry.kept .. "\0" .. entry.over end)
@@ -1080,7 +1141,7 @@ function export.run(what, ctx, takes)
     reaper.Undo_EndBlock(export.UNDO[what] or "Notation", -1)
 
     for _, list in ipairs({ merged.uncovered, merged.noWord, merged.lonely,
-                            merged.unplaced, merged.overruled }) do
+                            merged.unplaced, merged.overruled, merged.unread }) do
         list.seen = nil
     end
     return merged
@@ -1111,6 +1172,42 @@ function export.summary(what, report, layerName)
             end
             if report.standard then
                 said[#said + 1] = "read with the standard dynamics, since this map sets none"
+            end
+        end
+    elseif what == "dynamicsToCC" then
+        if report.markings == 0 then
+            said[#said + 1] = "no dynamic markings to read"
+        else
+            -- Read and nothing to show for it is its own answer: a hairpin on its own with
+            -- nowhere to run. "Written as 0 points" would be true and would say nothing.
+            if (report.points or 0) == 0 then
+                said[#said + 1] = report.markings ..
+                    (report.markings == 1 and " marking" or " markings") ..
+                    " read and nothing to write"
+            else
+                said[#said + 1] = report.markings ..
+                    (report.markings == 1 and " marking" or " markings") ..
+                    " written to " .. tostring(report.to) .. " as " .. report.points ..
+                    (report.points == 1 and " point" or " points")
+            end
+            if report.gradual > 0 then
+                said[#said + 1] = report.gradual ..
+                    (report.gradual == 1 and " hairpin" or " hairpins")
+            end
+            if (report.stranded or 0) > 0 then
+                said[#said + 1] = report.stranded ..
+                    (report.stranded == 1 and " hairpin" or " hairpins") ..
+                    " with no length and nothing after to run to"
+            end
+            -- Whose numbers the lane was written with, where they were not the map's --
+            -- and only where a lane was written, since it explains nothing otherwise.
+            if (report.points or 0) > 0 then
+                if report.standard then
+                    said[#said + 1] = "by the standard dynamics, since this map sets none"
+                elseif report.fallback then
+                    said[#said + 1] =
+                        "by the standard numbers, since this map's dynamics name no CC"
+                end
             end
         end
     elseif what == "strip" or what == "stripNotation" then
@@ -1148,6 +1245,9 @@ function export.summary(what, report, layerName)
     end
     for _, marking in ipairs(report.lonely or {}) do
         said[#said + 1] = marking .. " wanted on a note with nothing beside it to span to"
+    end
+    for _, token in ipairs(report.unread or {}) do
+        said[#said + 1] = "'" .. token .. "' is not a level or a hairpin, and was left"
     end
     for _, part in ipairs(report.unplaced or {}) do
         said[#said + 1] = "'" .. part .. "' is in no layer of this script"
