@@ -251,6 +251,15 @@ local function notationConverting(midi_editor)
         "the ones the Dorico importer has always used. The dynamics already in the\n" ..
         "take are replaced, so running it twice gives one set.")
 
+    if reaper.ImGui_Selectable(ctx, "Remove dynamic markings", false) then
+        convert("removeDynamics")
+    end
+    setToolTipFunc("Takes the dynamic markings off and leaves everything else.\n\n" ..
+        "Hairpins go with them: a crescendo is a dynamic event carrying a length,\n" ..
+        "so there is no half of this to do.\n\n" ..
+        "The whole take, not the selected notes -- a dynamic sits on the staff and\n" ..
+        "has no note to be selected with.")
+
     if lastConversion then
         reaper.ImGui_Spacing(ctx)
         reaper.ImGui_PushTextWrapPos(ctx, reaper.ImGui_GetCursorPosX(ctx) + 340)
