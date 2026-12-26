@@ -1059,6 +1059,15 @@ local function loop()
         trackName = "[No Track]"; triggerTableLayers = {}
     end
 
+    -- Where the focus is, for the page to put in its corner, as the label rather than the
+    -- name the code uses. Written only when it moves, for the same reason as the name
+    -- above: it is worked out every pass and it changes rarely.
+    local focusPublished = track_depending_on_selection.focusLabel(focusIsOn) or ""
+    if focusPublished ~= last_published_focus then
+        last_published_focus = focusPublished
+        reaper.SetExtState("articulationMapOnDevice", "focus", focusPublished, false)
+    end
+
     local listOverview_command_state = reaper.GetToggleCommandState(listOverview_command_id) == 1
     -- A linked track counts as having something to show: its articulations are
     -- Instrument X's rather than a map's, but they are there.
@@ -1242,6 +1251,7 @@ local function exit()
     instrument_x.shutdown()
     if engine then engine:destroy() end
     reaper.SetExtState("articulationMapOnDevice", "trackName", "", false)
+    reaper.SetExtState("articulationMapOnDevice", "focus", "", false)
     articulation_reader.clearWebSurface()
     clearWebLineInfo()
     reaper.SetExtState("articulationMap", "running", "0", true)

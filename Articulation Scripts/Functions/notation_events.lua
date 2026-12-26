@@ -94,6 +94,12 @@ local function notation_events_settings()
     end
     setToolTipFunc("Number of consecutive clicks on the same articulation (within 1 second) required to overwrite all notes in a take.\n1 = immediate (default).")
 
+    if reaper.ImGui_Checkbox(ctx, "Razor sets articulations on all notes in items", settings.razor_sets_articulations_on_all_notes_in_items) then
+        settings.razor_sets_articulations_on_all_notes_in_items = not settings.razor_sets_articulations_on_all_notes_in_items
+        saveSettings()
+    end
+    setToolTipFunc("With this off, a razor area sets the articulation on the notes that START inside it, so a note whose tail reaches into the area is left alone.\nWith it on, the area only picks which items are meant and every note in those items is set.")
+
     reaper.ImGui_SeparatorText(ctx, "Text events")
     if reaper.ImGui_Checkbox(ctx, "Mirror notation articulations to text events", settings.mirror_notation_articulations_to_text_events) then
         settings.mirror_notation_articulations_to_text_events = not settings.mirror_notation_articulations_to_text_events

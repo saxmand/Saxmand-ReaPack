@@ -378,7 +378,10 @@ function export.listOverviewSurface(focusIsOn, popup)
                 reaper.ImGui_EndMenu(ctx)
             end
             
-            reaper.ImGui_Text(ctx, (focusIsOn and " [" .. focusIsOn .. "]" or ""))
+            -- The label rather than the name the code uses: "take" is an item to the eye
+            -- looking at it, and the web surface says the same words in the same places.
+            reaper.ImGui_Text(ctx, (focusIsOn and
+                (" [" .. (track_depending_on_selection.focusLabel(focusIsOn)) .. "]") or ""))
             --local posX2 = reaper.ImGui_GetCursorPosX(ctx)
             --reaper.ImGui_SetCursorPosX(ctx, 4)
             --if buttons.cogwheel(ctx, "listOverview_settings",  math.ceil(settings.listOverview_size/100 * 18), colorGrey, "Settings", colorGrey, colorWhite, colorTransparent, colorDarkGrey, colorDarkGrey, colorBlack) then

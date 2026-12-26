@@ -76,6 +76,9 @@ export.surface = {
     add_current_articulation_to_new_notes = true,
     add_current_articulation_to_notes_without_articulations = true,
     clicks_to_set_take_articulations = 1,
+    -- Off: a razor area names the notes that start inside it. On: the area picks the
+    -- items and each one is named whole.
+    razor_sets_articulations_on_all_notes_in_items = false,
 
     streamdeck_fontSize = 32,
     streamdeck_borderWidth = 6,

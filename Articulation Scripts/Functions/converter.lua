@@ -341,7 +341,11 @@ local function collectTextsForCurrentFocus()
             end
         end
         return names
-    elseif focusIsOn == "editor" then
+    elseif track_depending_on_selection.focusIsOnNotes(focusIsOn) then
+        -- The inline editor counts with the editor window and not with the item: both are
+        -- the notes being worked on, and what is selected in one is as selected as in the
+        -- other. Falling through to the item read below would have taken every note in the
+        -- take instead of the ones picked out.
         return collectTextsFromTake(take, true)  -- selected, or all if nothing selected
     else  -- "take" or nil
         return collectTextsFromTake(take, false)
@@ -635,7 +639,7 @@ local function applyConversionsForCurrentFocus(conversions)
                 end
             end
         end
-    elseif focusIsOn == "editor" then
+    elseif track_depending_on_selection.focusIsOnNotes(focusIsOn) then
         export.applyConversionToTake(take, conversions, true)
     else
         export.applyConversionToTake(take, conversions, false)

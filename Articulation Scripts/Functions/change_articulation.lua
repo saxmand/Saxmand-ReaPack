@@ -396,8 +396,32 @@ local function articulationStateFor(takeTrack, articulation, wanted)
         function() return getArtNameFromSliders(takeTrack, artSliders, info) end
 end
 
+-- Whether a note starting here is one a razor area asked for.
+--
+-- Half a tick's grace at either end, because the bounds have been through project seconds
+-- and back and a note written exactly on the grid can come back a hair off it. Both ends
+-- are nudged the same way, so a note sitting on a boundary belongs to the area that starts
+-- there and not to the one that ends there.
+local function startsWithin(ticks, position)
+    for _, range in ipairs(ticks) do
+        if position >= range.from - 0.5 and position < range.to - 0.5 then return true end
+    end
+    return false
+end
+
+-- Which notes a write is for.
+--
+-- A razor area names them by where they START. A note whose tail runs into the area was
+-- played before the area began, and renaming it would change a note whose beginning the
+-- area does not cover -- which is exactly the note somebody drawing an area around a
+-- phrase is not asking about. Everything else names the selected ones, or takes the lot.
+local function writesThisNote(selected, allNotes, withinTicks, position)
+    if withinTicks then return startsWithin(withinTicks, position) end
+    return allNotes or selected
+end
+
 -- Function to set notation text for selected notes
-local function setNotationText(take, articulation, allNotes, forceInsert, wanted)
+local function setNotationText(take, articulation, allNotes, forceInsert, wanted, withinTicks)
     local takeTrack = reaper.GetMediaItemTake_Track(take)
     local existsInScript, triggerTableLayers, artSliders, isAToggle, isToggleOn, layerInfo,
         shown, fullName = articulationStateFor(takeTrack, articulation, wanted)
@@ -408,7 +432,7 @@ local function setNotationText(take, articulation, allNotes, forceInsert, wanted
         local nothingSelected = reaper.MIDI_EnumSelNotes(take, 0) == -1
         for noteidx = 0, numNotes - 1 do
             local retval, selected, muted, notePpqpos, endppqpos, noteChannel, notePitch, vel = reaper.MIDI_GetNote(take, noteidx)
-            if allNotes or selected then
+            if writesThisNote(selected, allNotes, withinTicks, notePpqpos) then
                 local newName = ""
                 local artLayer
                 -- look more at this
@@ -580,11 +604,12 @@ local function selectArticulationContaining(take, articulation)
     reaper.MIDI_Sort(take)
 end
 
-local function setNotationOrSelectNotes(take, articulation, allNotes, forceInsert, wanted)
+local function setNotationOrSelectNotes(take, articulation, allNotes, forceInsert, wanted,
+                                        withinTicks)
     if shift and not forceInsert then
         selectArticulationContaining(take, articulation)
     else
-        setNotationText(take, articulation, allNotes, forceInsert, wanted)
+        setNotationText(take, articulation, allNotes, forceInsert, wanted, withinTicks)
     end
 end
 
@@ -815,7 +840,7 @@ end
 -- written as an extra part at the end with "LT: " in front of it, which is what tells it
 -- apart when the text is read back. A note that already names one has that one replaced,
 -- rather than ending up naming two.
-local function nameLiveArticulationOnNotes(take, articulation)
+local function nameLiveArticulationOnNotes(take, articulation, allNotes, withinTicks)
     if not take or not reaper.TakeIsMIDI(take) then return end
     local onNote = live_articulations.nameOnNote(articulation)
     if not onNote then return end
@@ -829,7 +854,7 @@ local function nameLiveArticulationOnNotes(take, articulation)
     for noteidx = 0, numNotes - 1 do
         local retval, selected, muted, notePpqpos, _, noteChannel, notePitch =
             reaper.MIDI_GetNote(take, noteidx)
-        if retval and selected then
+        if retval and writesThisNote(selected, allNotes, withinTicks, notePpqpos) then
             -- The live articulation alone, with no layer named beside it.
             --
             -- A note that fires a live articulation is not playing an articulation of the
@@ -846,6 +871,41 @@ local function nameLiveArticulationOnNotes(take, articulation)
         reaper.MIDI_Sort(take)
         mirror_notation_to_unique_text_events(take)
     end
+end
+
+-- What a razor area is asking to be named: every MIDI take it reaches, and in each of them
+-- the notes to write on.
+--
+-- Two shapes, by the option. Off -- which is how it starts -- each take comes with the
+-- areas in its own ticks, so that only the notes starting inside one of them are named; see
+-- writesThisNote. On, the area picks the items and then stops mattering, and each take it
+-- picked is named whole.
+local function razorReach()
+    local reached = track_depending_on_selection.razorTakes()
+    if not reached then return {}, false end
+
+    local whole = (settings and settings.razor_sets_articulations_on_all_notes_in_items)
+        and true or false
+    local out = {}
+    for _, each in ipairs(reached) do
+        local ticks
+        if not whole then
+            ticks = {}
+            for _, area in ipairs(each.areas) do
+                -- The areas are kept in project seconds and a note's position is in ticks
+                -- from the start of its take, so one has to be put in terms of the other.
+                -- This way round because it is done once a take rather than once a note,
+                -- and because the conversion carries the item's own offset and every tempo
+                -- change between the two along with it.
+                ticks[#ticks + 1] = {
+                    from = reaper.MIDI_GetPPQPosFromProjTime(each.take, area.from),
+                    to   = reaper.MIDI_GetPPQPosFromProjTime(each.take, area.to),
+                }
+            end
+        end
+        out[#out + 1] = { take = each.take, ticks = ticks }
+    end
+    return out, whole
 end
 
 function export.changeArticulation(art, articulation, focusIsOn, forceInsert, liveArticulationOff)
@@ -934,6 +994,19 @@ function export.changeArticulation(art, articulation, focusIsOn, forceInsert, li
             forEachEditorTake(function(take)
                 nameLiveArticulationOnNotes(take, articulation)
             end)
+        elseif not liveArticulationOff and focusIsOn == "inline" then
+            -- The inline editor has one take and no window to ask for it, so it is the one
+            -- the focus read put here. Not re-read from under the mouse: by the time a
+            -- surface has been clicked the mouse is on the surface, not on the editor.
+            nameLiveArticulationOnNotes(take, articulation)
+        elseif not liveArticulationOff and focusIsOn == "razor" then
+            -- Every take the areas reach, rather than the one the focus is showing: the
+            -- focus names the first of them so that the surfaces have a track to read a
+            -- script off, and the area is about all of them.
+            local reach, whole = razorReach()
+            for _, one in ipairs(reach) do
+                nameLiveArticulationOnNotes(one.take, articulation, whole, one.ticks)
+            end
         end
         return 
     end
@@ -974,6 +1047,26 @@ function export.changeArticulation(art, articulation, focusIsOn, forceInsert, li
             -- Run the function to set notation text for selected notes
             --  setNotationOrSelectNotes(activeTake, articulation, false)
             -- end
+        elseif focusIsOn == "inline" then
+            -- The inline editor, named on its selected notes exactly as the editor window's
+            -- take is named above. The take comes from the focus read rather than from the
+            -- mouse, for the reason given against the live articulation branch, and rather
+            -- than from the selected items, because the item being edited inline is often
+            -- not the item that happens to be selected.
+            setNotationOrSelectNotes(take, articulation, false, forceInsert, art)
+        elseif focusIsOn == "razor" then
+            -- Every MIDI take a razor area reaches, named as the area asks: the notes that
+            -- start inside it, or the whole take when the option says the area is only
+            -- there to pick the items. See razorReach.
+            --
+            -- No click threshold. That one is there because the item focus has no way of
+            -- saying which notes are meant, so naming a whole take by accident is easy; an
+            -- area has been drawn around the notes on purpose and says so on the screen.
+            local reach, whole = razorReach()
+            for _, one in ipairs(reach) do
+                setNotationOrSelectNotes(one.take, articulation, whole, forceInsert, art,
+                    one.ticks)
+            end
         elseif focusIsOn == "take" then
             local threshold = settings and settings.clicks_to_set_take_articulations or 1
             if threshold <= 1 then

@@ -252,6 +252,32 @@
         /* Over the title, so a name long enough to reach them is drawn under. */
         #options, #transport { position: relative; z-index: 2; }
 
+        /* Where REAPER's focus is: the track, the item, the editor window, an inline
+           editor or a razor area. Grey and small, in the corner the buttons leave free --
+           it says what a
+           press is about to land on, which is worth being able to read rather than guess,
+           but it is a note about the surface and not one of its controls. */
+        #focusTag {
+            position: absolute;
+            top: 0;
+            right: 8px;
+            line-height: 40px;
+            font-size: 17px;
+            color: #888;
+            pointer-events: none;
+            z-index: 2;
+            white-space: nowrap;
+        }
+
+        /* A name too long to centre: pinned to the right of the last button and cut where
+           the focus begins, both set from script because both depend on what is in the row.
+           Cut rather than ellipsised -- three dots cost three more characters of a name
+           that has already run out of room, and the part worth reading is the front. */
+        instrumentText.cropped {
+            text-align: left;
+            text-overflow: clip;
+        }
+
         /* An articulation's key, laid out as the Keyboard Trigger lays one out: the icon
            above the group's name above the title, the lot centred, with the marks drawn
            over the key itself rather than inside the text's margins. */
@@ -346,6 +372,58 @@
         function setTextForObject(obj, text) { // thx cfillion
             if (obj.lastChild) obj.lastChild.nodeValue = text;
             else obj.appendChild(document.createTextNode(text));
+        }
+
+        // The name across the top: centred on the surface while it fits, pinned beside the
+        // buttons when it does not.
+        //
+        // Centred on the whole width is what it is for -- the surface is the keys, and a
+        // name over the middle of them reads as the title of the lot. But centring is only
+        // free while the name is short: a long one runs under the options button at one end
+        // and under the focus at the other, and this is the line that says which track is
+        // about to be played. So once a centred name would reach either, it gives up the
+        // centre, starts at the last button and is cut where the focus begins.
+        //
+        // Measured with a ruler of its own rather than off the element, whose width in the
+        // centred mode is the whole screen and so says nothing about the text inside it.
+        let titleRuler = null;
+        function layoutTitle() {
+            const el = document.getElementById("trackName");
+            if (!el) return;
+            const tag = document.getElementById("focusTag");
+            const transport = document.getElementById("transport");
+
+            const total = document.documentElement.clientWidth;
+            const leftLimit = (transport ? transport.getBoundingClientRect().right : 0) + 8;
+            const tagWidth = tag ? tag.getBoundingClientRect().width : 0;
+            const rightLimit = total - (tagWidth > 0 ? tagWidth + 16 : 8);
+
+            if (!titleRuler) {
+                titleRuler = document.createElement("span");
+                titleRuler.style.position = "absolute";
+                titleRuler.style.visibility = "hidden";
+                titleRuler.style.whiteSpace = "nowrap";
+                titleRuler.style.left = "-9999px";
+                titleRuler.style.top = "0";
+                document.body.appendChild(titleRuler);
+            }
+            const style = window.getComputedStyle(el);
+            titleRuler.style.fontSize = style.fontSize;
+            titleRuler.style.fontFamily = style.fontFamily;
+            titleRuler.style.fontWeight = style.fontWeight;
+            setTextForObject(titleRuler, el.lastChild ? el.lastChild.nodeValue : "");
+            const width = titleRuler.getBoundingClientRect().width;
+
+            // Where a centred name would actually begin and end.
+            if ((total - width) / 2 < leftLimit || (total + width) / 2 > rightLimit) {
+                el.className = "cropped";
+                el.style.left = leftLimit + "px";
+                el.style.right = Math.max(0, total - rightLimit) + "px";
+            } else {
+                el.className = "";
+                el.style.left = "0px";
+                el.style.right = "0px";
+            }
         }
 
         // A key going down and coming up again, which are two messages rather than one.
@@ -511,6 +589,10 @@
         // said yet or not: undeclared, that read is an error rather than an empty name.
         let mapName = "";
         let trackName = "";
+        // Which of REAPER's contexts has the focus, already worded for the eye by the
+        // script -- "Track", "Item", "Editor", "Inline", "Razor" -- or empty when nothing
+        // says. Whatever word arrives is shown, so the script can add one without the page.
+        let focusName = "";
         let lastDrawn = null;
         let lastSelected = "";
         // Which articulation is sounding, as against which one was chosen, and whether the
@@ -1640,6 +1722,9 @@
                             if (tok[2] == "trackName") {
                                 trackName = tok[3]
                             }
+                            if (tok[2] == "focus") {
+                                focusName = tok[3] || ""
+                            }
                         }
                     }
                 }
@@ -1663,7 +1748,13 @@
             else {
                 fullname = "Articulation Map Surface"
             }
+            // The focus first, then the name, then the room the one leaves the other:
+            // the width of the focus is what the name is cropped against, so it has to be
+            // on the page before the name can be laid out against it.
+            setTextForObject(document.getElementById("focusTag"),
+                (scriptIsRunning && focusName) ? ("[" + focusName + "]") : "");
             setTextForObject(document.getElementById("trackName"), fullname);
+            layoutTitle();
         }
 
         // The surface is redrawn when the window changes size, which the button sizes and
@@ -1671,6 +1762,9 @@
         window.addEventListener("resize", function () {
             if (scriptIsRunning) redrawIfNeeded();
             else createStartButton();
+            // The room either side of the name has just changed, and whether it still fits
+            // in the middle is worked out from that room.
+            layoutTitle();
         });
 
         bindRelease();
@@ -1694,7 +1788,8 @@
         "GET/EXTSTATE/articulationMapOnDevice/playingArticulationIdx;" +
         "GET/EXTSTATE/articulationMapOnDevice/stayOnLastSelected;" +
         "GET/EXTSTATE/articulationMapOnDevice/mapName;" +
-        "GET/EXTSTATE/articulationMapOnDevice/trackName",
+        "GET/EXTSTATE/articulationMapOnDevice/trackName;" +
+        "GET/EXTSTATE/articulationMapOnDevice/focus",
         10
         );
     </script>
@@ -1712,6 +1807,7 @@
     </span>
     <div id="optionsMenu"></div>
     <instrumentText id="trackName"></instrumentText>
+    <span id="focusTag"></span>
     <br>
     <br>
     <buttons id="buttons"></buttons>

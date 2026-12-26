@@ -586,7 +586,10 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
             reaper.ImGui_AlignTextToFramePadding(ctx)   
             reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_FrameRounding(), 0)
 
-            reaper.ImGui_Text(ctx, (focusIsOn and " [" .. focusIsOn .. "]" or ""))
+            -- The label rather than the name the code uses: "take" is an item to the eye
+            -- looking at it, and the web surface says the same words in the same places.
+            reaper.ImGui_Text(ctx, (focusIsOn and
+                (" [" .. (track_depending_on_selection.focusLabel(focusIsOn)) .. "]") or ""))
 
             local trackColor = modern_ui.getTrackColor(track) or 0x222222FF 
             local textColor = GetTextColorForBackground(trackColor)

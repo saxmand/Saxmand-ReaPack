@@ -52,7 +52,12 @@ function MidiEditorBounds:refresh(chunk)
   local track = reaper.GetMediaItemTake_Track(take)
   if not item or not track then return end
 
-  local take_guid = reaper.BR_GetMediaItemTakeGUID(take)
+  -- REAPER's own, not SWS's. The two answer with the same {xyz-...} string -- which is
+  -- also the form the chunk below stores it in -- and SWS is not one of this package's
+  -- dependencies, so a feature that has nothing to do with it should not be the thing
+  -- that needs it installed. See track_depending_on_selection for the one place that
+  -- genuinely does, the inline editor having no window for anything else to find.
+  local _, take_guid = reaper.GetSetMediaItemTakeInfo_String(take, "GUID", "", false)
 
   -- Single pass over the chunk — collect CFGEDITVIEW, CFGEDIT and VELLANE
   local stack         = {}
