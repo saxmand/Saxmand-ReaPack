@@ -223,7 +223,18 @@ local function notationConverting(midi_editor)
                 .. ": nothing selected and no take open." }
             return
         end
-        local report = notation_convert.run(what, ctxForTrack, takes)
+        -- A context per take, read from the track that take is on -- not ctxForTrack,
+        -- which is the map the surface is showing. Selecting an item does not select its
+        -- track, so a conversion run from here acts on notes whose map is read fresh for
+        -- them. instrumentSettings is picked up straight after each read, since the
+        -- reader assigns that global as it goes.
+        local report = notation_convert.run(what, function(oneTake)
+            local onTrack = reaper.GetMediaItemTake_Track(oneTake)
+            local takeCtx = onTrack
+                and notation_convert.contextFor(onTrack, readArticulationScript)
+            if takeCtx then takeCtx.instrumentSettings = instrumentSettings end
+            return takeCtx
+        end, takes)
         lastConversion = { what = what,
                            said = (notation_convert.UNDO[what] or "Notation") .. ": " ..
                                notation_convert.summary(what, report, layerName) }

@@ -816,8 +816,19 @@ function export.run(what, ctx, takes)
 
     reaper.Undo_BeginBlock()
     for _, take in ipairs(takes or {}) do
+        -- ctx may be a function of the take rather than one context for all of them. A
+        -- conversion acts on selected items, and selecting an item does not select the
+        -- track it is on, so the map the surface is showing is not necessarily the map
+        -- the notes belong to -- and writing one map's names onto another map's notes is
+        -- worse than writing nothing.
+        local useCtx = ctx
+        if type(ctx) == "function" then useCtx = ctx(take) end
+        if not useCtx then
+            merged.noScript = (merged.noScript or 0) + 1
+            goto continue
+        end
         local selectedOnly = export.anySelected(take)
-        local edits, report = planner(take, ctx, selectedOnly)
+        local edits, report = planner(take, useCtx, selectedOnly)
         if export.commit(take, edits) then
             merged.takes = merged.takes + 1
             pcall(mirror.mirror_notation_to_unique_text_events, take)
@@ -836,6 +847,7 @@ function export.run(what, ctx, takes)
         gather(merged.unplaced, report.unplaced)
         gather(merged.overruled, report.overruled,
             function(entry) return entry.layer .. "\0" .. entry.kept .. "\0" .. entry.over end)
+        ::continue::
     end
     reaper.Undo_EndBlock(export.UNDO[what] or "Notation", -1)
 
@@ -898,6 +910,14 @@ function export.summary(what, report, layerName)
     end
     for _, clash in ipairs(report.overruled or {}) do
         said[#said + 1] = clash.kept .. " beat " .. clash.over
+    end
+    -- A take whose own track has no articulation script. Said, not silently passed over:
+    -- it is the one outcome where everything looks right and nothing is written, and
+    -- without the line there is nothing at all to go on.
+    if (report.noScript or 0) > 0 then
+        said[#said + 1] = report.noScript ..
+            (report.noScript == 1 and " take is" or " takes are") ..
+            " on a track with no articulation script"
     end
 
     return table.concat(said, ", ") .. "."
