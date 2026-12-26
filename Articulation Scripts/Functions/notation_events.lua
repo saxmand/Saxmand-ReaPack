@@ -252,8 +252,14 @@ local function notationConverting(midi_editor)
     setToolTipFunc("Reads each note's articulation name and marks the score with whatever\n" ..
         "the Notation grid says would ask for it -- a staccato, a marcato, a pizz.\n" ..
         "on the staff.\n\n" ..
-        "The articulation text STAYS. A map always has articulations the grid has\n" ..
-        "no marking for, so look at what came out before stripping it.\n\n" ..
+        "The name comes off as it is read, the same way the markings do going the\n" ..
+        "other way. A note that says marcato and is also named Long / Marcato says\n" ..
+        "it twice.\n\n" ..
+        "Every note it touches comes out with a staff and a stem, read or not --\n" ..
+        "what REAPER engraves itself, and what a MusicXML export carries on every\n" ..
+        "note. A note holding only those has said nothing, which is the Default row.\n\n" ..
+        "Legato passages get their slurs: a marking of its own is written even\n" ..
+        "where the Default row already says the same thing.\n\n" ..
         "Selected notes where there are any, every note in the take where there\n" ..
         "are none. Selected items first, then the open editor's take, then the\n" ..
         "take being focused -- an item opened inline needs no editor.")
@@ -268,7 +274,11 @@ local function notationConverting(midi_editor)
         "A layer no marking names keeps what its slider is on, which is what\n" ..
         "makes the grid additive.\n\n" ..
         "The markings come off as they are read: what they said is in the name\n" ..
-        "now, and a note carrying both says it twice. The engraving stays.")
+        "now, and a note carrying both says it twice.\n\n" ..
+        "The engraving comes off with them -- staff, stem, beam, notehead, voice.\n" ..
+        "The generated script reads these events as articulation text, so a stem\n" ..
+        "sitting in one is read as something the score said. This is the direction\n" ..
+        "that ends at the sampler; the other one writes the part.")
 
     if reaper.ImGui_Selectable(ctx, "Strip all articulation text", false,
             reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
@@ -296,6 +306,9 @@ local function notationConverting(midi_editor)
     end
     setToolTipFunc("Takes every notation event off the notes: the markings, the\n" ..
         "engraving and any articulation text with them.\n\n" ..
+        "The staff texts go too -- a pizz. written on the staff is notation and is\n" ..
+        "on no note at all. Where only some notes are selected, only the states\n" ..
+        "standing over those notes go.\n\n" ..
         "REAPER has an action of its own for this, but it needs a MIDI editor\n" ..
         "open and only ever means the selected notes. This one works wherever a\n" ..
         "take can be reached, and where no note is selected it means all of them.")

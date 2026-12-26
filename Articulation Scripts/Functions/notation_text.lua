@@ -52,6 +52,18 @@ export.QUOTED = { text = true, custom = true, user = true }
 -- engraving and is carried through untouched.
 export.OURS = { text = true, articulation = true, ornament = true, phrase = true }
 
+-- What REAPER engraves on a note of its own accord, and what its MusicXML export carries on
+-- every note of a part: a staff and a stem. Converting to notation puts these on every note
+-- it touches, so a take that has been through it looks like one REAPER wrote.
+--
+-- They also make the note visible to the generated script, which reads notation events and
+-- not notes: a note carrying only these has said nothing about its articulation, and saying
+-- nothing is exactly what the grid's Default row answers.
+export.ENGRAVING_FLOOR = {
+    { k = "staff", a = { "1" } },
+    { k = "stem", a = { "1" } },
+}
+
 --------------------------------------------------------------------------------
 -- Parsing
 --------------------------------------------------------------------------------

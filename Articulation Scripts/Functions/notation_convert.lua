@@ -198,15 +198,17 @@ local SINGLE = { phrase = true, track = true }
 function export.plan(notation, wanted, layers)
     local covered, need = {}, {}
 
-    -- The Default row is the floor. A layer it already puts where the note wants needs no
-    -- marking, which is what keeps an ordinary note down to one mark instead of one per
-    -- layer.
+    -- The Default row is the floor, and a marking of its own beats it. A layer the default
+    -- already puts where the note wants is covered either way, so nothing is ever reported
+    -- missing for it -- but it is still asked for, so a marking that says the same thing is
+    -- picked and written. That is the useful direction: in CSS NEW 3.2 legato is the default
+    -- AND it is a slur, and a part whose legato passages carry no slur is not a part.
+    local byDefault = {}
     for layer, title in pairs(wanted or {}) do
         if notation_grid.chosen(notation, notation_grid.DEFAULT, layer) == title then
-            covered[layer] = notation_grid.DEFAULT
-        else
-            need[layer] = title
+            byDefault[layer] = true
         end
+        need[layer] = title
     end
 
     local picked, slots = {}, {}
@@ -284,9 +286,16 @@ function export.plan(notation, wanted, layers)
         if picked[marking] then markings[#markings + 1] = marking end
     end
 
+    -- What is left wanting. A layer the Default row already answers is not wanting, however
+    -- little the markings said about it -- asking for it was only ever a way of letting a
+    -- marking take it.
     local uncovered = {}
     for layer, title in pairs(need) do
-        uncovered[#uncovered + 1] = { layer = layer, title = title }
+        if byDefault[layer] then
+            covered[layer] = notation_grid.DEFAULT
+        else
+            uncovered[#uncovered + 1] = { layer = layer, title = title }
+        end
     end
     table.sort(uncovered, function(a, b) return a.layer < b.layer end)
 
@@ -414,27 +423,82 @@ end
 
 -- ctx = { notation = grid, layers = layer list, layerInfo = }
 --
--- The articulation text STAYS. Converting puts the markings on as well, and a map always
--- has articulations the grid says nothing about -- which is exactly what the strip button
--- is for, once somebody has looked at what came out.
+-- The articulation text comes OFF as it is read, the same way the markings do going the
+-- other way. A note that says marcato and is also named "Long / Marcato" says it twice --
+-- once for the eye and once for the sampler -- and the score is what this direction is for.
+--
+-- Every note it touches comes out with a staff and a stem, read or not. See
+-- notation_text.ENGRAVING_FLOOR: that is what a part REAPER engraved looks like, and it is
+-- what lets the generated script see a note whose articulation is the Default row.
 --
 -- Returns the edits and a report:
---   { converted, skipped, staff, uncovered = { {layer, title} }, noWord = { marking },
---     unplaced = { part } }
+--   { converted, skipped, engraved, staff, uncovered = { {layer, title} },
+--     noWord = { marking }, unplaced = { part } }
+--
+-- `engraved` is the notes nothing was read from that got the staff and stem anyway.
+
+-- Which note begins each slur, which carry it on, and which ends it.
+--
+-- A slur is a phrase ACROSS notes -- `phrase <n> slur begin|continue|end`, one field on
+-- every note under it -- so it is a run and not a mark, and no note on its own can say
+-- where it belongs in one. A run is the notes wanting a slur in a row within one channel.
+-- A chord counts as one place in the run rather than several, since a slur is drawn over
+-- the phrase and the notes of a chord all sit at the same place in it.
+--
+-- Sets `where` on every plan in a run of two places or more, and leaves a run of one place
+-- without one -- a slur from a note to itself is not a slur, and the caller says so instead.
+function export.spanSlurs(plans)
+    local byChan = {}
+    for _, plan in ipairs(plans or {}) do
+        local chan = plan.entry.chan
+        byChan[chan] = byChan[chan] or {}
+        table.insert(byChan[chan], plan)
+    end
+
+    for _, list in pairs(byChan) do
+        local run = {}
+
+        local function close()
+            local places = {}
+            for _, plan in ipairs(run) do
+                if places[#places] ~= plan.entry.ppq then
+                    places[#places + 1] = plan.entry.ppq
+                end
+            end
+            if #places > 1 then
+                for _, plan in ipairs(run) do
+                    if plan.entry.ppq == places[1] then plan.where = "begin"
+                    elseif plan.entry.ppq == places[#places] then plan.where = "end"
+                    else plan.where = "continue" end
+                end
+            end
+            run = {}
+        end
+
+        for _, plan in ipairs(list) do
+            if plan.slur then run[#run + 1] = plan else close() end
+        end
+        close()
+    end
+end
+
 function export.planToNotation(take, ctx, selectedOnly)
     local edits = {}
-    local report = { converted = 0, skipped = 0, staff = 0,
-                     uncovered = {}, noWord = {}, unplaced = {} }
+    local report = { converted = 0, skipped = 0, engraved = 0, staff = 0,
+                     uncovered = {}, noWord = {}, lonely = {}, unplaced = {} }
 
-    local seenNoWord, seenMissing, seenUnplaced = {}, {}, {}
+    local seenNoWord, seenMissing, seenUnplaced, seenLonely = {}, {}, {}, {}
     local staffAt = export.staffStates(take)
     local standingStaff = nil
 
+    -- Read every note before writing any of it, because a slur spans notes and no note read
+    -- on its own knows whether it begins one, carries it on or ends it.
+    local plans = {}
     for _, entry in ipairs(export.notesOf(take, selectedOnly)) do
         local text = entry.note and notation_text.articulationTextOn(entry.note)
-        if not text then
-            report.skipped = report.skipped + 1
-        else
+        local plan = { entry = entry, text = text, markings = {} }
+
+        if text then
             local wanted, unplaced = export.wantedFrom(text, ctx.layers)
             for _, part in ipairs(unplaced) do
                 if not seenUnplaced[part] then
@@ -444,6 +508,7 @@ function export.planToNotation(take, ctx, selectedOnly)
             end
 
             local markings, uncovered, noWord = export.plan(ctx.notation, wanted, ctx.layers)
+            plan.markings = markings
 
             for _, miss in ipairs(uncovered) do
                 local key = miss.layer .. "\0" .. miss.title
@@ -459,55 +524,96 @@ function export.planToNotation(take, ctx, selectedOnly)
                 end
             end
 
-            -- The note's own fields: whatever was there, minus the marks this is about to
-            -- write again, plus what the markings call for. The text stays, and so does
-            -- everything else -- stems, beams, noteheads, display length.
-            local fields = {}
-            for _, field in ipairs(entry.note.fields) do
-                if field.k ~= "articulation" and field.k ~= "ornament" then
-                    fields[#fields + 1] = field
-                end
-            end
-
-            local staffWanted = nil
             for _, marking in ipairs(markings) do
-                local key = notation_text.keyFor(marking)
-                local token = notation_text.tokenFor(marking)
-                if key == "articulation" or key == "ornament" then
-                    fields[#fields + 1] = { k = key, a = { token } }
-                elseif key == "phrase" then
-                    -- A slur is a phrase across notes, not a mark on one. Writing one note's
-                    -- worth of it would draw a slur from a note to itself, so it is reported
-                    -- and left to be drawn by hand.
-                    if not seenNoWord[marking] then
-                        seenNoWord[marking] = true
-                        report.noWord[#report.noWord + 1] = marking
-                    end
-                elseif key == "track" then
-                    staffWanted = token
+                if notation_text.keyFor(marking) == "phrase" then plan.slur = marking end
+            end
+        end
+
+        plans[#plans + 1] = plan
+    end
+
+    export.spanSlurs(plans)
+
+    for _, plan in ipairs(plans) do
+        local entry = plan.entry
+
+        -- The fields it comes out with. A note this read a name off loses that name and the
+        -- marks about to be written again; a note it read nothing from keeps everything it
+        -- had, since nothing was converted on it to make any of it wrong.
+        local fields = {}
+        for _, field in ipairs(entry.note and entry.note.fields or {}) do
+            local mine = field.k == "text" or notation_text.isMarkingKey(field.k)
+            if not (plan.text and mine) then fields[#fields + 1] = field end
+        end
+
+        local staffWanted = nil
+        for _, marking in ipairs(plan.markings) do
+            local key = notation_text.keyFor(marking)
+            local token = notation_text.tokenFor(marking)
+            if key == "articulation" or key == "ornament" then
+                fields[#fields + 1] = { k = key, a = { token } }
+            elseif key == "track" then
+                staffWanted = token
+            end
+        end
+
+        if plan.where then
+            fields[#fields + 1] = { k = "phrase", a = { "1", "slur", plan.where } }
+        elseif plan.slur and not seenLonely[plan.slur] then
+            -- Wanted one and had nowhere to draw it to: nothing before or after it wants the
+            -- same. Said rather than written, so whoever asked can draw it by hand. This is
+            -- not the same as having no word -- REAPER has one; this note has no phrase.
+            seenLonely[plan.slur] = true
+            report.lonely[#report.lonely + 1] = plan.slur
+        end
+
+        -- A staff and a stem on every note, which is what REAPER engraves itself and what
+        -- makes the note visible to the generated script. Only where the note has none: a
+        -- stem somebody turned by hand is engraving and is not overwritten.
+        local has = {}
+        for _, field in ipairs(fields) do has[field.k] = true end
+        for _, floor in ipairs(notation_text.ENGRAVING_FLOOR) do
+            if not has[floor.k] then
+                fields[#fields + 1] = { k = floor.k, a = { floor.a[1] } }
+            end
+        end
+
+        -- A staff state is written where the standing state CHANGES, which is what a score
+        -- looks like -- one "pizz." at the top of the passage, not one per note. A state
+        -- already standing at this point counts as written, so converting a take twice does
+        -- not stack up events.
+        standingStaff = staffAt(entry.ppq) or standingStaff
+        if staffWanted and staffWanted ~= standingStaff then
+            standingStaff = staffWanted
+            edits[#edits + 1] = { kind = "addText", ppq = entry.ppq,
+                                  msg = notation_text.buildTrack("text", staffWanted) }
+            report.staff = report.staff + 1
+        end
+
+        -- Nothing is written where nothing would change. A note that already says what it
+        -- would be made to say costs no edit, which is what keeps a second run cheap and
+        -- keeps the count of what happened honest.
+        local msg = notation_text.buildNote(entry.chan, entry.pitch, fields)
+        local was = entry.note and notation_text.rebuild(entry.note) or nil
+        if msg ~= was then
+            if entry.event then
+                if msg then
+                    edits[#edits + 1] = { kind = "setText", index = entry.event.index,
+                                          msg = msg, ppq = entry.event.ppq,
+                                          type = entry.event.kind or 15 }
+                else
+                    edits[#edits + 1] = { kind = "delText", index = entry.event.index }
                 end
+            elseif msg then
+                edits[#edits + 1] = { kind = "addText", ppq = entry.ppq, msg = msg }
             end
+            if not plan.text then report.engraved = report.engraved + 1 end
+        end
 
-            -- A staff state is written where the standing state CHANGES, which is what a
-            -- score looks like -- one "pizz." at the top of the passage, not one per note.
-            -- A state already standing at this point counts as written, so converting a
-            -- take twice does not stack up events.
-            standingStaff = staffAt(entry.ppq) or standingStaff
-            if staffWanted and staffWanted ~= standingStaff then
-                standingStaff = staffWanted
-                edits[#edits + 1] = { kind = "addText", ppq = entry.ppq,
-                                      msg = notation_text.buildTrack("text", staffWanted) }
-                report.staff = report.staff + 1
-            end
-
-            local msg = notation_text.buildNote(entry.chan, entry.pitch, fields)
-            if msg then
-                edits[#edits + 1] = { kind = "setText", index = entry.event.index, msg = msg,
-                                      ppq = entry.event.ppq, type = entry.event.kind or 15 }
-            else
-                edits[#edits + 1] = { kind = "delText", index = entry.event.index }
-            end
+        if plan.text then
             report.converted = report.converted + 1
+        else
+            report.skipped = report.skipped + 1
         end
     end
 
@@ -568,16 +674,15 @@ function export.planToText(take, ctx, selectedOnly)
 
             local name = export.nameFor(ctx.layers, selected, ctx.standing, ctx.layerInfo)
 
-            -- The markings go with the reading. What they said is now in the name, and a
-            -- note carrying both says it twice -- drawn twice above the staff, and read
-            -- twice by anything that looks at the take afterwards. The engraving stays:
-            -- stems, beams, noteheads and voices are what a part is read from.
+            -- The note comes out carrying its name and nothing else. The markings go with
+            -- the reading -- what they said is in the name now, and a note carrying both
+            -- says it twice -- and the engraving goes with them, because the generated
+            -- script reads these events as articulation text and a staff or a stem sitting
+            -- in one is read as something the score said.
+            --
+            -- This is the direction that ends at the sampler. Engraving belongs to the part,
+            -- and the part is what the OTHER direction writes.
             local fields = {}
-            for _, field in ipairs(entry.note and entry.note.fields or {}) do
-                if field.k ~= "text" and not notation_text.isMarkingKey(field.k) then
-                    fields[#fields + 1] = field
-                end
-            end
             if name ~= "" then fields[#fields + 1] = { k = "text", a = { name } } end
 
             local msg = notation_text.buildNote(entry.chan, entry.pitch, fields)
@@ -699,12 +804,33 @@ end
 -- and where no note is selected it means all of them, as everything else on this menu does.
 function export.planRemoveNotation(take, selectedOnly)
     local edits = {}
-    local report = { stripped = 0, kept = 0 }
+    local report = { stripped = 0, kept = 0, staff = 0 }
 
+    local from, to = nil, nil
     for _, entry in ipairs(export.notesOf(take, selectedOnly)) do
         if entry.event then
             edits[#edits + 1] = { kind = "delText", index = entry.event.index }
             report.stripped = report.stripped + 1
+        end
+        from = math.min(from or entry.ppq, entry.ppq)
+        to = math.max(to or entry.ppq, entry.ppq)
+    end
+
+    -- The staff text with it. A "pizz." written on the staff is notation as much as a mark
+    -- on a note is, and it is on no note at all, so nothing above reaches it.
+    --
+    -- Where the whole take is being cleared, all of it goes. Where only some notes are
+    -- picked, only the states standing over those notes go: a state is not a property of
+    -- the notes under it, and one sitting away from what was picked is about a passage
+    -- nobody asked about.
+    if not selectedOnly then from, to = -math.huge, math.huge end
+    if from then
+        for _, event in ipairs(export.textEvents(take)) do
+            if event.kind == 15 and notation_text.parseTrack(event.msg)
+                    and event.ppq >= from and event.ppq <= to then
+                edits[#edits + 1] = { kind = "delText", index = event.index }
+                report.staff = report.staff + 1
+            end
         end
     end
 
@@ -895,8 +1021,9 @@ function export.run(what, ctx, takes)
     if not planner then return nil, "Nothing to do." end
 
     local merged = { converted = 0, skipped = 0, stripped = 0, kept = 0, staff = 0,
-                     markings = 0, gradual = 0, points = 0, removed = 0,
-                     uncovered = {}, noWord = {}, unplaced = {}, overruled = {}, takes = 0 }
+                     engraved = 0, markings = 0, gradual = 0, points = 0, removed = 0,
+                     uncovered = {}, noWord = {}, lonely = {}, unplaced = {},
+                     overruled = {}, takes = 0 }
 
     local function gather(into, from, key)
         for _, entry in ipairs(from or {}) do
@@ -934,7 +1061,7 @@ function export.run(what, ctx, takes)
             pcall(mirror.mirror_notation_to_unique_text_events, take)
         end
         for _, field in ipairs({ "converted", "skipped", "stripped", "kept", "staff",
-                                 "markings", "gradual", "points", "removed" }) do
+                                 "engraved", "markings", "gradual", "points", "removed" }) do
             merged[field] = merged[field] + (report[field] or 0)
         end
         -- Which lane the dynamics were read from, and whether the map had numbers of its
@@ -944,6 +1071,7 @@ function export.run(what, ctx, takes)
         gather(merged.uncovered, report.uncovered,
             function(entry) return entry.layer .. "\0" .. entry.title end)
         gather(merged.noWord, report.noWord)
+        gather(merged.lonely, report.lonely)
         gather(merged.unplaced, report.unplaced)
         gather(merged.overruled, report.overruled,
             function(entry) return entry.layer .. "\0" .. entry.kept .. "\0" .. entry.over end)
@@ -951,7 +1079,8 @@ function export.run(what, ctx, takes)
     end
     reaper.Undo_EndBlock(export.UNDO[what] or "Notation", -1)
 
-    for _, list in ipairs({ merged.uncovered, merged.noWord, merged.unplaced, merged.overruled }) do
+    for _, list in ipairs({ merged.uncovered, merged.noWord, merged.lonely,
+                            merged.unplaced, merged.overruled }) do
         list.seen = nil
     end
     return merged
@@ -988,9 +1117,14 @@ function export.summary(what, report, layerName)
         said[#said + 1] = report.stripped .. (report.stripped == 1 and " note" or " notes")
             .. " stripped"
     elseif what == "removeNotation" then
-        said[#said + 1] = report.stripped == 0 and "no notation to remove"
+        said[#said + 1] = (report.stripped == 0 and (report.staff or 0) == 0)
+            and "no notation to remove"
             or (report.stripped .. (report.stripped == 1 and " note" or " notes")
                 .. " cleared of notation")
+        if (report.staff or 0) > 0 then
+            said[#said + 1] = report.staff ..
+                (report.staff == 1 and " staff text" or " staff texts") .. " with them"
+        end
     else
         said[#said + 1] = report.converted .. (report.converted == 1 and " note" or " notes")
             .. " converted"
@@ -1000,6 +1134,9 @@ function export.summary(what, report, layerName)
         if report.staff > 0 then
             said[#said + 1] = report.staff .. " staff " .. (report.staff == 1 and "text" or "texts")
         end
+        if (report.engraved or 0) > 0 then
+            said[#said + 1] = report.engraved .. " given a staff and a stem"
+        end
     end
 
     for _, miss in ipairs(report.uncovered or {}) do
@@ -1008,6 +1145,9 @@ function export.summary(what, report, layerName)
     end
     for _, marking in ipairs(report.noWord or {}) do
         said[#said + 1] = marking .. " has no word REAPER writes"
+    end
+    for _, marking in ipairs(report.lonely or {}) do
+        said[#said + 1] = marking .. " wanted on a note with nothing beside it to span to"
     end
     for _, part in ipairs(report.unplaced or {}) do
         said[#said + 1] = "'" .. part .. "' is in no layer of this script"
