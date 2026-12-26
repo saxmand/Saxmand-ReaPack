@@ -170,9 +170,11 @@ if not okConvert then notation_convert = nil end
 -- on a global stops working the moment anything else loads it.
 local dynamic_layers = require("dynamic_layers")
 
--- What the last conversion did, shown under the buttons until the menu closes. A conversion
+-- What the last conversion did, shown under the buttons until the next one. A conversion
 -- that writes nothing is the commonest outcome on a map whose grid is still empty, and a
--- menu that said nothing at all about it looks broken.
+-- menu that said nothing at all about it looks broken. Kept rather than cleared on close:
+-- the thing somebody wants to read it for is "did that do anything", and the answer is worth
+-- having on the second look as well as the first.
 local lastConversion = nil
 
 local function notationConverting(midi_editor)
