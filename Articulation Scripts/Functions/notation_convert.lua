@@ -1,0 +1,899 @@
+-- @noindex
+--
+-- Converting a take between score notation and this package's articulation text.
+--
+-- The two are different kinds of statement and the conversion is lossy both ways. What each
+-- one can say, and the ten situations a reader meets, are written down in
+-- dev/notes/articulation-text.md; this is the conversion itself.
+--
+--   Articulation text -> notation   A note's name says what every shown layer is on. The
+--                                   grid is read backwards to find which markings would ask
+--                                   for that, and those are written. A layer the Default row
+--                                   already covers needs no marking at all, so the usual
+--                                   answer is one or two marks and not a mark per layer.
+--
+--   Notation -> articulation text   The markings on the note, plus whatever staff state is
+--                                   standing, are resolved through the grid exactly as the
+--                                   generated script resolves them, and the name that comes
+--                                   out is written as the note's text.
+--
+--   Strip                           The text goes and nothing else does. For a take that has
+--                                   been converted to notation and is going out to a score.
+--
+-- Nothing here writes a MIDI event. Each of the three answers with a list of edits, and the
+-- caller commits them -- which is what lets one conversion be one undo point, lets the menu
+-- say what it is about to do, and lets the whole of it be tested without REAPER.
+
+local export = {}
+
+local musicxml = require("musicxml")
+local notation_grid = require("notation_grid")
+local notation_text = require("notation_text")
+local dynamic_layers = require("dynamic_layers")
+
+-- The text lane's mirror, so a converted take's lane agrees with its notation. Required
+-- rather than taken off the global the server sets, so this module stands on its own -- and
+-- called through pcall, because the mirror reads `settings` and a conversion is not worth
+-- failing over a lane that is only there to be looked at.
+local mirror = require("mirror_notation_to_unique_text_events")
+
+--------------------------------------------------------------------------------
+-- Names and parts
+--------------------------------------------------------------------------------
+
+export.SEPARATOR = " / "
+
+-- A name into its parts. The same split the script does, and the same one
+-- change_articulation.split_exact does: on the separator exactly, so a name with a bare
+-- slash in it survives.
+function export.partsOf(name)
+    local parts = {}
+    name = tostring(name or "")
+    local at = 1
+    while true do
+        local from, to = name:find(export.SEPARATOR, at, true)
+        if not from then break end
+        parts[#parts + 1] = name:sub(at, from - 1)
+        at = to + 1
+    end
+    parts[#parts + 1] = name:sub(at)
+    return parts
+end
+
+-- Parts back into a name. Trailing empties go, the ones in the middle stay -- see rule 2 and
+-- rule 3 in the note. This is change_articulation.joinParts, stated here because this module
+-- is asked the question without a track in front of it.
+function export.joinParts(parts)
+    local last = 0
+    for i, part in ipairs(parts or {}) do
+        if part ~= "" then last = i end
+    end
+    return table.concat(parts or {}, export.SEPARATOR, 1, last)
+end
+
+-- Where an articulation NAME sits in a layer, and what its title is.
+--
+-- The name in a note's text is the entry's `articulation` -- "Group: Title" on a map that
+-- uses groups -- and the grid's cells hold the Title. Going from one to the other is this,
+-- and it is why a converter cannot work off the grid alone.
+local function findInLayer(layers, layerNumber, name)
+    for _, layer in ipairs(layers or {}) do
+        if layer.number == layerNumber then
+            for place, art in ipairs(layer.articulations or {}) do
+                if not art.live and art.articulation == name then
+                    return place, art.title or art.articulation
+                end
+            end
+        end
+    end
+    return nil
+end
+
+-- What a layer's place is called in a note's text.
+local function nameOfPlace(layers, layerNumber, place)
+    for _, layer in ipairs(layers or {}) do
+        if layer.number == layerNumber then
+            local art = (layer.articulations or {})[place]
+            if art and not art.live then return art.articulation end
+        end
+    end
+    return nil
+end
+
+--------------------------------------------------------------------------------
+-- A note's text -> which layer is on which articulation
+--------------------------------------------------------------------------------
+
+-- Returns { [layer] = title }, and the parts nothing could be made of.
+--
+-- Two passes, because a name does not say which layers were on show when it was written
+-- (situation 4 in the note):
+--
+--   Positional first -- part one is layer one -- which is right whenever nothing was hidden,
+--   and is the only reading that can tell two layers holding the same name apart.
+--
+--   By name second, for the parts the positional reading could not place. A part is looked
+--   for in every layer that has not already been spoken for, nearest first.
+--
+-- A part that is empty is a layer that was on show with nothing chosen in it. It places a
+-- layer -- which is what keeps the parts after it lined up -- and says nothing about it.
+function export.wantedFrom(name, layers)
+    local parts = export.partsOf(name)
+    local wanted, unplaced = {}, {}
+
+    local positional = true
+    for i, part in ipairs(parts) do
+        local layer = layers and layers[i]
+        if part == "" then
+            -- An empty part takes its layer's place and says nothing about it, which is what
+            -- keeps the parts after it lined up. There is nothing to record for it: the
+            -- layer it placed is the one at its own index, and the index is the reading.
+        elseif layer then
+            local place, title = findInLayer(layers, layer.number, part)
+            if place then
+                wanted[layer.number] = title
+            else
+                positional = false
+            end
+        else
+            positional = false
+        end
+    end
+    if positional then return wanted, unplaced end
+
+    -- The positional reading did not hold. Start again and place what can be placed.
+    local taken = {}
+    wanted = {}
+    for _, part in ipairs(parts) do
+        if part ~= "" then
+            local placed = false
+            for _, layer in ipairs(layers or {}) do
+                if not taken[layer.number] then
+                    local place, title = findInLayer(layers, layer.number, part)
+                    if place then
+                        wanted[layer.number] = title
+                        taken[layer.number] = true
+                        placed = true
+                        break
+                    end
+                end
+            end
+            if not placed then unplaced[#unplaced + 1] = part end
+        end
+    end
+    return wanted, unplaced
+end
+
+--------------------------------------------------------------------------------
+-- Which markings would ask for that
+--------------------------------------------------------------------------------
+--
+-- The grid read backwards. A marking is a candidate where it names one of the titles the
+-- note wants, in the layer that wants it; it is rejected where it ALSO names a different
+-- title in a layer the note wants, because writing it would change that layer as well.
+--
+-- Then greedily: the candidate covering the most still-uncovered layers wins, ties going to
+-- the one nearer the top of the grid, and a candidate is only taken where REAPER has
+-- somewhere to put it and where it fits beside what has already been taken -- one
+-- `articulation`, one `ornament`, one slur, one staff state, and nothing from a group
+-- already spoken for.
+--
+-- Greedy rather than exhaustive on purpose. The exhaustive answer needs every subset of up
+-- to 52 markings, this runs per note, and the cases where greedy is not also optimal are
+-- cases where the map has said two things that cannot both be written anyway -- which is
+-- reported either way.
+
+-- The keys a note takes only ONE of.
+--
+-- Not `articulation` and not `ornament`: a note marked staccato and accent arrives as
+-- `articulation staccato articulation accent`, which is what the MusicXML importer in
+-- Jesper/Dorico writes, so repeats are what a score really looks like and two markings of
+-- different groups both go on. What is single is a phrase -- one slur over a note -- and the
+-- staff state, of which the generated script carries exactly one.
+--
+-- Two markings about the same thing are kept apart by the registry's own groups instead, so
+-- a note is still never both staccato and tenuto.
+local SINGLE = { phrase = true, track = true }
+
+function export.plan(notation, wanted, layers)
+    local covered, need = {}, {}
+
+    -- The Default row is the floor. A layer it already puts where the note wants needs no
+    -- marking, which is what keeps an ordinary note down to one mark instead of one per
+    -- layer.
+    for layer, title in pairs(wanted or {}) do
+        if notation_grid.chosen(notation, notation_grid.DEFAULT, layer) == title then
+            covered[layer] = notation_grid.DEFAULT
+        else
+            need[layer] = title
+        end
+    end
+
+    local picked, slots = {}, {}
+    local unwritable = {}
+
+    local function rowsInOrder()
+        local out = {}
+        for _, row in ipairs(notation_grid.rows()) do
+            if not row.heading and not row.default then out[#out + 1] = row.name end
+        end
+        return out
+    end
+    local order = rowsInOrder()
+
+    while true do
+        local best, bestScore
+        for _, marking in ipairs(order) do
+            if not picked[marking] then
+                local row = notation_grid.rowOf(notation, marking)
+                local score, contradicts = 0, false
+                for layer, title in pairs(row) do
+                    if (wanted or {})[layer] == nil then
+                        -- Says something about a layer the note has no opinion on. Allowed:
+                        -- a hidden layer, or one the text did not reach.
+                    elseif wanted[layer] ~= title then
+                        contradicts = true
+                        break
+                    elseif need[layer] then
+                        score = score + 1
+                    end
+                end
+
+                if not contradicts and score > 0 then
+                    local key = notation_text.keyFor(marking)
+                    if not key then
+                        -- The grid can hold it and REAPER has no word for it, so it cannot be
+                        -- written. Said rather than dropped: this is the commonest reason a
+                        -- conversion looks like it did nothing.
+                        unwritable[marking] = true
+                    elseif SINGLE[key] and slots[key] then
+                        -- Nowhere left to put it: one slur, one staff state.
+                    else
+                        -- Two markings about the same thing cannot be on one note -- a
+                        -- note is not both staccato and tenuto -- and the registry is what
+                        -- says so, rather than a second rule here.
+                        local fits = true
+                        for already in pairs(picked) do
+                            if not musicxml.combines(marking, already) then fits = false end
+                        end
+                        -- Strictly greater, so a tie goes to the row nearer the top: `order`
+                        -- is walked downwards and a later candidate has to beat it outright.
+                        if fits and (bestScore == nil or score > bestScore) then
+                            best, bestScore = marking, score
+                        end
+                    end
+                end
+            end
+        end
+
+        if not best then break end
+
+        picked[best] = true
+        slots[notation_text.keyFor(best)] = best
+        for layer, title in pairs(notation_grid.rowOf(notation, best)) do
+            if need[layer] == title then
+                need[layer] = nil
+                covered[layer] = best
+            end
+        end
+    end
+
+    -- In grid order, so two notes that want the same thing get the same answer.
+    local markings = {}
+    for _, marking in ipairs(order) do
+        if picked[marking] then markings[#markings + 1] = marking end
+    end
+
+    local uncovered = {}
+    for layer, title in pairs(need) do
+        uncovered[#uncovered + 1] = { layer = layer, title = title }
+    end
+    table.sort(uncovered, function(a, b) return a.layer < b.layer end)
+
+    local noWord = {}
+    for marking in pairs(unwritable) do noWord[#noWord + 1] = marking end
+    table.sort(noWord)
+
+    return markings, uncovered, noWord, covered
+end
+
+--------------------------------------------------------------------------------
+-- Markings -> the note's text
+--------------------------------------------------------------------------------
+
+-- The name a note should carry, given what the markings resolved to.
+--
+-- `selected` is layer -> place, as notation_grid.resolve answers it. A layer no marking and
+-- no Default row names keeps whatever `standing` says, which is the sliders as they are --
+-- the grid is additive, so a marking saying nothing about a layer leaves it where it was.
+--
+-- Visibility is worked out from the MERGED selection rather than from the sliders, because
+-- a marking that moves layer one can open or close the layers after it, and a name built
+-- against the old visibility would name the wrong layers.
+function export.nameFor(layers, selected, standing, layerInfo)
+    local merged = {}
+    for _, layer in ipairs(layers or {}) do
+        merged[layer.number] = (selected or {})[layer.number]
+            or (standing or {})[layer.number]
+    end
+
+    local shown = dynamic_layers.visible(layers, merged, layerInfo, function(number)
+        return dynamic_layers.storedName(layerInfo, number)
+    end)
+
+    local parts = {}
+    for _, layer in ipairs(layers or {}) do
+        local isLive = (layer.articulations or {})[1] and layer.articulations[1].live
+        if not isLive and shown[layer.number] ~= false then
+            local place = merged[layer.number]
+            parts[#parts + 1] = (place and nameOfPlace(layers, layer.number, place)) or ""
+        end
+    end
+    return export.joinParts(parts)
+end
+
+--------------------------------------------------------------------------------
+-- The takes
+--------------------------------------------------------------------------------
+--
+-- Each of the three walks a take and answers with what it would do. An edit is one of:
+--
+--   { kind = "setText",  index = n, msg = "..." }   an existing event, rewritten
+--   { kind = "addText",  ppq = n, msg = "..." }     a new event
+--   { kind = "delText",  index = n }                an event that goes
+--
+-- Indices are into the take's text events as they stand; deletions are applied highest
+-- first, which `export.commit` does.
+
+-- Every text event of a take, with its index, in the order REAPER holds them.
+function export.textEvents(take)
+    local out = {}
+    local _, _, _, count = reaper.MIDI_CountEvts(take)
+    for i = 0, count - 1 do
+        local ok, selected, muted, ppq, kind, msg = reaper.MIDI_GetTextSysexEvt(take, i)
+        if ok then
+            out[#out + 1] = { index = i, selected = selected, muted = muted,
+                              ppq = ppq, kind = kind, msg = msg }
+        end
+    end
+    return out
+end
+
+-- Every note of a take, in time order, with the text event that belongs to it.
+--
+-- REAPER ties a note and its notation together by channel, pitch and position, which is
+-- what getNoteText compares; the same three here.
+function export.notesOf(take, selectedOnly)
+    local events = export.textEvents(take)
+    local byKey = {}
+    for _, event in ipairs(events) do
+        if event.kind == 15 then
+            local note = notation_text.parseNote(event.msg)
+            if note then
+                byKey[note.chan .. ":" .. note.pitch .. ":" .. math.floor(event.ppq + 0.5)] = {
+                    event = event, note = note }
+            end
+        end
+    end
+
+    local out = {}
+    local _, count = reaper.MIDI_CountEvts(take)
+    for i = 0, count - 1 do
+        local ok, selected, muted, ppq, endPpq, chan, pitch, vel = reaper.MIDI_GetNote(take, i)
+        if ok and (not selectedOnly or selected) then
+            local found = byKey[chan .. ":" .. pitch .. ":" .. math.floor(ppq + 0.5)]
+            out[#out + 1] = {
+                index = i, selected = selected, muted = muted,
+                ppq = ppq, endPpq = endPpq, chan = chan, pitch = pitch, vel = vel,
+                event = found and found.event or nil,
+                note = found and found.note or nil,
+            }
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.ppq ~= b.ppq then return a.ppq < b.ppq end
+        return a.pitch < b.pitch
+    end)
+    return out
+end
+
+-- Whether any note in the take is selected, which is what decides whose notes a conversion
+-- is about: the selected ones where there are any, every note where there are none.
+function export.anySelected(take)
+    local _, count = reaper.MIDI_CountEvts(take)
+    for i = 0, count - 1 do
+        local ok, selected = reaper.MIDI_GetNote(take, i)
+        if ok and selected then return true end
+    end
+    return false
+end
+
+--------------------------------------------------------------------------------
+-- Articulation text -> notation
+--------------------------------------------------------------------------------
+
+-- ctx = { notation = grid, layers = layer list, layerInfo = }
+--
+-- The articulation text STAYS. Converting puts the markings on as well, and a map always
+-- has articulations the grid says nothing about -- which is exactly what the strip button
+-- is for, once somebody has looked at what came out.
+--
+-- Returns the edits and a report:
+--   { converted, skipped, staff, uncovered = { {layer, title} }, noWord = { marking },
+--     unplaced = { part } }
+function export.planToNotation(take, ctx, selectedOnly)
+    local edits = {}
+    local report = { converted = 0, skipped = 0, staff = 0,
+                     uncovered = {}, noWord = {}, unplaced = {} }
+
+    local seenNoWord, seenMissing, seenUnplaced = {}, {}, {}
+    local staffAt = export.staffStates(take)
+    local standingStaff = nil
+
+    for _, entry in ipairs(export.notesOf(take, selectedOnly)) do
+        local text = entry.note and notation_text.articulationTextOn(entry.note)
+        if not text then
+            report.skipped = report.skipped + 1
+        else
+            local wanted, unplaced = export.wantedFrom(text, ctx.layers)
+            for _, part in ipairs(unplaced) do
+                if not seenUnplaced[part] then
+                    seenUnplaced[part] = true
+                    report.unplaced[#report.unplaced + 1] = part
+                end
+            end
+
+            local markings, uncovered, noWord = export.plan(ctx.notation, wanted, ctx.layers)
+
+            for _, miss in ipairs(uncovered) do
+                local key = miss.layer .. "\0" .. miss.title
+                if not seenMissing[key] then
+                    seenMissing[key] = true
+                    report.uncovered[#report.uncovered + 1] = miss
+                end
+            end
+            for _, marking in ipairs(noWord) do
+                if not seenNoWord[marking] then
+                    seenNoWord[marking] = true
+                    report.noWord[#report.noWord + 1] = marking
+                end
+            end
+
+            -- The note's own fields: whatever was there, minus the marks this is about to
+            -- write again, plus what the markings call for. The text stays, and so does
+            -- everything else -- stems, beams, noteheads, display length.
+            local fields = {}
+            for _, field in ipairs(entry.note.fields) do
+                if field.k ~= "articulation" and field.k ~= "ornament" then
+                    fields[#fields + 1] = field
+                end
+            end
+
+            local staffWanted = nil
+            for _, marking in ipairs(markings) do
+                local key = notation_text.keyFor(marking)
+                local token = notation_text.tokenFor(marking)
+                if key == "articulation" or key == "ornament" then
+                    fields[#fields + 1] = { k = key, a = { token } }
+                elseif key == "phrase" then
+                    -- A slur is a phrase across notes, not a mark on one. Writing one note's
+                    -- worth of it would draw a slur from a note to itself, so it is reported
+                    -- and left to be drawn by hand.
+                    if not seenNoWord[marking] then
+                        seenNoWord[marking] = true
+                        report.noWord[#report.noWord + 1] = marking
+                    end
+                elseif key == "track" then
+                    staffWanted = token
+                end
+            end
+
+            -- A staff state is written where the standing state CHANGES, which is what a
+            -- score looks like -- one "pizz." at the top of the passage, not one per note.
+            -- A state already standing at this point counts as written, so converting a
+            -- take twice does not stack up events.
+            standingStaff = staffAt(entry.ppq) or standingStaff
+            if staffWanted and staffWanted ~= standingStaff then
+                standingStaff = staffWanted
+                edits[#edits + 1] = { kind = "addText", ppq = entry.ppq,
+                                      msg = notation_text.buildTrack("text", staffWanted) }
+                report.staff = report.staff + 1
+            end
+
+            local msg = notation_text.buildNote(entry.chan, entry.pitch, fields)
+            if msg then
+                edits[#edits + 1] = { kind = "setText", index = entry.event.index, msg = msg }
+            else
+                edits[#edits + 1] = { kind = "delText", index = entry.event.index }
+            end
+            report.converted = report.converted + 1
+        end
+    end
+
+    return edits, report
+end
+
+--------------------------------------------------------------------------------
+-- Notation -> articulation text
+--------------------------------------------------------------------------------
+
+-- ctx also carries `standing`: layer -> place, what the sliders are on, for the layers no
+-- marking and no Default row names.
+function export.planToText(take, ctx, selectedOnly)
+    local edits = {}
+    local report = { converted = 0, skipped = 0, overruled = {}, staff = 0 }
+
+    local staffAt = export.staffStates(take)
+    local seenClash = {}
+
+    for _, entry in ipairs(export.notesOf(take, selectedOnly)) do
+        local markings = entry.note and notation_text.markingsOn(entry.note) or {}
+
+        -- Whatever staff state is standing goes in with them. A state holds from its event
+        -- until something cancels it, so what matters is which one is standing where the
+        -- note is -- the same question the generated script answers with
+        -- #trackArticulationActive.
+        local standingStaff = staffAt(entry.ppq)
+        if standingStaff then
+            local marking = notation_text.markingFor("track", standingStaff)
+            if marking then
+                markings[#markings + 1] = marking
+                report.staff = report.staff + 1
+            end
+        end
+
+        -- A note with no marking on it is not nothing: it is what the map plays where the
+        -- score says nothing, which is exactly what the Default row is. So it is converted
+        -- too wherever the grid has one -- and skipped only where there is neither a marking
+        -- nor a default, since then there is nothing to name it from.
+        if #markings == 0 and not notation_grid.hasDefault(ctx.notation) then
+            report.skipped = report.skipped + 1
+        else
+            local selected, overruled =
+                notation_grid.resolve(ctx.notation, markings, ctx.layers)
+            for _, clash in ipairs(overruled) do
+                local key = clash.layer .. "\0" .. clash.kept .. "\0" .. clash.over
+                if not seenClash[key] then
+                    seenClash[key] = true
+                    report.overruled[#report.overruled + 1] = clash
+                end
+            end
+
+            local name = export.nameFor(ctx.layers, selected, ctx.standing, ctx.layerInfo)
+
+            local fields = {}
+            for _, field in ipairs(entry.note and entry.note.fields or {}) do
+                if field.k ~= "text" then fields[#fields + 1] = field end
+            end
+            if name ~= "" then fields[#fields + 1] = { k = "text", a = { name } } end
+
+            local msg = notation_text.buildNote(entry.chan, entry.pitch, fields)
+            if entry.event then
+                if msg then
+                    edits[#edits + 1] = { kind = "setText", index = entry.event.index, msg = msg }
+                else
+                    edits[#edits + 1] = { kind = "delText", index = entry.event.index }
+                end
+            elseif msg then
+                edits[#edits + 1] = { kind = "addText", ppq = entry.ppq, msg = msg }
+            end
+            report.converted = report.converted + 1
+        end
+    end
+
+    return edits, report
+end
+
+-- Which staff text is standing at a position.
+--
+-- Read in one pass and answered from the list, because a staff event is a state and every
+-- note of the take asks about it -- reading the take's events again per note turned a
+-- conversion into something quadratic in the number of notes.
+--
+-- Answers nothing before the take's first staff event. A state standing from an earlier item
+-- is invisible here, which is situation 10 in the note and is not fixable from one take.
+function export.staffStates(take)
+    local events = {}
+    for _, event in ipairs(export.textEvents(take)) do
+        if event.kind == 15 then
+            local trac = notation_text.parseTrack(event.msg)
+            if trac and trac.kind == "text" and trac.value then
+                events[#events + 1] = { ppq = event.ppq, value = trac.value }
+            end
+        end
+    end
+    table.sort(events, function(a, b) return a.ppq < b.ppq end)
+
+    return function(ppq)
+        local standing = nil
+        for _, event in ipairs(events) do
+            if event.ppq <= ppq then standing = event.value else break end
+        end
+        return standing
+    end
+end
+
+--------------------------------------------------------------------------------
+-- Stripping
+--------------------------------------------------------------------------------
+
+-- Every articulation text in the take goes; the markings and the engraving stay.
+--
+-- For a take that has been converted to notation and is going out to a score: an
+-- articulation the grid has no marking for leaves its name behind, and a name drawn above
+-- the staff is not what anybody wants in a part.
+function export.planStrip(take, selectedOnly)
+    local edits = {}
+    local report = { stripped = 0, kept = 0 }
+
+    for _, entry in ipairs(export.notesOf(take, selectedOnly)) do
+        if entry.note and notation_text.articulationTextOn(entry.note) then
+            local fields = {}
+            for _, field in ipairs(entry.note.fields) do
+                if field.k ~= "text" then fields[#fields + 1] = field end
+            end
+            local msg = notation_text.buildNote(entry.chan, entry.pitch, fields)
+            if msg then
+                edits[#edits + 1] = { kind = "setText", index = entry.event.index, msg = msg }
+                report.kept = report.kept + 1
+            else
+                edits[#edits + 1] = { kind = "delText", index = entry.event.index }
+            end
+            report.stripped = report.stripped + 1
+        end
+    end
+
+    return edits, report
+end
+
+--------------------------------------------------------------------------------
+-- Committing
+--------------------------------------------------------------------------------
+
+-- Deletions highest index first, so the indices of the ones still to go do not move.
+-- Rewrites before them, additions after, because an addition renumbers everything.
+function export.commit(take, edits)
+    if not take or #(edits or {}) == 0 then return false end
+
+    for _, edit in ipairs(edits) do
+        if edit.kind == "setText" then
+            reaper.MIDI_SetTextSysexEvt(take, edit.index, nil, nil, nil, nil, edit.msg, true)
+        end
+    end
+
+    local deletions = {}
+    for _, edit in ipairs(edits) do
+        if edit.kind == "delText" then deletions[#deletions + 1] = edit.index end
+    end
+    table.sort(deletions, function(a, b) return a > b end)
+    for _, index in ipairs(deletions) do
+        reaper.MIDI_DeleteTextSysexEvt(take, index)
+    end
+
+    for _, edit in ipairs(edits) do
+        if edit.kind == "addText" then
+            reaper.MIDI_InsertTextSysexEvt(take, false, false, edit.ppq, 15, edit.msg)
+        end
+    end
+
+    reaper.MIDI_Sort(take)
+    return true
+end
+
+--------------------------------------------------------------------------------
+-- Driving it from a menu
+--------------------------------------------------------------------------------
+
+-- What a conversion needs to know about the track's script.
+--
+-- `read` is readArticulationScript, passed in rather than reached for: it is a global in the
+-- surfaces, and a module that reached for a global could not be tested without one.
+--
+--   notation   the grid, off layerInfo, where the map carries one
+--   layers     the script's layers, each with what it holds
+--   layerInfo  the arrangement, for working out which layers are on show
+--   standing   what each slider is on, for the layers nothing in the score names
+--
+-- The map's own settings go on afterwards, by the caller: `read` assigns them to a global as
+-- it reads, so there is nothing to collect here that would not be a frame out of date.
+function export.contextFor(track, read)
+    if not track or not read then return nil, "No track." end
+
+    local _, triggerTableLayers, _, artSliders, _, _, layerInfo = read(track)
+    if not triggerTableLayers or #triggerTableLayers == 0 then
+        return nil, "No articulation script on this track."
+    end
+
+    local layers = {}
+    for number = 1, #triggerTableLayers do
+        if triggerTableLayers[number] then
+            layers[#layers + 1] = { number = number,
+                                    articulations = triggerTableLayers[number] }
+        end
+    end
+
+    local notation = (layerInfo and layerInfo.notation) or {}
+
+    -- The sliders as they stand. A layer the score says nothing about keeps what it is on,
+    -- which is the additive rule the whole grid is built on.
+    local standing = {}
+    for i, slider in ipairs(artSliders or {}) do
+        local number = slider.layer or i
+        if slider.fxNumber then
+            local idx = reaper.TrackFX_GetParam(track, slider.fxNumber, slider.param)
+            standing[number] = math.floor(idx) + 1
+        end
+    end
+
+    return { notation = notation, layers = layers, layerInfo = layerInfo,
+             standing = standing, artSliders = artSliders }
+end
+
+-- The takes a conversion is about: every selected item's, or the MIDI editor's where no item
+-- is selected. Within a take it is the selected notes where there are any and every note
+-- where there are none, which is what `selectedOnly` comes back as per take.
+function export.takes(midiEditor)
+    local out, seen = {}, {}
+
+    local function add(take)
+        if take and reaper.TakeIsMIDI(take) and not seen[tostring(take)] then
+            seen[tostring(take)] = true
+            out[#out + 1] = take
+        end
+    end
+
+    for i = 0, reaper.CountSelectedMediaItems(0) - 1 do
+        add(reaper.GetActiveTake(reaper.GetSelectedMediaItem(0, i)))
+    end
+    if #out == 0 and midiEditor then
+        add(reaper.MIDIEditor_GetTake(midiEditor))
+    end
+    return out
+end
+
+-- The three, by name, over a list of takes, as one undo point.
+--
+-- Answers with a merged report and the number of takes something happened in, so a caller
+-- can say what it did without knowing how any of it works.
+local PLANNERS = {
+    toNotation = function(take, ctx, selectedOnly)
+        return export.planToNotation(take, ctx, selectedOnly)
+    end,
+    toText = function(take, ctx, selectedOnly)
+        return export.planToText(take, ctx, selectedOnly)
+    end,
+    strip = function(take, _, selectedOnly)
+        return export.planStrip(take, selectedOnly)
+    end,
+    -- Not a conversion between the two texts at all, but it belongs on the same menu and
+    -- wants the same undo block and the same per-take walk, so it is driven from here.
+    -- Loaded when asked for, because it is no use to a caller doing anything else.
+    dynamics = function(take, ctx)
+        local ok, fromMidi = pcall(require, "dynamics_from_midi")
+        if not ok then return {}, { markings = 0 } end
+        return fromMidi.plan(take, ctx and ctx.instrumentSettings)
+    end,
+    removeDynamics = function(take)
+        local ok, fromMidi = pcall(require, "dynamics_from_midi")
+        if not ok then return {}, { removed = 0 } end
+        return fromMidi.planRemove(take)
+    end,
+}
+
+export.UNDO = {
+    toNotation = "Articulation text to notation",
+    toText     = "Notation to articulation text",
+    strip      = "Strip articulation text",
+    dynamics   = "Generate dynamic markings",
+    removeDynamics = "Remove dynamic markings",
+}
+
+function export.run(what, ctx, takes)
+    local planner = PLANNERS[what]
+    if not planner then return nil, "Nothing to do." end
+
+    local merged = { converted = 0, skipped = 0, stripped = 0, kept = 0, staff = 0,
+                     markings = 0, gradual = 0, points = 0, removed = 0,
+                     uncovered = {}, noWord = {}, unplaced = {}, overruled = {}, takes = 0 }
+
+    local function gather(into, from, key)
+        for _, entry in ipairs(from or {}) do
+            local name = key and key(entry) or tostring(entry)
+            if not into.seen then into.seen = {} end
+            if not into.seen[name] then
+                into.seen[name] = true
+                into[#into + 1] = entry
+            end
+        end
+    end
+
+    reaper.Undo_BeginBlock()
+    for _, take in ipairs(takes or {}) do
+        local selectedOnly = export.anySelected(take)
+        local edits, report = planner(take, ctx, selectedOnly)
+        if export.commit(take, edits) then
+            merged.takes = merged.takes + 1
+            pcall(mirror.mirror_notation_to_unique_text_events, take)
+        end
+        for _, field in ipairs({ "converted", "skipped", "stripped", "kept", "staff",
+                                 "markings", "gradual", "points", "removed" }) do
+            merged[field] = merged[field] + (report[field] or 0)
+        end
+        -- Which lane the dynamics were read from, and whether the map had numbers of its
+        -- own. Not summed: they are the same answer for every take of one track.
+        merged.from = merged.from or report.from
+        if report.standard ~= nil then merged.standard = report.standard end
+        gather(merged.uncovered, report.uncovered,
+            function(entry) return entry.layer .. "\0" .. entry.title end)
+        gather(merged.noWord, report.noWord)
+        gather(merged.unplaced, report.unplaced)
+        gather(merged.overruled, report.overruled,
+            function(entry) return entry.layer .. "\0" .. entry.kept .. "\0" .. entry.over end)
+    end
+    reaper.Undo_EndBlock(export.UNDO[what] or "Notation", -1)
+
+    for _, list in ipairs({ merged.uncovered, merged.noWord, merged.unplaced, merged.overruled }) do
+        list.seen = nil
+    end
+    return merged
+end
+
+-- The report as one line of plain words, for a menu that has just run one.
+function export.summary(what, report, layerName)
+    if not report then return "" end
+    local said = {}
+
+    if what == "removeDynamics" then
+        said[#said + 1] = report.removed == 0 and "no dynamic markings to remove"
+            or (report.removed ..
+                (report.removed == 1 and " dynamic marking" or " dynamic markings") ..
+                " removed")
+    elseif what == "dynamics" then
+        if report.markings == 0 then
+            said[#said + 1] = report.from
+                and "nothing to read -- the lane is flat or too short"
+                or "no CC lane and no notes to read"
+        else
+            said[#said + 1] = report.markings ..
+                (report.markings == 1 and " marking" or " markings") ..
+                " from " .. tostring(report.from)
+            if report.gradual > 0 then
+                said[#said + 1] = report.gradual ..
+                    (report.gradual == 1 and " hairpin" or " hairpins")
+            end
+            if report.standard then
+                said[#said + 1] = "read with the standard dynamics, since this map sets none"
+            end
+        end
+    elseif what == "strip" then
+        said[#said + 1] = report.stripped .. (report.stripped == 1 and " note" or " notes")
+            .. " stripped"
+    else
+        said[#said + 1] = report.converted .. (report.converted == 1 and " note" or " notes")
+            .. " converted"
+        if report.skipped > 0 then
+            said[#said + 1] = report.skipped .. " left alone"
+        end
+        if report.staff > 0 then
+            said[#said + 1] = report.staff .. " staff " .. (report.staff == 1 and "text" or "texts")
+        end
+    end
+
+    for _, miss in ipairs(report.uncovered or {}) do
+        said[#said + 1] = "no marking for " .. (layerName and layerName(miss.layer) or ("layer " .. miss.layer))
+            .. " on " .. miss.title
+    end
+    for _, marking in ipairs(report.noWord or {}) do
+        said[#said + 1] = marking .. " has no word REAPER writes"
+    end
+    for _, part in ipairs(report.unplaced or {}) do
+        said[#said + 1] = "'" .. part .. "' is in no layer of this script"
+    end
+    for _, clash in ipairs(report.overruled or {}) do
+        said[#said + 1] = clash.kept .. " beat " .. clash.over
+    end
+
+    return table.concat(said, ", ") .. "."
+end
+
+return export
