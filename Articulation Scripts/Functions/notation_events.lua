@@ -219,15 +219,23 @@ local function notationConverting(midi_editor)
         -- inline is the only way to reach it. Selected items still come first.
         local takes = notation_convert.takes(midi_editor, take)
         if #takes == 0 then
-            lastConversion = { what = what, said = "Nothing selected and no take open." }
+            lastConversion = { what = what, said = (notation_convert.UNDO[what] or "Notation")
+                .. ": nothing selected and no take open." }
             return
         end
         local report = notation_convert.run(what, ctxForTrack, takes)
         lastConversion = { what = what,
-                           said = notation_convert.summary(what, report, layerName) }
+                           said = (notation_convert.UNDO[what] or "Notation") .. ": " ..
+                               notation_convert.summary(what, report, layerName) }
     end
 
-    if reaper.ImGui_Selectable(ctx, "Articulation text to notation", false) then
+    -- NoAutoClosePopups on every one of these: a conversion answers with a line saying
+    -- what it did, and that line is drawn at the bottom of this very menu. A Selectable
+    -- closes its popup by default, so without the flag the answer was written to a menu
+    -- that had already gone -- the person saw a menu shut and nothing else, whether it
+    -- had converted fifty notes or found nothing to work on.
+    if reaper.ImGui_Selectable(ctx, "Articulation text to notation", false,
+            reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
         convert("toNotation")
     end
     setToolTipFunc("Reads each note's articulation name and marks the score with whatever\n" ..
@@ -239,7 +247,8 @@ local function notationConverting(midi_editor)
         "are none. Selected items first, then the open editor's take, then the\n" ..
         "take being focused -- an item opened inline needs no editor.")
 
-    if reaper.ImGui_Selectable(ctx, "Notation to articulation text", false) then
+    if reaper.ImGui_Selectable(ctx, "Notation to articulation text", false,
+            reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
         convert("toText")
     end
     setToolTipFunc("Reads the markings on each note -- and whatever staff state is standing\n" ..
@@ -248,7 +257,8 @@ local function notationConverting(midi_editor)
         "A layer no marking names keeps what its slider is on, which is what\n" ..
         "makes the grid additive.")
 
-    if reaper.ImGui_Selectable(ctx, "Strip all articulation text", false) then
+    if reaper.ImGui_Selectable(ctx, "Strip all articulation text", false,
+            reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
         convert("strip")
     end
     setToolTipFunc("Takes the articulation text off and leaves the markings and the\n" ..
@@ -257,7 +267,8 @@ local function notationConverting(midi_editor)
 
     reaper.ImGui_Separator(ctx)
 
-    if reaper.ImGui_Selectable(ctx, "Generate dynamic markings from MIDI", false) then
+    if reaper.ImGui_Selectable(ctx, "Generate dynamic markings from MIDI", false,
+            reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
         convert("dynamics")
     end
     setToolTipFunc("Reads the CC1 lane -- or whichever lane the map's Dynamics tab names,\n" ..
@@ -268,7 +279,8 @@ local function notationConverting(midi_editor)
         "the ones the Dorico importer has always used. The dynamics already in the\n" ..
         "take are replaced, so running it twice gives one set.")
 
-    if reaper.ImGui_Selectable(ctx, "Remove dynamic markings", false) then
+    if reaper.ImGui_Selectable(ctx, "Remove dynamic markings", false,
+            reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
         convert("removeDynamics")
     end
     setToolTipFunc("Takes the dynamic markings off and leaves everything else.\n\n" ..
