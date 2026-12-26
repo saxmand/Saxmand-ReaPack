@@ -547,7 +547,13 @@ function export.planToText(take, ctx, selectedOnly)
         -- score says nothing, which is exactly what the Default row is. So it is converted
         -- too wherever the grid has one -- and skipped only where there is neither a marking
         -- nor a default, since then there is nothing to name it from.
-        if #markings == 0 and not notation_grid.hasDefault(ctx.notation) then
+        -- ...and a note already carrying a name, with nothing on it to read, keeps it.
+        -- The Default row is for a score that says nothing about a note, not for undoing a
+        -- name that is already there. Since the markings now come off as they are read,
+        -- without this a second run over the same take would find no markings anywhere and
+        -- put every note it had just named back to the default.
+        local named = entry.note and notation_text.articulationTextOn(entry.note)
+        if #markings == 0 and (named or not notation_grid.hasDefault(ctx.notation)) then
             report.skipped = report.skipped + 1
         else
             local selected, overruled =
@@ -562,9 +568,15 @@ function export.planToText(take, ctx, selectedOnly)
 
             local name = export.nameFor(ctx.layers, selected, ctx.standing, ctx.layerInfo)
 
+            -- The markings go with the reading. What they said is now in the name, and a
+            -- note carrying both says it twice -- drawn twice above the staff, and read
+            -- twice by anything that looks at the take afterwards. The engraving stays:
+            -- stems, beams, noteheads and voices are what a part is read from.
             local fields = {}
             for _, field in ipairs(entry.note and entry.note.fields or {}) do
-                if field.k ~= "text" then fields[#fields + 1] = field end
+                if field.k ~= "text" and not notation_text.isMarkingKey(field.k) then
+                    fields[#fields + 1] = field
+                end
             end
             if name ~= "" then fields[#fields + 1] = { k = "text", a = { name } } end
 
@@ -649,6 +661,56 @@ function export.planStrip(take, selectedOnly)
     return edits, report
 end
 
+-- The score's markings come off; this package's name and the engraving stay.
+--
+-- The other half of stripping. A take converted to articulation text has no use for the
+-- markings it was read from, and a take going out to a sampler has no use for them at all
+-- -- but a stem or a beam somebody set by hand is not notation text and does not go.
+function export.planStripNotation(take, selectedOnly)
+    local edits = {}
+    local report = { stripped = 0, kept = 0 }
+
+    for _, entry in ipairs(export.notesOf(take, selectedOnly)) do
+        if entry.note and #notation_text.markingsOn(entry.note) > 0 then
+            local fields = {}
+            for _, field in ipairs(entry.note.fields) do
+                if not notation_text.isMarkingKey(field.k) then fields[#fields + 1] = field end
+            end
+            local msg = notation_text.buildNote(entry.chan, entry.pitch, fields)
+            if msg then
+                edits[#edits + 1] = { kind = "setText", index = entry.event.index, msg = msg,
+                                      ppq = entry.event.ppq, type = entry.event.kind or 15 }
+                report.kept = report.kept + 1
+            else
+                edits[#edits + 1] = { kind = "delText", index = entry.event.index }
+            end
+            report.stripped = report.stripped + 1
+        end
+    end
+
+    return edits, report
+end
+
+-- Everything REAPER wrote on the note, engraving and all.
+--
+-- This is REAPER's own "Remove all notation for selected notes" done here instead, because
+-- REAPER's needs a MIDI editor open and only ever means the selected notes. This one works
+-- wherever a take can be reached -- a selected item, an inline editor, the arrange view --
+-- and where no note is selected it means all of them, as everything else on this menu does.
+function export.planRemoveNotation(take, selectedOnly)
+    local edits = {}
+    local report = { stripped = 0, kept = 0 }
+
+    for _, entry in ipairs(export.notesOf(take, selectedOnly)) do
+        if entry.event then
+            edits[#edits + 1] = { kind = "delText", index = entry.event.index }
+            report.stripped = report.stripped + 1
+        end
+    end
+
+    return edits, report
+end
+
 --------------------------------------------------------------------------------
 -- Committing
 --------------------------------------------------------------------------------
@@ -674,9 +736,16 @@ function export.commit(take, edits)
         end
     end
 
-    local deletions = {}
+    -- Two notes of the same pitch at the same tick -- a double entry, or a paste on top of
+    -- itself -- are paired with one and the same event, so each of them asks for that event
+    -- to go. Deleting an index twice takes out whatever moved into its place, which belongs
+    -- to another note entirely, so an index is deleted once however many notes asked.
+    local deletions, asked = {}, {}
     for _, edit in ipairs(edits) do
-        if edit.kind == "delText" then deletions[#deletions + 1] = edit.index end
+        if edit.kind == "delText" and not asked[edit.index] then
+            asked[edit.index] = true
+            deletions[#deletions + 1] = edit.index
+        end
     end
     table.sort(deletions, function(a, b) return a > b end)
     for _, index in ipairs(deletions) do
@@ -790,6 +859,12 @@ local PLANNERS = {
     strip = function(take, _, selectedOnly)
         return export.planStrip(take, selectedOnly)
     end,
+    stripNotation = function(take, _, selectedOnly)
+        return export.planStripNotation(take, selectedOnly)
+    end,
+    removeNotation = function(take, _, selectedOnly)
+        return export.planRemoveNotation(take, selectedOnly)
+    end,
     -- Not a conversion between the two texts at all, but it belongs on the same menu and
     -- wants the same undo block and the same per-take walk, so it is driven from here.
     -- Loaded when asked for, because it is no use to a caller doing anything else.
@@ -809,6 +884,8 @@ export.UNDO = {
     toNotation = "Articulation text to notation",
     toText     = "Notation to articulation text",
     strip      = "Strip articulation text",
+    stripNotation = "Strip notation text",
+    removeNotation = "Remove all notation",
     dynamics   = "Generate dynamic markings",
     removeDynamics = "Remove dynamic markings",
 }
@@ -907,9 +984,13 @@ function export.summary(what, report, layerName)
                 said[#said + 1] = "read with the standard dynamics, since this map sets none"
             end
         end
-    elseif what == "strip" then
+    elseif what == "strip" or what == "stripNotation" then
         said[#said + 1] = report.stripped .. (report.stripped == 1 and " note" or " notes")
             .. " stripped"
+    elseif what == "removeNotation" then
+        said[#said + 1] = report.stripped == 0 and "no notation to remove"
+            or (report.stripped .. (report.stripped == 1 and " note" or " notes")
+                .. " cleared of notation")
     else
         said[#said + 1] = report.converted .. (report.converted == 1 and " note" or " notes")
             .. " converted"

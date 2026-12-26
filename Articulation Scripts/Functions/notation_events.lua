@@ -266,7 +266,9 @@ local function notationConverting(midi_editor)
         "over it -- and writes the articulation name the Notation grid resolves\n" ..
         "them to, exactly as the generated script would.\n\n" ..
         "A layer no marking names keeps what its slider is on, which is what\n" ..
-        "makes the grid additive.")
+        "makes the grid additive.\n\n" ..
+        "The markings come off as they are read: what they said is in the name\n" ..
+        "now, and a note carrying both says it twice. The engraving stays.")
 
     if reaper.ImGui_Selectable(ctx, "Strip all articulation text", false,
             reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
@@ -275,6 +277,28 @@ local function notationConverting(midi_editor)
     setToolTipFunc("Takes the articulation text off and leaves the markings and the\n" ..
         "engraving. For a take on its way out to a score or MusicXML, where a\n" ..
         "name drawn above the staff is not what anybody wants in a part.")
+
+    if reaper.ImGui_Selectable(ctx, "Strip all notation text", false,
+            reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
+        convert("stripNotation")
+    end
+    setToolTipFunc("The other way round: takes the score's markings off -- the\n" ..
+        "articulations, the ornaments, the slurs -- and leaves the articulation\n" ..
+        "text and the engraving.\n\n" ..
+        "Stems, beams, noteheads and voices are not notation text and stay. For\n" ..
+        "everything, including those, use Remove all notation.")
+
+    reaper.ImGui_Separator(ctx)
+
+    if reaper.ImGui_Selectable(ctx, "Remove all notation", false,
+            reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
+        convert("removeNotation")
+    end
+    setToolTipFunc("Takes every notation event off the notes: the markings, the\n" ..
+        "engraving and any articulation text with them.\n\n" ..
+        "REAPER has an action of its own for this, but it needs a MIDI editor\n" ..
+        "open and only ever means the selected notes. This one works wherever a\n" ..
+        "take can be reached, and where no note is selected it means all of them.")
 
     reaper.ImGui_Separator(ctx)
 
@@ -375,13 +399,11 @@ function export.options()
         -- editor, because there is nothing to send the command to without one. Where there
         -- is neither an editor nor a converter there is nothing to put on the menu, so it
         -- is not offered rather than offered empty.
-        if (midi_editor or notation_convert) and reaper.ImGui_BeginMenu(ctx, "Notation") then
-            if midi_editor then
-                if reaper.ImGui_Selectable(ctx, "Remove all notation for selected notes", false) then
-                    reaper.MIDIEditor_OnCommand(midi_editor, 41298) --Notation: Remove all notation for selected notes
-                end
-            end
-
+        -- Nothing on here asks for a MIDI editor any more. REAPER's own remove-all did --
+        -- there is nothing to send MIDIEditor_OnCommand to without one -- and it has been
+        -- replaced with one of this package's own, which works from a selected item or an
+        -- inline editor as the rest of the menu does.
+        if notation_convert and reaper.ImGui_BeginMenu(ctx, "Notation") then
             notationConverting(midi_editor)
 
             reaper.ImGui_EndMenu(ctx)

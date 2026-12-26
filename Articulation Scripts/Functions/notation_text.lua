@@ -315,6 +315,19 @@ end
 --
 -- A slur is a `phrase` field and every note under it has one -- begin, continue and end
 -- alike -- so each of them reads as Slur, which is what the grid means by a span.
+-- The keys a score marking arrives under, and nothing else.
+--
+-- This is what makes a field "notation text" rather than engraving. A stem, a beam, a
+-- notehead, a voice, a display length -- somebody set those by hand for a part to be read
+-- from, and nothing here has any business touching them. markingsOn below reads exactly
+-- these three, so the two have to agree: a key added there and not here would be read as a
+-- marking and left behind by everything that takes markings off.
+export.MARKING_KEYS = { articulation = true, ornament = true, phrase = true }
+
+function export.isMarkingKey(key)
+    return key ~= nil and export.MARKING_KEYS[key] == true
+end
+
 function export.markingsOn(note)
     local out = {}
     for _, f in ipairs(note and note.fields or {}) do
