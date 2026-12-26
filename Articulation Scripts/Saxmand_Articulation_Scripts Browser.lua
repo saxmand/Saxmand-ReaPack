@@ -18,6 +18,7 @@ end
 package.path = package.path .. ";" .. scriptPathSubfolder .. "?.lua"
 package.path = package.path .. ";" .. scriptPathSubfolder .. "Helpers" .. seperator .. "?.lua"
 
+if not require("dependencies").main() then return end
 
 local ctx = reaper.ImGui_CreateContext('Articulation_Script_Browser')
 -- The icons are hung on the context, or ReaImGui lets go of them on a frame that

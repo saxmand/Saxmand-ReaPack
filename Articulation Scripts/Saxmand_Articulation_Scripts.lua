@@ -1,9 +1,12 @@
 -- @description Articulation Scripts
 -- @author Saxmand
 -- @package Articulation Scripts
--- @version 1.9.0
+-- @version 1.9.1
 -- @about
 --   A complete system for the MOST advanced articulation system
+--
+--   Needs three extensions installed: ReaImGui and js_ReaScriptAPI, both from the
+--   ReaTeam Extensions repository, and the SWS/S&M extension from sws-extension.org.
 -- @provides
 --   articulation_scripts_library.txt
 --   Functions/*.lua
@@ -25,31 +28,15 @@
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Popup List Overview Surface.lua
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Converter.lua
 -- @changelog
---   Added
---   + Inline MIDI editor. A take edited inside the arrange view is now a focus of its own,
---     shown as Inline, and an articulation chosen on any surface lands on the notes
---     selected in it exactly as it does in the editor window -- one inline editor at a
---     time. The focus is taken by CLICKING in the editor rather than by the mouse passing
---     over it, and held until something else takes it: a click elsewhere in the arrange,
---     on the track panel or in the mixer, the editor window being opened, the inline
---     editor being closed, or the track or item being changed by a shortcut. Clicking one
---     of this package's own windows leaves it alone, so choosing an articulation on the
---     List Overview is not a change of what it is being chosen for. Needs SWS, which is
---     the only thing that can see an inline editor at all; without it the editor reads as
---     the item it is drawn in, the way it did before.
---   + Razor areas. Draw one across the arrange with the razor tool and it becomes a focus
---     of its own, shown as Razor: the articulation you choose is written on the notes that
---     START inside the area, in every item the areas reach, so a note whose tail runs into
---     the area is left as it was. The focus goes to the first item inside the area, or to
---     the first track it is drawn on where the areas reach no MIDI. Areas drawn on
---     envelope lanes are about that envelope's points and are left out.
---   + "Razor sets articulations on all notes in items" in Options, off to begin with. With
---     it on, the area only picks which items are meant and every note in those items is
---     set.
---   + Where the focus is now shows on the web surface as well, in grey in the top right --
---     [Track], [Item], [Editor], [Inline] or [Razor] -- and the script name beside it
---     gives up the centre and crops rather than running underneath it.
---   Fixed
---   + Drawing delay lines on the piano roll asked SWS for a take's GUID, which REAPER
---     answers itself. A feature that has nothing to do with SWS no longer needs it
---     installed.
+--   Changed
+--   + SWS/S&M is now asked for by name when a window opens, alongside ReaImGui and
+--     js_ReaScriptAPI. It has been needed for a while -- the Creator's copy and paste, the
+--     inline MIDI editor's focus, the reading of an instrument's plugin name and the
+--     FX-window float bit that is put back after a marker is added are all SWS and nothing
+--     else answers them -- but a missing one showed up as a Lua error in the middle of
+--     whichever feature asked first. Now it is one message box with a link, before
+--     anything is drawn. An SWS that IS installed but is older than one of those functions
+--     is told apart from one that is not installed at all, and the box names the function
+--     and the version you have, since an update is a different fix from an install.
+--   + The Scripts Browser checks the extensions before it opens its window, the way the
+--     Creator and the Background Server already did.
