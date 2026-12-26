@@ -158,6 +158,105 @@ local function instrumentXOptions(linked, instrumentX)
     setToolTipFunc("The link's own menu: which track it is linked to, the offset,\nwhat new notes get, and the lanes that are mirrored.")
 end
 
+-- Converting between the score's notation and this package's own articulation text.
+--
+-- Loaded through pcall because notation_convert and the grid it reads are not shipped yet:
+-- where they are missing the submenu is simply the one entry it always had, rather than a
+-- script that will not start. The same way export.lua asks for the grid.
+local okConvert, notation_convert = pcall(require, "notation_convert")
+if not okConvert then notation_convert = nil end
+
+-- Asked for a layer's name. The server has this as a global too, but a module that stands
+-- on a global stops working the moment anything else loads it.
+local dynamic_layers = require("dynamic_layers")
+
+-- What the last conversion did, shown under the buttons until the menu closes. A conversion
+-- that writes nothing is the commonest outcome on a map whose grid is still empty, and a
+-- menu that said nothing at all about it looks broken.
+local lastConversion = nil
+
+local function notationConverting(midi_editor)
+    if not notation_convert then return end
+
+    reaper.ImGui_Separator(ctx)
+
+    local ctxForTrack, why = notation_convert.contextFor(track, readArticulationScript)
+    if not ctxForTrack then
+        reaper.ImGui_TextColored(ctx, 0x888888FF, why or "No articulation script.")
+        return
+    end
+
+    -- The map's own settings, which is where its dynamics live. Set AFTER contextFor rather
+    -- than handed to it: readArticulationScript assigns this global as it reads, so passing
+    -- it as an argument would pass whatever the previous track left -- the argument is
+    -- evaluated before the read that refreshes it.
+    ctxForTrack.instrumentSettings = instrumentSettings
+
+    -- A name for a layer, so a report can say "no marking for Dynamics on Soft" rather than
+    -- naming a number the person never sees anywhere else.
+    local function layerName(number)
+        return dynamic_layers.storedName(ctxForTrack.layerInfo, number)
+    end
+
+    local function convert(what)
+        local takes = notation_convert.takes(midi_editor)
+        if #takes == 0 then
+            lastConversion = { what = what, said = "Nothing selected and no take open." }
+            return
+        end
+        local report = notation_convert.run(what, ctxForTrack, takes)
+        lastConversion = { what = what,
+                           said = notation_convert.summary(what, report, layerName) }
+    end
+
+    if reaper.ImGui_Selectable(ctx, "Articulation text to notation", false) then
+        convert("toNotation")
+    end
+    setToolTipFunc("Reads each note's articulation name and marks the score with whatever\n" ..
+        "the Notation grid says would ask for it -- a staccato, a marcato, a pizz.\n" ..
+        "on the staff.\n\n" ..
+        "The articulation text STAYS. A map always has articulations the grid has\n" ..
+        "no marking for, so look at what came out before stripping it.\n\n" ..
+        "Selected notes where there are any, every note in the take where there\n" ..
+        "are none. Selected items, or the open editor's take.")
+
+    if reaper.ImGui_Selectable(ctx, "Notation to articulation text", false) then
+        convert("toText")
+    end
+    setToolTipFunc("Reads the markings on each note -- and whatever staff state is standing\n" ..
+        "over it -- and writes the articulation name the Notation grid resolves\n" ..
+        "them to, exactly as the generated script would.\n\n" ..
+        "A layer no marking names keeps what its slider is on, which is what\n" ..
+        "makes the grid additive.")
+
+    if reaper.ImGui_Selectable(ctx, "Strip all articulation text", false) then
+        convert("strip")
+    end
+    setToolTipFunc("Takes the articulation text off and leaves the markings and the\n" ..
+        "engraving. For a take on its way out to a score or MusicXML, where a\n" ..
+        "name drawn above the staff is not what anybody wants in a part.")
+
+    reaper.ImGui_Separator(ctx)
+
+    if reaper.ImGui_Selectable(ctx, "Generate dynamic markings from MIDI", false) then
+        convert("dynamics")
+    end
+    setToolTipFunc("Reads the CC1 lane -- or whichever lane the map's Dynamics tab names,\n" ..
+        "or the note velocities where there is no lane -- and writes the dynamic\n" ..
+        "markings it holds: f, mp, a crescendo with a length, and so on.\n\n" ..
+        "A step is a new dynamic; a slow move is a hairpin; a wobble is neither.\n\n" ..
+        "A map that sets no dynamics is read with the standard numbers, which are\n" ..
+        "the ones the Dorico importer has always used. The dynamics already in the\n" ..
+        "take are replaced, so running it twice gives one set.")
+
+    if lastConversion then
+        reaper.ImGui_Spacing(ctx)
+        reaper.ImGui_PushTextWrapPos(ctx, reaper.ImGui_GetCursorPosX(ctx) + 340)
+        reaper.ImGui_TextColored(ctx, 0x999999FF, lastConversion.said)
+        reaper.ImGui_PopTextWrapPos(ctx)
+    end
+end
+
 function export.options()
     if reaper.ImGui_BeginMenu(ctx, "Options") then
         menuOpen = true
@@ -210,11 +309,13 @@ function export.options()
             end
         
         
-            if reaper.ImGui_BeginMenu(ctx, "Notation") then   
+            if reaper.ImGui_BeginMenu(ctx, "Notation") then
                 if reaper.ImGui_Selectable(ctx, "Remove all notation for selected notes", false) then
-                    reaper.MIDIEditor_OnCommand(midi_editor, 41298) --Notation: Remove all notation for selected notes 
+                    reaper.MIDIEditor_OnCommand(midi_editor, 41298) --Notation: Remove all notation for selected notes
                 end
-                
+
+                notationConverting(midi_editor)
+
                 reaper.ImGui_EndMenu(ctx)
             end
         else

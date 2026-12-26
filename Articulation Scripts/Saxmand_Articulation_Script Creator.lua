@@ -127,6 +127,239 @@ do
     notation_grid = loaded and module or nil
 end
 
+-- The instrument's dynamics, which is the Notation tab's other half. Read the same guarded
+-- way and for the same reason.
+local notation_dynamics
+do
+    local loaded, module = pcall(require, "notation_dynamics")
+    notation_dynamics = loaded and module or nil
+end
+
+-- What the map says its dynamics are: nine levels down the side, and a column per thing that
+-- carries them -- the note's velocity, and a CC per lane the library listens to.
+--
+-- A score says "mf"; MIDI says a number. This is the table between the two, and it is read
+-- in both directions: importing a score writes the numbers into the lanes, and generating
+-- markings from a part reads them back out. Which is why the numbers are set per level rather
+-- than worked out from a curve -- CC1=64 is mf on one library and mp on the next, and only
+-- the person with the library in front of them knows which.
+--
+-- Everything about what a level IS, and what a row covers, is in notation_dynamics. This
+-- draws it.
+--
+-- Nothing here is undoable, by the same rule as the grid next door: the Creator's undo
+-- carries the rows and the mapping, and instrumentSettings has never been part of it.
+-- Committing a snapshot here would push an entry that restores neither, and cmd+Z would then
+-- quietly undo whatever row edit came before instead.
+local addDynamicCC = 11
+local function notationDynamicsPanel()
+    if not notation_dynamics then
+        reaper.ImGui_TextColored(ctx, colorGrey,
+            "notation_dynamics.lua is missing, so the dynamics cannot be drawn.")
+        return
+    end
+
+    local isSet = notation_dynamics.isSet(instrumentSettings)
+    local dynamics = notation_dynamics.of(instrumentSettings)
+
+    -- Anything typed in here is the map saying something of its own, so the standard table
+    -- stops being what it is read by. Taken on the first change rather than on opening the
+    -- tab, so looking is not editing.
+    local function mine()
+        if not isSet then
+            instrumentSettings = instrumentSettings or {}
+            instrumentSettings.dynamics = dynamics
+            dynamics.standard = nil
+            isSet = true
+        end
+        return dynamics
+    end
+
+    reaper.ImGui_TextColored(ctx, colorGrey, isSet
+        and "What this instrument plays at each dynamic."
+        or "Nothing set -- these are the standard numbers, and changing any of them makes them this map's own.")
+    if reaper.ImGui_IsItemHovered(ctx) then
+        setToolTipFunc(
+            "Used two ways.\n\n" ..
+            "Importing a score: a dynamic marking becomes these numbers in the lanes.\n\n" ..
+            "Going the other way: a part that was played is read back as dynamic markings, " ..
+            "so a CC1 lane turns into f, mp, a crescendo with a length, and so on.\n\n" ..
+            "A map that says nothing is read with the standard numbers -- the ones the " ..
+            "Dorico importer has always used -- so this works on a script that has never been here.")
+    end
+
+    local rows = notation_dynamics.rowsOf(dynamics)
+    if #rows == 0 then
+        reaper.ImGui_TextColored(ctx, colorGrey, "No rows.")
+        return
+    end
+
+    reaper.ImGui_Spacing(ctx)
+
+    --------------------------------------------------------------------
+    -- The grid: a level a line, a row a column
+    --------------------------------------------------------------------
+    local tableFlags = reaper.ImGui_TableFlags_Borders()
+        | reaper.ImGui_TableFlags_RowBg()
+        | reaper.ImGui_TableFlags_SizingFixedFit()
+    if reaper.ImGui_BeginTable(ctx, "notationDynamicsGrid", 1 + #rows, tableFlags) then
+        reaper.ImGui_TableSetupColumn(ctx, "Dynamic", reaper.ImGui_TableColumnFlags_WidthFixed(), 110)
+        for _, row in ipairs(rows) do
+            reaper.ImGui_TableSetupColumn(ctx, notation_dynamics.rowLabel(row),
+                reaper.ImGui_TableColumnFlags_WidthFixed(), 80)
+        end
+        reaper.ImGui_TableHeadersRow(ctx)
+
+        for _, level in ipairs(notation_dynamics.LEVELS) do
+            reaper.ImGui_TableNextRow(ctx)
+            reaper.ImGui_TableNextColumn(ctx)
+
+            -- Which dynamics the instrument actually has. A library sampled in three layers
+            -- has three, and offering a score nine of them means six that play the same
+            -- samples.
+            local on = notation_dynamics.isEnabled(dynamics, level)
+            if reaper.ImGui_Checkbox(ctx, notation_dynamics.LABELS[level] .. "##dyn" .. level, on) then
+                notation_dynamics.setEnabled(mine(), level, not on)
+            end
+            if reaper.ImGui_IsItemHovered(ctx) then
+                setToolTipFunc(level == "n"
+                    and "Niente -- nothing at all. Off unless the library has a silent layer:\na level that is on and shares its number with the one above\nis a level the score can never be given."
+                    or ("Whether this instrument has a " .. notation_dynamics.LABELS[level] ..
+                        ".\n\nOff means no score marking and no generated marking will ever\nname it, and no row carries a number for it."))
+            end
+
+            for rowIndex, row in ipairs(rows) do
+                reaper.ImGui_TableNextColumn(ctx)
+                if not on then
+                    reaper.ImGui_TextColored(ctx, colorGrey, "--")
+                elseif not notation_dynamics.rowCovers(dynamics, row, level) then
+                    -- Outside the row's span, which is how "CC11 only at the top" is said.
+                    reaper.ImGui_TextColored(ctx, colorGrey, ".")
+                    if reaper.ImGui_IsItemHovered(ctx) then
+                        setToolTipFunc(notation_dynamics.rowLabel(row) ..
+                            " says nothing about this dynamic -- it is outside its range.\nWiden the range under the table.")
+                    end
+                else
+                    local value = notation_dynamics.valueFor(dynamics, row, level) or 0
+                    reaper.ImGui_SetNextItemWidth(ctx, 70)
+                    local changed, newValue = reaper.ImGui_DragInt(ctx,
+                        "##dynValue" .. rowIndex .. level, value, 0.5, 0, 127)
+                    if changed then
+                        notation_dynamics.setValue(mine(), row, level, newValue)
+                    end
+                    if reaper.ImGui_IsItemHovered(ctx) then
+                        setToolTipFunc("What " .. notation_dynamics.rowLabel(row) .. " is at " ..
+                            notation_dynamics.LABELS[level] .. ".\n\nRead both ways: a score asking for " ..
+                            notation_dynamics.LABELS[level] .. " is written as this, and a lane\nsitting nearest this is read back as " ..
+                            notation_dynamics.LABELS[level] .. ".")
+                    end
+                end
+            end
+        end
+
+        reaper.ImGui_EndTable(ctx)
+    end
+
+    --------------------------------------------------------------------
+    -- What each row covers, and the numbers across it
+    --------------------------------------------------------------------
+    reaper.ImGui_Spacing(ctx)
+    reaper.ImGui_TextColored(ctx, colorGrey, "Range of each row")
+    if reaper.ImGui_IsItemHovered(ctx) then
+        setToolTipFunc(
+            "The part of the dynamic spectrum a row speaks about.\n\n" ..
+            "A CC1 recorded across every layer covers all of it. A CC11 that only\n" ..
+            "opens up at the loud end covers F to FFF, and says nothing below that.\n\n" ..
+            "Velocity is its own answer and the CC rows vote: where two CC rows\n" ..
+            "cover a level the louder reading wins, and velocity is only read\n" ..
+            "where no lane said anything.")
+    end
+
+    local levels = notation_dynamics.LEVELS
+    for rowIndex, row in ipairs(rows) do
+        reaper.ImGui_PushID(ctx, "dynRow" .. rowIndex)
+
+        reaper.ImGui_AlignTextToFramePadding(ctx)
+        reaper.ImGui_Text(ctx, notation_dynamics.rowLabel(row))
+        reaper.ImGui_SameLine(ctx, 110)
+
+        for _, which in ipairs({ "from", "to" }) do
+            reaper.ImGui_SetNextItemWidth(ctx, 70)
+            local at = row[which]
+            if reaper.ImGui_BeginCombo(ctx, "##" .. which,
+                notation_dynamics.LABELS[at] or tostring(at)) then
+                for _, level in ipairs(levels) do
+                    if reaper.ImGui_Selectable(ctx, notation_dynamics.LABELS[level],
+                        level == at) then
+                        mine()
+                        row[which] = level
+                    end
+                end
+                reaper.ImGui_EndCombo(ctx)
+            end
+            reaper.ImGui_SameLine(ctx)
+        end
+
+        if reaper.ImGui_Button(ctx, "Spread evenly") then
+            notation_dynamics.spread(mine(), row, 0, 127)
+        end
+        if reaper.ImGui_IsItemHovered(ctx) then
+            setToolTipFunc("Lays 0 to 127 evenly across the levels this row covers.\n\n" ..
+                "A starting point to type over, not an answer: an even spread is a guess\n" ..
+                "about the library, and the numbers are what you know and it does not.")
+        end
+
+        if row.kind ~= "velocity" then
+            reaper.ImGui_SameLine(ctx)
+            if reaper.ImGui_Button(ctx, "Remove") then
+                notation_dynamics.removeRow(mine(), row)
+            end
+        end
+
+        reaper.ImGui_PopID(ctx)
+    end
+
+    --------------------------------------------------------------------
+    -- Another lane
+    --------------------------------------------------------------------
+    reaper.ImGui_Spacing(ctx)
+    reaper.ImGui_SetNextItemWidth(ctx, 90)
+    local ccChanged, ccValue = reaper.ImGui_InputInt(ctx, "##addDynamicCC", addDynamicCC)
+    if ccChanged then
+        addDynamicCC = math.max(0, math.min(127, ccValue))
+    end
+    reaper.ImGui_SameLine(ctx)
+    if reaper.ImGui_Button(ctx, "Add CC row") then
+        -- Nil back means the map already has that CC. Two rows for one lane would be two
+        -- answers to one question with no way to tell them apart.
+        if not notation_dynamics.addCC(mine(), addDynamicCC) then
+            reaper.ImGui_OpenPopup(ctx, "dynamicCCAlready")
+        end
+    end
+    if reaper.ImGui_IsItemHovered(ctx) then
+        setToolTipFunc("Another lane the library listens to for dynamics.\n\n" ..
+            "CC1 is the usual one. CC11 beside it is the other common pair, and\n" ..
+            "giving it a range of only the top or the bottom is how a library that\n" ..
+            "uses it for the loud end alone is described.")
+    end
+    if reaper.ImGui_BeginPopup(ctx, "dynamicCCAlready") then
+        reaper.ImGui_Text(ctx, "CC" .. addDynamicCC .. " already has a row.")
+        reaper.ImGui_EndPopup(ctx)
+    end
+
+    if isSet then
+        reaper.ImGui_SameLine(ctx)
+        if reaper.ImGui_Button(ctx, "Back to standard") then
+            instrumentSettings.dynamics = nil
+        end
+        if reaper.ImGui_IsItemHovered(ctx) then
+            setToolTipFunc("Forgets this map's own numbers, so it is read with the standard\n" ..
+                "table again -- and stores nothing, so a map that has been in and out\n" ..
+                "of this tab is no bigger for it.")
+        end
+    end
+end
+
 local docking = require("imgui_docking")
 local get_articulation_scripts = require("get_articulation_scripts").get_articulation_scripts
 
@@ -9502,280 +9735,296 @@ end
                             setToolTipFunc("Use cmd+alt+3 to select tab")
                             scriptShared = false
 
-                            reaper.ImGui_TextColored(ctx, 0x777777FF,
-                                'Notation is in development. What is set here IS written into the script -- save it and try it on a track.')
-                            if reaper.ImGui_IsItemHovered(ctx) then
-                                setToolTipFunc(
-                                    "A score marking on a note, or a text on the staff, moves the layers this grid names.\n\n"
-                                    .. "What arrives is REAPER's own word for a marking, and for a good many of them REAPER writes nothing at all -- those cells read perfectly well to a person and no script can match them. The line below says which.\n\n"
-                                    .. "The words themselves have not been checked against every marking REAPER can write. If one does not fire, that is the likeliest reason.")
-                            end
-
-                            -- Score markings down the side, layers across the top. A cell says
-                            -- which articulation a layer goes to when the marking is on the
-                            -- note, and a marking that says nothing about a layer leaves it
-                            -- alone -- so "marcato in a slurred phrase" is two rows naming two
-                            -- different layers and neither has to know about the other.
-                            --
-                            -- Everything about what a marking IS -- how long it lasts, what it
-                            -- is about, what it can share a note with -- is in musicxml, and
-                            -- everything about the cells is in notation_grid. This draws them.
-                            if notation_grid then
-                                local layers = dynamic_layers.layersFrom(tableInfo)
-                                local notation = (layerInfo and layerInfo.notation) or {}
-
-                                -- No undo point on any of this. The Creator's undo carries
-                                -- {tableInfo, mapping} and nothing else, so layerInfo -- which
-                                -- is where the arrangement lives as well as the grid -- has
-                                -- never been undoable. Committing a snapshot here would push an
-                                -- entry that restores neither, and cmd+Z would then quietly
-                                -- undo whatever row edit came before instead.
-                                local function keepNotation(changed)
-                                    if not changed then return end
-                                    layerInfo = layerInfo or {}
-                                    -- Nothing in the grid is stored as nothing at all, so a map
-                                    -- that has been in and out of this tab is no bigger for it.
-                                    layerInfo.notation = next(notation) ~= nil and notation or nil
-                                end
-
-                                if #layers == 0 then
-                                    reaper.ImGui_TextColored(ctx, colorGrey,
-                                        "Add some articulations first -- there are no layers to point a marking at.")
-                                else
-                                    local rows = notation_grid.rows()
-                                    local attached = notation_grid.attachedCount(notation)
-                                    local linked, unlinked = notation_grid.linkable(notation)
-
-                                    reaper.ImGui_TextColored(ctx, colorGrey,
-                                        (notation_grid.hasDefault(notation) and "Default set, " or "No default, ")
-                                        .. (attached == 0 and "nothing attached."
-                                            or (attached .. (attached == 1 and " marking attached." or " markings attached."))))
+                            -- Two halves of one subject, and two quite different tables. A playing technique is a
+                            -- marking on a note and names layers; a dynamic is a level the whole instrument is at
+                            -- and is said in MIDI by a number. Keeping them in one tab and apart in it is what the
+                            -- subject actually looks like.
+                            if reaper.ImGui_BeginTabBar(ctx, "notationTabs") then
+                                if reaper.ImGui_BeginTabItem(ctx, "Playing techniques") then
+                                    reaper.ImGui_TextColored(ctx, 0x777777FF,
+                                        'Notation is in development. What is set here IS written into the script -- save it and try it on a track.')
                                     if reaper.ImGui_IsItemHovered(ctx) then
-                                        -- A marking REAPER has no word for can be filled in
-                                        -- and reads perfectly well to a person, and the
-                                        -- generated script will never match it, because
-                                        -- there is nothing coming in to match. Said here
-                                        -- rather than left to be discovered.
-                                        setToolTipFunc(#unlinked == 0
-                                            and ((#linked == 0 and "Nothing attached yet."
-                                                or (#linked .. (#linked == 1 and " marking is" or " markings are")
-                                                    .. " readable from a score, and the generated script matches "
-                                                    .. (#linked == 1 and "it." or "them."))))
-                                            or ("REAPER has no notation text for "
-                                                .. table.concat(unlinked, ", ")
-                                                .. ".\nThose cells mean something to a person reading this grid, but no script can match them -- nothing comes in to match.\n"
-                                                .. (#linked > 0 and ("The other " .. #linked .. " can be read from a score.") or "")))
-                                    end
-                                    reaper.ImGui_SameLine(ctx)
-
-                                    -- The same shape as the icon column's auto fill: it works
-                                    -- out what it would do, and writing it is one undo step.
-                                    local proposals = notation_grid.guessFrom(tableInfo, layers, notation)
-                                    if #proposals == 0 then reaper.ImGui_BeginDisabled(ctx) end
-                                    if reaper.ImGui_Button(ctx, "Fill in from icons and names") then
-                                        notation = notation_grid.apply(notation, proposals)
-                                        keepNotation(true)
-                                    end
-                                    if #proposals == 0 then reaper.ImGui_EndDisabled(ctx) end
-                                    if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
-                                        setToolTipFunc(#proposals == 0
-                                            and "Nothing left to read: every articulation that says what it is has been attached."
-                                            or ("Attach " .. #proposals .. " articulation" .. (#proposals == 1 and "" or "s")
-                                                .. " by the icon each was given, or failing that by its name. Leaves anything already set alone."))
+                                        setToolTipFunc(
+                                            "A score marking on a note, or a text on the staff, moves the layers this grid names.\n\n"
+                                            .. "What arrives is REAPER's own word for a marking, and for a good many of them REAPER writes nothing at all -- those cells read perfectly well to a person and no script can match them. The line below says which.\n\n"
+                                            .. "The words themselves have not been checked against every marking REAPER can write. If one does not fire, that is the likeliest reason.")
                                     end
 
-                                    reaper.ImGui_SameLine(ctx)
-                                    if attached == 0 then reaper.ImGui_BeginDisabled(ctx) end
-                                    if reaper.ImGui_Button(ctx, "Clear all") then
-                                        notation = notation_grid.clearAll()
-                                        keepNotation(true)
-                                    end
-                                    if attached == 0 then reaper.ImGui_EndDisabled(ctx) end
+                                    -- Score markings down the side, layers across the top. A cell says
+                                    -- which articulation a layer goes to when the marking is on the
+                                    -- note, and a marking that says nothing about a layer leaves it
+                                    -- alone -- so "marcato in a slurred phrase" is two rows naming two
+                                    -- different layers and neither has to know about the other.
+                                    --
+                                    -- Everything about what a marking IS -- how long it lasts, what it
+                                    -- is about, what it can share a note with -- is in musicxml, and
+                                    -- everything about the cells is in notation_grid. This draws them.
+                                    if notation_grid then
+                                        local layers = dynamic_layers.layersFrom(tableInfo)
+                                        local notation = (layerInfo and layerInfo.notation) or {}
 
-                                    local function textW(text)
-                                        return (reaper.ImGui_CalcTextSize(ctx, text, 0, 0))
-                                    end
-                                    local cellPad = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding())
-                                    local pad = math.ceil((cellPad or 4) * 2) + 4
-
-                                    -- Every column holds the longest title that can land in it,
-                                    -- so a cell never cuts a name off and a narrow layer takes
-                                    -- no more room than it needs.
-                                    local nameWidth = textW("Notation")
-                                    for _, row in ipairs(rows) do
-                                        nameWidth = math.max(nameWidth, textW("    " .. (row.label or row.name or "")))
-                                    end
-                                    local colWidth = {}
-                                    for _, layer in ipairs(layers) do
-                                        local widest = textW(layerNameOf(layer.number))
-                                        for _, art in ipairs(layer.articulations) do
-                                            widest = math.max(widest, textW(art.title ~= "" and art.title
-                                                or ("(row " .. art.row .. ")")))
+                                        -- No undo point on any of this. The Creator's undo carries
+                                        -- {tableInfo, mapping} and nothing else, so layerInfo -- which
+                                        -- is where the arrangement lives as well as the grid -- has
+                                        -- never been undoable. Committing a snapshot here would push an
+                                        -- entry that restores neither, and cmd+Z would then quietly
+                                        -- undo whatever row edit came before instead.
+                                        local function keepNotation(changed)
+                                            if not changed then return end
+                                            layerInfo = layerInfo or {}
+                                            -- Nothing in the grid is stored as nothing at all, so a map
+                                            -- that has been in and out of this tab is no bigger for it.
+                                            layerInfo.notation = next(notation) ~= nil and notation or nil
                                         end
-                                        colWidth[layer.number] = math.max(widest, 40) + pad
-                                    end
 
-                                    local flags = reaper.ImGui_TableFlags_RowBg() |
-                                                  reaper.ImGui_TableFlags_Borders() |
-                                                  reaper.ImGui_TableFlags_ScrollX() |
-                                                  reaper.ImGui_TableFlags_ScrollY() |
-                                                  reaper.ImGui_TableFlags_NoHostExtendX()
-                                    local height = math.max(60,
-                                        (windowH or 0) - reaper.ImGui_GetCursorPosY(ctx) - (bottomRowSpace() + 10))
+                                        if #layers == 0 then
+                                            reaper.ImGui_TextColored(ctx, colorGrey,
+                                                "Add some articulations first -- there are no layers to point a marking at.")
+                                        else
+                                            local rows = notation_grid.rows()
+                                            local attached = notation_grid.attachedCount(notation)
+                                            local linked, unlinked = notation_grid.linkable(notation)
 
-                                    if reaper.ImGui_BeginTable(ctx, 'notationTable', #layers + 1, flags,
-                                            0, height) then
-                                        reaper.ImGui_TableSetupScrollFreeze(ctx, 1, 1)
-                                        reaper.ImGui_TableSetupColumn(ctx, "Notation",
-                                            reaper.ImGui_TableColumnFlags_WidthFixed(), nameWidth + pad)
-                                        for _, layer in ipairs(layers) do
-                                            reaper.ImGui_TableSetupColumn(ctx, layerNameOf(layer.number),
-                                                reaper.ImGui_TableColumnFlags_WidthFixed(),
-                                                colWidth[layer.number])
-                                        end
-                                        reaper.ImGui_TableHeadersRow(ctx)
+                                            reaper.ImGui_TextColored(ctx, colorGrey,
+                                                (notation_grid.hasDefault(notation) and "Default set, " or "No default, ")
+                                                .. (attached == 0 and "nothing attached."
+                                                    or (attached .. (attached == 1 and " marking attached." or " markings attached."))))
+                                            if reaper.ImGui_IsItemHovered(ctx) then
+                                                -- A marking REAPER has no word for can be filled in
+                                                -- and reads perfectly well to a person, and the
+                                                -- generated script will never match it, because
+                                                -- there is nothing coming in to match. Said here
+                                                -- rather than left to be discovered.
+                                                setToolTipFunc(#unlinked == 0
+                                                    and ((#linked == 0 and "Nothing attached yet."
+                                                        or (#linked .. (#linked == 1 and " marking is" or " markings are")
+                                                            .. " readable from a score, and the generated script matches "
+                                                            .. (#linked == 1 and "it." or "them."))))
+                                                    or ("REAPER has no notation text for "
+                                                        .. table.concat(unlinked, ", ")
+                                                        .. ".\nThose cells mean something to a person reading this grid, but no script can match them -- nothing comes in to match.\n"
+                                                        .. (#linked > 0 and ("The other " .. #linked .. " can be read from a score.") or "")))
+                                            end
+                                            reaper.ImGui_SameLine(ctx)
 
-                                        local changed = false
-                                        for _, row in ipairs(rows) do
-                                            reaper.ImGui_TableNextRow(ctx)
-                                            reaper.ImGui_TableSetColumnIndex(ctx, 0)
+                                            -- The same shape as the icon column's auto fill: it works
+                                            -- out what it would do, and writing it is one undo step.
+                                            local proposals = notation_grid.guessFrom(tableInfo, layers, notation)
+                                            if #proposals == 0 then reaper.ImGui_BeginDisabled(ctx) end
+                                            if reaper.ImGui_Button(ctx, "Fill in from icons and names") then
+                                                notation = notation_grid.apply(notation, proposals)
+                                                keepNotation(true)
+                                            end
+                                            if #proposals == 0 then reaper.ImGui_EndDisabled(ctx) end
+                                            if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+                                                setToolTipFunc(#proposals == 0
+                                                    and "Nothing left to read: every articulation that says what it is has been attached."
+                                                    or ("Attach " .. #proposals .. " articulation" .. (#proposals == 1 and "" or "s")
+                                                        .. " by the icon each was given, or failing that by its name. Leaves anything already set alone."))
+                                            end
 
-                                            if row.heading then
-                                                -- What the group is about, and how long anything
-                                                -- in it lasts. The scope is on the heading
-                                                -- rather than on every row because a group's
-                                                -- markings all share it.
-                                                reaper.ImGui_TextColored(ctx, colorGrey, row.label)
-                                                if reaper.ImGui_IsItemHovered(ctx) then
-                                                    setToolTipFunc(row.scope == "note"
-                                                        and "One of these at most, and only on the note it is written over."
-                                                        or (row.scope == "span"
-                                                            and "Runs between two notes rather than sitting on one."
-                                                            or "A state the staff is in, from here until something cancels it."))
+                                            reaper.ImGui_SameLine(ctx)
+                                            if attached == 0 then reaper.ImGui_BeginDisabled(ctx) end
+                                            if reaper.ImGui_Button(ctx, "Clear all") then
+                                                notation = notation_grid.clearAll()
+                                                keepNotation(true)
+                                            end
+                                            if attached == 0 then reaper.ImGui_EndDisabled(ctx) end
+
+                                            local function textW(text)
+                                                return (reaper.ImGui_CalcTextSize(ctx, text, 0, 0))
+                                            end
+                                            local cellPad = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding())
+                                            local pad = math.ceil((cellPad or 4) * 2) + 4
+
+                                            -- Every column holds the longest title that can land in it,
+                                            -- so a cell never cuts a name off and a narrow layer takes
+                                            -- no more room than it needs.
+                                            local nameWidth = textW("Notation")
+                                            for _, row in ipairs(rows) do
+                                                nameWidth = math.max(nameWidth, textW("    " .. (row.label or row.name or "")))
+                                            end
+                                            local colWidth = {}
+                                            for _, layer in ipairs(layers) do
+                                                local widest = textW(layerNameOf(layer.number))
+                                                for _, art in ipairs(layer.articulations) do
+                                                    widest = math.max(widest, textW(art.title ~= "" and art.title
+                                                        or ("(row " .. art.row .. ")")))
                                                 end
-                                            else
-                                                local shown, _ = notation_grid.columnsFor(notation, row.name,
-                                                    layers, layerInfo, layerNameOf)
-                                                local isAttached = notation_grid.attached(notation, row.name)
+                                                colWidth[layer.number] = math.max(widest, 40) + pad
+                                            end
 
-                                                -- The Default row is not a marking and is
-                                                -- not indented under a group heading: it
-                                                -- lines up with the headings, because it is
-                                                -- above all of them rather than in one.
-                                                local inset = row.default and 0 or 12
-                                                if inset > 0 then reaper.ImGui_Indent(ctx, inset) end
-                                                if isAttached then
-                                                    reaper.ImGui_Text(ctx, row.name)
-                                                else
-                                                    reaper.ImGui_TextColored(ctx, colorGrey, row.name)
+                                            local flags = reaper.ImGui_TableFlags_RowBg() |
+                                                          reaper.ImGui_TableFlags_Borders() |
+                                                          reaper.ImGui_TableFlags_ScrollX() |
+                                                          reaper.ImGui_TableFlags_ScrollY() |
+                                                          reaper.ImGui_TableFlags_NoHostExtendX()
+                                            local height = math.max(60,
+                                                (windowH or 0) - reaper.ImGui_GetCursorPosY(ctx) - (bottomRowSpace() + 10))
+
+                                            if reaper.ImGui_BeginTable(ctx, 'notationTable', #layers + 1, flags,
+                                                    0, height) then
+                                                reaper.ImGui_TableSetupScrollFreeze(ctx, 1, 1)
+                                                reaper.ImGui_TableSetupColumn(ctx, "Notation",
+                                                    reaper.ImGui_TableColumnFlags_WidthFixed(), nameWidth + pad)
+                                                for _, layer in ipairs(layers) do
+                                                    reaper.ImGui_TableSetupColumn(ctx, layerNameOf(layer.number),
+                                                        reaper.ImGui_TableColumnFlags_WidthFixed(),
+                                                        colWidth[layer.number])
                                                 end
-                                                if inset > 0 then reaper.ImGui_Unindent(ctx, inset) end
-                                                if reaper.ImGui_IsItemHovered(ctx) then
-                                                    if row.default then
-                                                        setToolTipFunc(
-                                                            "What each layer plays when the score says nothing -- no marking on the note, nothing on the staff.\n"
-                                                            .. "Every marking below is laid on top of this, so a row only has to name the layers it changes.\n"
-                                                            .. (isAttached and "Right-click to clear it."
-                                                                or "Nothing set. Click a cell to choose an articulation."))
-                                                    elseif row.alias then
-                                                        setToolTipFunc(row.name .. " is how "
-                                                            .. table.concat(row.alias, " and ")
-                                                            .. " are written together. Set those two instead unless a score names it directly.")
-                                                    else
-                                                        setToolTipFunc(isAttached
-                                                            and "Right-click to clear this marking."
-                                                            or "Nothing attached. Click a cell to choose an articulation.")
-                                                    end
-                                                end
-                                                if reaper.ImGui_IsItemClicked(ctx, 1) and isAttached then
-                                                    notation = notation_grid.clear(notation, row.name)
-                                                    keepNotation(true)
-                                                end
+                                                reaper.ImGui_TableHeadersRow(ctx)
 
-                                                for column, layer in ipairs(layers) do
-                                                    reaper.ImGui_TableSetColumnIndex(ctx, column)
-                                                    local chosen = notation_grid.chosen(notation, row.name, layer.number)
-                                                    local reachable = shown[layer.number] and true or false
-                                                    local id = "nt" .. row.name .. "_" .. layer.number
+                                                local changed = false
+                                                for _, row in ipairs(rows) do
+                                                    reaper.ImGui_TableNextRow(ctx)
+                                                    reaper.ImGui_TableSetColumnIndex(ctx, 0)
 
-                                                    -- A column this row has switched off is still
-                                                    -- drawn, and a cell already in it still shows
-                                                    -- what it said: putting the layer above back
-                                                    -- brings the whole row back, and a cell that
-                                                    -- vanished would look like one that was lost.
-                                                    if not reachable then reaper.ImGui_BeginDisabled(ctx) end
-                                                    local label = (chosen or "-") .. "##" .. id
-                                                    if reaper.ImGui_Selectable(ctx, label, chosen ~= nil) then
-                                                        reaper.ImGui_OpenPopup(ctx, id)
-                                                    end
-                                                    if not reachable then reaper.ImGui_EndDisabled(ctx) end
-
-                                                    if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
-                                                        setToolTipFunc(not reachable
-                                                            and ("This layer is switched off by what " .. row.name
-                                                                 .. " chose further left. Change that and it comes back.")
-                                                            or (chosen and ("Set to " .. chosen .. ". Click to change it.")
-                                                                or "Nothing set. Click to choose an articulation."))
-                                                    end
-
-                                                    if reaper.ImGui_BeginPopup(ctx, id) then
-                                                        if reaper.ImGui_Selectable(ctx, "(nothing)##none" .. id, chosen == nil) then
-                                                            notation = notation_grid.setChosen(notation, row.name,
-                                                                layer.number, nil)
-                                                            keepNotation(true)
+                                                    if row.heading then
+                                                        -- What the group is about, and how long anything
+                                                        -- in it lasts. The scope is on the heading
+                                                        -- rather than on every row because a group's
+                                                        -- markings all share it.
+                                                        reaper.ImGui_TextColored(ctx, colorGrey, row.label)
+                                                        if reaper.ImGui_IsItemHovered(ctx) then
+                                                            setToolTipFunc(row.scope == "note"
+                                                                and "One of these at most, and only on the note it is written over."
+                                                                or (row.scope == "span"
+                                                                    and "Runs between two notes rather than sitting on one."
+                                                                    or "A state the staff is in, from here until something cancels it."))
                                                         end
-                                                        reaper.ImGui_Separator(ctx)
-                                                        -- Each name carries what it is
-                                                        -- already assigned to, so the list
-                                                        -- doubles as the overview of this
-                                                        -- layer: what is spoken for, what is
-                                                        -- spoken for twice, and what nothing
-                                                        -- has asked for yet.
-                                                        --
-                                                        -- Within THIS layer only. A title is
-                                                        -- only one articulation within one
-                                                        -- layer, so counting a namesake in
-                                                        -- another layer would be counting a
-                                                        -- different thing.
-                                                        for _, art in ipairs(layer.articulations) do
-                                                            local title = art.title
-                                                            if title ~= "" then
-                                                                local already = notation_grid.markingsFor(
-                                                                    notation, layer.number, title)
-                                                                local label = title
-                                                                if #already > 0 then
-                                                                    label = label .. "   ("
-                                                                        .. table.concat(already, ", ") .. ")"
-                                                                end
-                                                                if reaper.ImGui_Selectable(ctx, label .. "##" .. id .. art.row,
-                                                                        chosen == title) then
-                                                                    notation = notation_grid.setChosen(notation,
-                                                                        row.name, layer.number, title)
-                                                                    keepNotation(true)
-                                                                end
-                                                                if reaper.ImGui_IsItemHovered(ctx) then
-                                                                    setToolTipFunc(#already == 0
-                                                                        and (title .. " is not assigned to anything in this layer yet.")
-                                                                        or (title .. " is already what "
-                                                                            .. table.concat(already, ", ")
-                                                                            .. (#already == 1 and " asks for" or " ask for")
-                                                                            .. " in this layer. Several markings pointing at one articulation is ordinary -- staccato and staccatissimo often share a sample."))
-                                                                end
+                                                    else
+                                                        local shown, _ = notation_grid.columnsFor(notation, row.name,
+                                                            layers, layerInfo, layerNameOf)
+                                                        local isAttached = notation_grid.attached(notation, row.name)
+
+                                                        -- The Default row is not a marking and is
+                                                        -- not indented under a group heading: it
+                                                        -- lines up with the headings, because it is
+                                                        -- above all of them rather than in one.
+                                                        local inset = row.default and 0 or 12
+                                                        if inset > 0 then reaper.ImGui_Indent(ctx, inset) end
+                                                        if isAttached then
+                                                            reaper.ImGui_Text(ctx, row.name)
+                                                        else
+                                                            reaper.ImGui_TextColored(ctx, colorGrey, row.name)
+                                                        end
+                                                        if inset > 0 then reaper.ImGui_Unindent(ctx, inset) end
+                                                        if reaper.ImGui_IsItemHovered(ctx) then
+                                                            if row.default then
+                                                                setToolTipFunc(
+                                                                    "What each layer plays when the score says nothing -- no marking on the note, nothing on the staff.\n"
+                                                                    .. "Every marking below is laid on top of this, so a row only has to name the layers it changes.\n"
+                                                                    .. (isAttached and "Right-click to clear it."
+                                                                        or "Nothing set. Click a cell to choose an articulation."))
+                                                            elseif row.alias then
+                                                                setToolTipFunc(row.name .. " is how "
+                                                                    .. table.concat(row.alias, " and ")
+                                                                    .. " are written together. Set those two instead unless a score names it directly.")
+                                                            else
+                                                                setToolTipFunc(isAttached
+                                                                    and "Right-click to clear this marking."
+                                                                    or "Nothing attached. Click a cell to choose an articulation.")
                                                             end
                                                         end
-                                                        if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
-                                                        reaper.ImGui_EndPopup(ctx)
+                                                        if reaper.ImGui_IsItemClicked(ctx, 1) and isAttached then
+                                                            notation = notation_grid.clear(notation, row.name)
+                                                            keepNotation(true)
+                                                        end
+
+                                                        for column, layer in ipairs(layers) do
+                                                            reaper.ImGui_TableSetColumnIndex(ctx, column)
+                                                            local chosen = notation_grid.chosen(notation, row.name, layer.number)
+                                                            local reachable = shown[layer.number] and true or false
+                                                            local id = "nt" .. row.name .. "_" .. layer.number
+
+                                                            -- A column this row has switched off is still
+                                                            -- drawn, and a cell already in it still shows
+                                                            -- what it said: putting the layer above back
+                                                            -- brings the whole row back, and a cell that
+                                                            -- vanished would look like one that was lost.
+                                                            if not reachable then reaper.ImGui_BeginDisabled(ctx) end
+                                                            local label = (chosen or "-") .. "##" .. id
+                                                            if reaper.ImGui_Selectable(ctx, label, chosen ~= nil) then
+                                                                reaper.ImGui_OpenPopup(ctx, id)
+                                                            end
+                                                            if not reachable then reaper.ImGui_EndDisabled(ctx) end
+
+                                                            if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+                                                                setToolTipFunc(not reachable
+                                                                    and ("This layer is switched off by what " .. row.name
+                                                                         .. " chose further left. Change that and it comes back.")
+                                                                    or (chosen and ("Set to " .. chosen .. ". Click to change it.")
+                                                                        or "Nothing set. Click to choose an articulation."))
+                                                            end
+
+                                                            if reaper.ImGui_BeginPopup(ctx, id) then
+                                                                if reaper.ImGui_Selectable(ctx, "(nothing)##none" .. id, chosen == nil) then
+                                                                    notation = notation_grid.setChosen(notation, row.name,
+                                                                        layer.number, nil)
+                                                                    keepNotation(true)
+                                                                end
+                                                                reaper.ImGui_Separator(ctx)
+                                                                -- Each name carries what it is
+                                                                -- already assigned to, so the list
+                                                                -- doubles as the overview of this
+                                                                -- layer: what is spoken for, what is
+                                                                -- spoken for twice, and what nothing
+                                                                -- has asked for yet.
+                                                                --
+                                                                -- Within THIS layer only. A title is
+                                                                -- only one articulation within one
+                                                                -- layer, so counting a namesake in
+                                                                -- another layer would be counting a
+                                                                -- different thing.
+                                                                for _, art in ipairs(layer.articulations) do
+                                                                    local title = art.title
+                                                                    if title ~= "" then
+                                                                        local already = notation_grid.markingsFor(
+                                                                            notation, layer.number, title)
+                                                                        local label = title
+                                                                        if #already > 0 then
+                                                                            label = label .. "   ("
+                                                                                .. table.concat(already, ", ") .. ")"
+                                                                        end
+                                                                        if reaper.ImGui_Selectable(ctx, label .. "##" .. id .. art.row,
+                                                                                chosen == title) then
+                                                                            notation = notation_grid.setChosen(notation,
+                                                                                row.name, layer.number, title)
+                                                                            keepNotation(true)
+                                                                        end
+                                                                        if reaper.ImGui_IsItemHovered(ctx) then
+                                                                            setToolTipFunc(#already == 0
+                                                                                and (title .. " is not assigned to anything in this layer yet.")
+                                                                                or (title .. " is already what "
+                                                                                    .. table.concat(already, ", ")
+                                                                                    .. (#already == 1 and " asks for" or " ask for")
+                                                                                    .. " in this layer. Several markings pointing at one articulation is ordinary -- staccato and staccatissimo often share a sample."))
+                                                                        end
+                                                                    end
+                                                                end
+                                                                if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+                                                                reaper.ImGui_EndPopup(ctx)
+                                                            end
+                                                        end
                                                     end
                                                 end
+
+                                                reaper.ImGui_EndTable(ctx)
                                             end
                                         end
-
-                                        reaper.ImGui_EndTable(ctx)
+                                    else
+                                        reaper.ImGui_TextColored(ctx, colorGrey,
+                                            "notation_grid.lua is missing, so the grid cannot be drawn.")
                                     end
+                                    reaper.ImGui_EndTabItem(ctx)
                                 end
-                            else
-                                reaper.ImGui_TextColored(ctx, colorGrey,
-                                    "notation_grid.lua is missing, so the grid cannot be drawn.")
+
+                                if reaper.ImGui_BeginTabItem(ctx, "Dynamics") then
+                                    notationDynamicsPanel()
+                                    reaper.ImGui_EndTabItem(ctx)
+                                end
+
+                                reaper.ImGui_EndTabBar(ctx)
                             end
 
                             reaper.ImGui_EndTabItem(ctx)
