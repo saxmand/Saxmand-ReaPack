@@ -338,7 +338,7 @@ end
 --
 -- Each of the three walks a take and answers with what it would do. An edit is one of:
 --
---   { kind = "setText",  index = n, msg = "..." }   an existing event, rewritten
+--   { kind = "setText",  index = n, msg = "...", ppq = p, type = 15 }  rewritten
 --   { kind = "addText",  ppq = n, msg = "..." }     a new event
 --   { kind = "delText",  index = n }                an event that goes
 --
@@ -502,7 +502,8 @@ function export.planToNotation(take, ctx, selectedOnly)
 
             local msg = notation_text.buildNote(entry.chan, entry.pitch, fields)
             if msg then
-                edits[#edits + 1] = { kind = "setText", index = entry.event.index, msg = msg }
+                edits[#edits + 1] = { kind = "setText", index = entry.event.index, msg = msg,
+                                      ppq = entry.event.ppq, type = entry.event.kind or 15 }
             else
                 edits[#edits + 1] = { kind = "delText", index = entry.event.index }
             end
@@ -570,7 +571,8 @@ function export.planToText(take, ctx, selectedOnly)
             local msg = notation_text.buildNote(entry.chan, entry.pitch, fields)
             if entry.event then
                 if msg then
-                    edits[#edits + 1] = { kind = "setText", index = entry.event.index, msg = msg }
+                    edits[#edits + 1] = { kind = "setText", index = entry.event.index, msg = msg,
+                                      ppq = entry.event.ppq, type = entry.event.kind or 15 }
                 else
                     edits[#edits + 1] = { kind = "delText", index = entry.event.index }
                 end
@@ -634,7 +636,8 @@ function export.planStrip(take, selectedOnly)
             end
             local msg = notation_text.buildNote(entry.chan, entry.pitch, fields)
             if msg then
-                edits[#edits + 1] = { kind = "setText", index = entry.event.index, msg = msg }
+                edits[#edits + 1] = { kind = "setText", index = entry.event.index, msg = msg,
+                                      ppq = entry.event.ppq, type = entry.event.kind or 15 }
                 report.kept = report.kept + 1
             else
                 edits[#edits + 1] = { kind = "delText", index = entry.event.index }
@@ -655,9 +658,19 @@ end
 function export.commit(take, edits)
     if not take or #(edits or {}) == 0 then return false end
 
+    local refused = 0
     for _, edit in ipairs(edits) do
         if edit.kind == "setText" then
-            reaper.MIDI_SetTextSysexEvt(take, edit.index, nil, nil, nil, nil, edit.msg, true)
+            -- The position and the type go in with the message, rather than nil for "leave
+            -- as it is". REAPER documents a nil property as one it will not set, and takes
+            -- the call either way -- but with those two left out it writes nothing at all
+            -- and still answers true. Every working MIDI_SetTextSysexEvt in this package
+            -- passes them; this was the one that did not, which is why a conversion could
+            -- resolve all fourteen notes correctly and change nothing.
+            if not reaper.MIDI_SetTextSysexEvt(take, edit.index, nil, nil, edit.ppq,
+                    edit.type or 15, edit.msg, true) then
+                refused = refused + 1
+            end
         end
     end
 
@@ -672,12 +685,17 @@ function export.commit(take, edits)
 
     for _, edit in ipairs(edits) do
         if edit.kind == "addText" then
-            reaper.MIDI_InsertTextSysexEvt(take, false, false, edit.ppq, 15, edit.msg)
+            if not reaper.MIDI_InsertTextSysexEvt(take, false, false, edit.ppq, 15, edit.msg) then
+                refused = refused + 1
+            end
         end
     end
 
     reaper.MIDI_Sort(take)
-    return true
+    -- What REAPER actually took, not merely that there was something to hand it. Answering
+    -- true for a write that never happened is how a conversion came to look like it had
+    -- done nothing at all, with nothing anywhere saying otherwise.
+    return refused == 0, refused
 end
 
 --------------------------------------------------------------------------------
@@ -829,7 +847,12 @@ function export.run(what, ctx, takes)
         end
         local selectedOnly = export.anySelected(take)
         local edits, report = planner(take, useCtx, selectedOnly)
-        if export.commit(take, edits) then
+        -- What REAPER took, and what it would not. A refusal used to be invisible: commit
+        -- answered true for having had something to hand over, so a take that came back
+        -- byte for byte as it went in reported as converted.
+        local landed, refused = export.commit(take, edits)
+        merged.refused = (merged.refused or 0) + (refused or 0)
+        if landed or (refused or 0) < #(edits or {}) then
             merged.takes = merged.takes + 1
             pcall(mirror.mirror_notation_to_unique_text_events, take)
         end
@@ -914,6 +937,12 @@ function export.summary(what, report, layerName)
     -- A take whose own track has no articulation script. Said, not silently passed over:
     -- it is the one outcome where everything looks right and nothing is written, and
     -- without the line there is nothing at all to go on.
+    -- A write REAPER would not take. Said before anything else that went wrong, because
+    -- nothing else matters if the notes never changed.
+    if (report.refused or 0) > 0 then
+        said[#said + 1] = report.refused ..
+            (report.refused == 1 and " write REAPER refused" or " writes REAPER refused")
+    end
     if (report.noScript or 0) > 0 then
         said[#said + 1] = report.noScript ..
             (report.noScript == 1 and " take is" or " takes are") ..
