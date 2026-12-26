@@ -1622,6 +1622,27 @@ function export.renumber(tableInfo, layerInfo)
         end
     end
 
+    -- The notation grid rides here too, and it is not a layer -- so the loop above carried it
+    -- across whole, keys and all. Its keys ARE layer numbers, though, so they have to be
+    -- followed the same way the arrangement's are, or every cell would point at whichever
+    -- layer happened to take its old number. Kept out of notation_grid's own reach of this
+    -- file to avoid a require cycle: it requires this module, not the other way about.
+    if type(renumbered.notation) == "table" then
+        local followed = {}
+        for marking, perMarking in pairs(renumbered.notation) do
+            if type(perMarking) == "table" then
+                local into = {}
+                for key, title in pairs(perMarking) do
+                    local was = tonumber(key)
+                    local now = was and map[was]
+                    if now and into[now] == nil then into[now] = title end
+                end
+                if next(into) ~= nil then followed[marking] = into end
+            end
+        end
+        renumbered.notation = next(followed) ~= nil and followed or nil
+    end
+
     -- The layers themselves, in the order they were met rather than in whatever order
     -- pairs hands them over: where two of them turn out to be one name, which of the two
     -- answers for it is the whole question, and the answer is the one nearer the top.

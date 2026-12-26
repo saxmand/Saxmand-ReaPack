@@ -2,6 +2,8 @@
 
 local export = {}
 
+local features = require("features")
+
 local function minifyJSON(json)
     local out = {}
     local in_string = false
@@ -104,6 +106,7 @@ function export.get(importer)
         -- What each Note column shows: its velocity, and the box for holding the note.
         columnOptions = importer and importer.columnOptions or columnOptions,
     }
+    features.clearRetired(allSettings.tableInfo, allSettings.mapping)
     --text = "//Exported from Articulation Map Creator version: " .. version
     return "//json:" .. minifyJSON(json.encodeToJson(allSettings))
 end
@@ -121,6 +124,7 @@ function export.getSimple()
         columnNames = columnNames,
         columnOptions = columnOptions,
     }
+    features.clearRetired(allSettings.tableInfo, allSettings.mapping)
     --text = "//Exported from Articulation Map Creator version: " .. version
     return "//json:" .. minifyJSON(json.encodeToJson(allSettings))
 end

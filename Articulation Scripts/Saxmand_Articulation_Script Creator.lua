@@ -26,7 +26,9 @@ local inDevMappings = {
     -- take a value and the reader expects one, but the generated script never acts on it.
     ["Filter Channel"] = true,
     ["Filter Pitch"] = true,
-    ["Notation"] = true,
+    -- Notation is not held back here any more: the column is retired outright, so there is
+    -- no button left to disable. See features.lua and the Notation tab.
+    --["Notation"] = true,
     --["Undo"] = true,
     --["Redo"] = true,
     --["Filter Velocity"] = true,
@@ -39,8 +41,17 @@ scriptPathSubfolder = scriptPath .. "Functions" .. seperator
 
 local functionsFilePath = ""
 local functionsFileExtension = ""
-local devMode = scriptPath:match("jesperankarfeldt") ~= nil
-if devMode then
+-- Whether this is a development machine, which decides where the modules are loaded from
+-- and must not change afterwards -- the require path is settled here and once.
+local devModeReal = scriptPath:match("jesperankarfeldt") ~= nil
+
+-- What the UI goes by, which is a different question. On a development machine this can be
+-- switched off in App settings to see the Creator as everybody else sees it: the dev-only
+-- tabs, columns and buttons go, and nothing about which files are loaded changes. Set
+-- properly once appSettings has been read, further down.
+local devMode = devModeReal
+
+if devModeReal then
     local devFilesPath = reaper.GetResourcePath() .. "/Scripts/Saxmand-ReaPack-Private/Articulation Scripts/Functions/"
     package.path = package.path .. ";" .. devFilesPath .. "?.lua"
 else
@@ -92,6 +103,30 @@ local live_preview = require("live_preview")
 local modern_ui = require("modern_ui")
 local ocr_capture = require('ocr_capture')
 track_depending_on_selection = require("track_depending_on_selection")
+-- Finding an articulation's delay by playing it and listening. Dev only, and softly: the
+-- probe it leans on is not part of the package yet, so a copy of this file reaching a user
+-- must not take the Creator down with it on the way past.
+--
+-- Loaded off devModeReal and handed to delay_measure only while the switch is on, so
+-- switching dev mode off in App settings takes its buttons with it -- every one of them asks
+-- whether the module is there, and none of them has to know about the switch.
+local delay_measure
+local delay_measure_dev
+if devModeReal then
+    local loaded, module = pcall(require, "delay_measure")
+    delay_measure_dev = loaded and module or nil
+    delay_measure = delay_measure_dev
+end
+
+-- The notation grid. Unlike delay_measure this one is safe to ship -- it needs nothing the
+-- package does not already carry -- but the tab that draws it is not finished, so it is read
+-- the same guarded way and the tab says so when it is not there.
+local notation_grid
+do
+    local loaded, module = pcall(require, "notation_grid")
+    notation_grid = loaded and module or nil
+end
+
 local docking = require("imgui_docking")
 local get_articulation_scripts = require("get_articulation_scripts").get_articulation_scripts
 
@@ -209,6 +244,14 @@ default_settings = require("default_settings")
 saveAppSettings = default_settings.saveAppSettings
 
 appSettings = default_settings.getAppSettings()
+
+-- The dev switch, now that there are settings to read it out of. Only a development machine
+-- can be in dev mode at all, so the setting can only ever take it away.
+local function applyDevMode()
+    devMode = devModeReal and not appSettings.devModeHidden
+    delay_measure = devMode and delay_measure_dev or nil
+end
+applyDevMode()
 
 
 -------------------------------------------------
@@ -2586,6 +2629,34 @@ local function loop()
     modern_ui.apply(ctx)
     --modern_ui.ApplyReaperThemeToImGui()
     
+    -- A measurement in hand, moved along one frame.
+    --
+    -- It is a sequence in time rather than a function that answers: the probe plays by sample
+    -- count and says when it has heard something, so this is stepped from here and the
+    -- answers are collected when it is finished. See delay_measure.
+    if delay_measure and delay_measure.running() then
+        delay_measure.step()
+    elseif delay_measure then
+        local answers, said, passes = delay_measure.take()
+        if answers then
+            local wrote = false
+            for _, one in ipairs(answers) do
+                -- A transition and an attack are two numbers and the column holds one, so
+                -- the attack is what is written: it is the delay the note is sent with. The
+                -- transition is reported rather than written.
+                if one.ms and one.kind == "first" and tableInfo[one.row] then
+                    if not wrote then undo_redo.commit({tableInfo, mapping}) end
+                    tableInfo[one.row].Delay = tostring(math.floor(one.ms + 0.5))
+                    wrote = true
+                end
+            end
+            if wrote then undo_redo.commit({tableInfo, mapping}) end
+            delayMeasureSaid = said
+            delayMeasureAnswers = answers
+            delayMeasurePasses = passes
+        end
+    end
+
     reaper.SetExtState("articulationMap", "currentMapName", mapName and mapName or "", false)
 
     -- Which script this window is editing, for the List Overview to read.
@@ -3002,6 +3073,21 @@ local function loop()
                 end
                 setToolTipFunc("Removes all stored background server settings. The server will revert to defaults on next restart.")
                 reaper.ImGui_EndMenu(ctx)
+            end
+
+            -- Only on a development machine, because there is nothing to switch anywhere
+            -- else. Off means the Creator draws itself the way it does for everybody else
+            -- -- the dev-only tabs, columns and buttons go -- and nothing else changes: the
+            -- same files are loaded either way, and a map saved with it off is the same map.
+            if devModeReal then
+                reaper.ImGui_Separator(ctx)
+                ret, val = reaper.ImGui_Checkbox(ctx, "Developer mode", devMode)
+                if ret then
+                    appSettings.devModeHidden = not val
+                    applyDevMode()
+                    saveAppSettings()
+                end
+                setToolTipFunc("Off shows the Creator as it looks to everybody else: the unfinished tabs, columns and buttons are hidden.\n\nA view only. The same files are loaded either way, nothing about a map changes, and this is only here on your own machine.")
             end
 
             reaper.ImGui_Separator(ctx)
@@ -6428,6 +6514,262 @@ end
                                 reaper.ImGui_EndPopup(ctx)
                             end
 
+                            -- Finding what the Delay column should say, by playing each
+                            -- articulation and timing what comes out.
+                            --
+                            -- Dev only for now -- the probe is not part of the package yet --
+                            -- so the heading behaves as every other heading does without it.
+                            --
+                            -- The articulations are read out of the table here rather than
+                            -- inside delay_measure, because what counts as an articulation
+                            -- and where its Position filter lives are this window's business.
+                            local function delayRowsToMeasure(onlySelected)
+                                local chosen = {}
+                                if onlySelected then
+                                    for _, row in ipairs(selectedArticulationsCountKeys or {}) do
+                                        chosen[row] = true
+                                    end
+                                end
+                                local rows, program = {}, 0
+                                for row = 1, #(tableInfo or {}) do
+                                    if rowIsAnArticulation(row) then
+                                        -- The number the script knows this articulation by.
+                                        -- Counted over the articulations in table order,
+                                        -- which is the order the generated script numbers
+                                        -- them in, and counted over all of them whether or
+                                        -- not this one is being measured -- a number that
+                                        -- skipped the rows left out would select the wrong
+                                        -- articulation.
+                                        if not onlySelected or chosen[row] then
+                                            rows[#rows + 1] = {
+                                                row = row,
+                                                program = program,
+                                                title = tableInfo[row].Title,
+                                                position = tableInfo[row].Position,
+                                            }
+                                        end
+                                        program = program + 1
+                                    end
+                                end
+                                return rows
+                            end
+
+                            local function startDelayMeasurement(rows, mode, kind)
+                                if not delay_measure then return end
+                                local jobs
+                                if mode == "plain" then
+                                    -- Nothing is selected and nothing is written: it measures
+                                    -- whatever the track is set to and hands back the curve,
+                                    -- which is the thing being looked at.
+                                    local set = delay_measure.settings(appSettings.delayMeasure)
+                                    local note = delay_measure.notesFor(set)[1]
+                                    jobs = { {
+                                        row = -1, kind = kind, note = note,
+                                        velocity = delay_measure.velocitiesFor(set)[1],
+                                        title = "what the track is set to",
+                                        second = kind == "legato"
+                                            and math.min(127, note + (set.interval or 2)) or nil,
+                                    } }
+                                end
+                                local started, why = delay_measure.begin({
+                                    track = reaper.GetSelectedTrack(0, 0),
+                                    rows = rows, jobs = jobs, mode = mode,
+                                    mapName = mapName,
+                                    settings = appSettings.delayMeasure,
+                                })
+                                delayMeasureSaid = started and "Measuring..." or why
+                                delayMeasureAnswers = nil
+                            end
+
+                            function delayColumnMenu()
+                                if not reaper.ImGui_BeginPopup(ctx, "delayColumnMenu") then return end
+
+                                if delay_measure then
+                                    local busy = delay_measure.running()
+                                    local chosenRows = selectedArticulationsCountKeys or {}
+
+                                    reaper.ImGui_BeginDisabled(ctx, busy or #chosenRows == 0)
+                                    if reaper.ImGui_Selectable(ctx, "Measure delay on selected articulations") then
+                                        startDelayMeasurement(delayRowsToMeasure(true), "switch")
+                                        reaper.ImGui_CloseCurrentPopup(ctx)
+                                    end
+                                    reaper.ImGui_EndDisabled(ctx)
+                                    setToolTipFunc("Plays each articulation picked out and times what comes\n" ..
+                                        "out of the track, writing the answer into this column.\n\n" ..
+                                        "What is measured follows the Position filter: an attack where\n" ..
+                                        "it falls on the first note, a transition where it is legato or\n" ..
+                                        "a repeat, and both where it is both.")
+
+                                    reaper.ImGui_BeginDisabled(ctx, busy)
+                                    if reaper.ImGui_Selectable(ctx, "Measure delay on all articulations") then
+                                        startDelayMeasurement(delayRowsToMeasure(false), "switch")
+                                        reaper.ImGui_CloseCurrentPopup(ctx)
+                                    end
+                                    reaper.ImGui_EndDisabled(ctx)
+                                    setToolTipFunc("The same, for every articulation in the map.\n\n" ..
+                                        "The articulation script goes on the track if it is not there\n" ..
+                                        "already, and comes off again afterwards along with the probes.")
+
+                                    reaper.ImGui_Separator(ctx)
+
+                                    -- The two that measure nothing in particular: no
+                                    -- keyswitch is sent and nothing is written. They play a
+                                    -- note through whatever the track is set to and hand back
+                                    -- the curve, which is for looking at rather than for
+                                    -- filing in a column.
+                                    reaper.ImGui_BeginDisabled(ctx, busy)
+                                    if reaper.ImGui_Selectable(ctx, "Measure what is selected: first note") then
+                                        startDelayMeasurement(nil, "plain", "first")
+                                        reaper.ImGui_CloseCurrentPopup(ctx)
+                                    end
+                                    if reaper.ImGui_Selectable(ctx, "Measure what is selected: legato") then
+                                        startDelayMeasurement(nil, "plain", "legato")
+                                        reaper.ImGui_CloseCurrentPopup(ctx)
+                                    end
+                                    reaper.ImGui_EndDisabled(ctx)
+                                    setToolTipFunc("Measures the track as it stands, without selecting\n" ..
+                                        "anything: no keyswitch is sent and nothing is written.\n" ..
+                                        "The curve comes back to be looked at.")
+
+                                    if busy then
+                                        reaper.ImGui_Separator(ctx)
+                                        local state = delay_measure.state() or {}
+                                        reaper.ImGui_TextDisabled(ctx, string.format("Measuring %d of %d%s",
+                                            state.at or 0, state.of or 0,
+                                            state.title and (" -- " .. tostring(state.title)) or ""))
+                                        if reaper.ImGui_Selectable(ctx, "Stop measuring") then
+                                            delay_measure.cancel("Stopped.")
+                                            reaper.ImGui_CloseCurrentPopup(ctx)
+                                        end
+                                    elseif delayMeasureSaid then
+                                        reaper.ImGui_Separator(ctx)
+                                        reaper.ImGui_TextDisabled(ctx, tostring(delayMeasureSaid))
+                                    end
+
+                                    -- How the measuring is done. In a submenu, as the AA
+                                    -- heading keeps its own settings, so the actions above
+                                    -- stay the first thing read.
+                                    reaper.ImGui_Separator(ctx)
+                                    if reaper.ImGui_BeginMenu(ctx, "Settings") then
+                                        delayMeasureSettingsMenu()
+                                        reaper.ImGui_EndMenu(ctx)
+                                    end
+                                end
+
+                                clearAllItem("Delay", delay_measure ~= nil)
+
+                                if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+                                reaper.ImGui_EndPopup(ctx)
+                            end
+
+                            -- What the measuring goes by: how many notes and which, whether a
+                            -- velocity curve is wanted, and the handful of numbers that decide
+                            -- how long the probe listens for.
+                            function delayMeasureSettingsMenu()
+                                if not delay_measure then return end
+                                appSettings.delayMeasure = appSettings.delayMeasure or {}
+                                local set = delay_measure.settings(appSettings.delayMeasure)
+                                local store = appSettings.delayMeasure
+                                local changed = false
+
+                                reaper.ImGui_PushItemWidth(ctx, 90)
+
+                                local ret, notes = reaper.ImGui_InputInt(ctx, "Notes to try", set.notes)
+                                if ret then
+                                    store.notes = math.max(1, math.min(8, notes)); changed = true
+                                end
+                                setToolTipFunc("How many notes each articulation is measured at.\n\n" ..
+                                    "A sampled library often attacks differently at the bottom of\n" ..
+                                    "its range than at the top, and one note picks a side without\n" ..
+                                    "saying so. The answer kept is the middle of what came back.")
+
+                                -- Which notes those are, so a patch that only covers part of
+                                -- the keyboard can say so rather than being measured on notes
+                                -- it does not have.
+                                local list = {}
+                                for i = 1, math.max(1, set.notes) do
+                                    list[#list + 1] = tostring(set.noteList[i] or 60)
+                                end
+                                local retList, written = reaper.ImGui_InputText(ctx, "Which notes",
+                                    table.concat(list, " "))
+                                if retList then
+                                    local notesGiven = {}
+                                    for piece in tostring(written):gmatch("%-?%d+") do
+                                        notesGiven[#notesGiven + 1] =
+                                            math.max(0, math.min(127, tonumber(piece)))
+                                    end
+                                    if #notesGiven > 0 then store.noteList = notesGiven; changed = true end
+                                end
+                                setToolTipFunc("The notes themselves, as numbers with spaces between.\n" ..
+                                    "60 is middle C.")
+
+                                local retVel, wantsVel = popupCheckbox("Measure a velocity curve", set.checkVelocity)
+                                if retVel then store.checkVelocity = wantsVel; changed = true end
+                                setToolTipFunc("A soft attack on a sampled instrument is often later\n" ..
+                                    "than a hard one. Off, one velocity is used for everything.\n\n" ..
+                                    "It multiplies the number of runs: notes times velocities,\n" ..
+                                    "for every articulation.")
+
+                                if set.checkVelocity then
+                                    local retN, many = reaper.ImGui_InputInt(ctx, "How many velocities", set.velocities)
+                                    if retN then
+                                        store.velocities = math.max(1, math.min(8, many)); changed = true
+                                    end
+                                    local retLo, low = reaper.ImGui_InputInt(ctx, "Softest", set.velocityLow)
+                                    if retLo then
+                                        store.velocityLow = math.max(1, math.min(127, low)); changed = true
+                                    end
+                                    local retHi, high = reaper.ImGui_InputInt(ctx, "Loudest", set.velocityHigh)
+                                    if retHi then
+                                        store.velocityHigh = math.max(1, math.min(127, high)); changed = true
+                                    end
+                                else
+                                    local retOne, only = reaper.ImGui_InputInt(ctx, "Velocity", set.velocity)
+                                    if retOne then
+                                        store.velocity = math.max(1, math.min(127, only)); changed = true
+                                    end
+                                end
+
+                                reaper.ImGui_Separator(ctx)
+
+                                local retInt, interval = reaper.ImGui_InputInt(ctx, "Legato interval", set.interval)
+                                if retInt then
+                                    store.interval = math.max(1, math.min(24, interval)); changed = true
+                                end
+                                setToolTipFunc("How far the second note of a transition is from the first.\n\n" ..
+                                    "A major second by default, and for a reason: at an octave the\n" ..
+                                    "second note's fundamental lands on the first note's second\n" ..
+                                    "harmonic, and the two pitch bands cannot tell them apart.")
+
+                                local retGap, gap = reaper.ImGui_InputInt(ctx, "Second note after (ms)", set.gap)
+                                if retGap then
+                                    store.gap = math.max(10, math.min(4000, gap)); changed = true
+                                end
+
+                                local retSettle, settle = reaper.ImGui_InputInt(ctx, "Settle (ms)", set.settle)
+                                if retSettle then
+                                    store.settle = math.max(0, math.min(4000, settle)); changed = true
+                                end
+                                setToolTipFunc("How long the instrument is left alone after an articulation\n" ..
+                                    "is selected, before the note is played. A sampler loading a\n" ..
+                                    "new set of samples needs this.")
+
+                                local retWin, window = reaper.ImGui_InputInt(ctx, "Listen for (ms)", set.window)
+                                if retWin then
+                                    store.window = math.max(100, math.min(8000, window)); changed = true
+                                end
+
+                                reaper.ImGui_PopItemWidth(ctx)
+
+                                reaper.ImGui_Separator(ctx)
+                                if reaper.ImGui_Selectable(ctx, "Reset to defaults##delayMeasureReset") then
+                                    appSettings.delayMeasure = {}
+                                    changed = true
+                                end
+
+                                if changed then saveAppSettings() end
+                            end
+
                             -- What the AA heading offers: filling the column in, the lengths
                             -- and words that filling and the script both go by, and emptying
                             -- the column.
@@ -7455,6 +7797,18 @@ end
                                             end
                                             setToolTipFunc("Click to fill the column in or empty it")
                                             iconColumnMenu()
+                                        elseif column_name == "Delay" then
+                                            -- The heading is where the whole column can be
+                                            -- filled in at once, and filling this one in means
+                                            -- playing every articulation and timing it.
+                                            if reaper.ImGui_IsItemClicked(ctx) then
+                                                reaper.ImGui_OpenPopup(ctx, "delayColumnMenu")
+                                            end
+                                            setToolTipFunc((tipTable[column_name] and tipTable[column_name] .. "\n" or "")
+                                                .. (delay_measure
+                                                    and "Click to measure the delays, or to empty this column"
+                                                    or "Click to empty this column"))
+                                            delayColumnMenu()
                                         else
                                             if reaper.ImGui_IsItemClicked(ctx) then
                                                 reaper.ImGui_OpenPopup(ctx, "columnHeadingMenu" .. column_name)
@@ -9148,8 +9502,282 @@ end
                             setToolTipFunc("Use cmd+alt+3 to select tab")
                             scriptShared = false
 
-                            reaper.ImGui_TextColored(ctx, 0x777777FF, 'Notation is in developement and will be updated soon')
-                            
+                            reaper.ImGui_TextColored(ctx, 0x777777FF,
+                                'Notation is in development. What is set here IS written into the script -- save it and try it on a track.')
+                            if reaper.ImGui_IsItemHovered(ctx) then
+                                setToolTipFunc(
+                                    "A score marking on a note, or a text on the staff, moves the layers this grid names.\n\n"
+                                    .. "What arrives is REAPER's own word for a marking, and for a good many of them REAPER writes nothing at all -- those cells read perfectly well to a person and no script can match them. The line below says which.\n\n"
+                                    .. "The words themselves have not been checked against every marking REAPER can write. If one does not fire, that is the likeliest reason.")
+                            end
+
+                            -- Score markings down the side, layers across the top. A cell says
+                            -- which articulation a layer goes to when the marking is on the
+                            -- note, and a marking that says nothing about a layer leaves it
+                            -- alone -- so "marcato in a slurred phrase" is two rows naming two
+                            -- different layers and neither has to know about the other.
+                            --
+                            -- Everything about what a marking IS -- how long it lasts, what it
+                            -- is about, what it can share a note with -- is in musicxml, and
+                            -- everything about the cells is in notation_grid. This draws them.
+                            if notation_grid then
+                                local layers = dynamic_layers.layersFrom(tableInfo)
+                                local notation = (layerInfo and layerInfo.notation) or {}
+
+                                -- No undo point on any of this. The Creator's undo carries
+                                -- {tableInfo, mapping} and nothing else, so layerInfo -- which
+                                -- is where the arrangement lives as well as the grid -- has
+                                -- never been undoable. Committing a snapshot here would push an
+                                -- entry that restores neither, and cmd+Z would then quietly
+                                -- undo whatever row edit came before instead.
+                                local function keepNotation(changed)
+                                    if not changed then return end
+                                    layerInfo = layerInfo or {}
+                                    -- Nothing in the grid is stored as nothing at all, so a map
+                                    -- that has been in and out of this tab is no bigger for it.
+                                    layerInfo.notation = next(notation) ~= nil and notation or nil
+                                end
+
+                                if #layers == 0 then
+                                    reaper.ImGui_TextColored(ctx, colorGrey,
+                                        "Add some articulations first -- there are no layers to point a marking at.")
+                                else
+                                    local rows = notation_grid.rows()
+                                    local attached = notation_grid.attachedCount(notation)
+                                    local linked, unlinked = notation_grid.linkable(notation)
+
+                                    reaper.ImGui_TextColored(ctx, colorGrey,
+                                        (notation_grid.hasDefault(notation) and "Default set, " or "No default, ")
+                                        .. (attached == 0 and "nothing attached."
+                                            or (attached .. (attached == 1 and " marking attached." or " markings attached."))))
+                                    if reaper.ImGui_IsItemHovered(ctx) then
+                                        -- A marking REAPER has no word for can be filled in
+                                        -- and reads perfectly well to a person, and the
+                                        -- generated script will never match it, because
+                                        -- there is nothing coming in to match. Said here
+                                        -- rather than left to be discovered.
+                                        setToolTipFunc(#unlinked == 0
+                                            and ((#linked == 0 and "Nothing attached yet."
+                                                or (#linked .. (#linked == 1 and " marking is" or " markings are")
+                                                    .. " readable from a score, and the generated script matches "
+                                                    .. (#linked == 1 and "it." or "them."))))
+                                            or ("REAPER has no notation text for "
+                                                .. table.concat(unlinked, ", ")
+                                                .. ".\nThose cells mean something to a person reading this grid, but no script can match them -- nothing comes in to match.\n"
+                                                .. (#linked > 0 and ("The other " .. #linked .. " can be read from a score.") or "")))
+                                    end
+                                    reaper.ImGui_SameLine(ctx)
+
+                                    -- The same shape as the icon column's auto fill: it works
+                                    -- out what it would do, and writing it is one undo step.
+                                    local proposals = notation_grid.guessFrom(tableInfo, layers, notation)
+                                    if #proposals == 0 then reaper.ImGui_BeginDisabled(ctx) end
+                                    if reaper.ImGui_Button(ctx, "Fill in from icons and names") then
+                                        notation = notation_grid.apply(notation, proposals)
+                                        keepNotation(true)
+                                    end
+                                    if #proposals == 0 then reaper.ImGui_EndDisabled(ctx) end
+                                    if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+                                        setToolTipFunc(#proposals == 0
+                                            and "Nothing left to read: every articulation that says what it is has been attached."
+                                            or ("Attach " .. #proposals .. " articulation" .. (#proposals == 1 and "" or "s")
+                                                .. " by the icon each was given, or failing that by its name. Leaves anything already set alone."))
+                                    end
+
+                                    reaper.ImGui_SameLine(ctx)
+                                    if attached == 0 then reaper.ImGui_BeginDisabled(ctx) end
+                                    if reaper.ImGui_Button(ctx, "Clear all") then
+                                        notation = notation_grid.clearAll()
+                                        keepNotation(true)
+                                    end
+                                    if attached == 0 then reaper.ImGui_EndDisabled(ctx) end
+
+                                    local function textW(text)
+                                        return (reaper.ImGui_CalcTextSize(ctx, text, 0, 0))
+                                    end
+                                    local cellPad = reaper.ImGui_GetStyleVar(ctx, reaper.ImGui_StyleVar_CellPadding())
+                                    local pad = math.ceil((cellPad or 4) * 2) + 4
+
+                                    -- Every column holds the longest title that can land in it,
+                                    -- so a cell never cuts a name off and a narrow layer takes
+                                    -- no more room than it needs.
+                                    local nameWidth = textW("Notation")
+                                    for _, row in ipairs(rows) do
+                                        nameWidth = math.max(nameWidth, textW("    " .. (row.label or row.name or "")))
+                                    end
+                                    local colWidth = {}
+                                    for _, layer in ipairs(layers) do
+                                        local widest = textW(layerNameOf(layer.number))
+                                        for _, art in ipairs(layer.articulations) do
+                                            widest = math.max(widest, textW(art.title ~= "" and art.title
+                                                or ("(row " .. art.row .. ")")))
+                                        end
+                                        colWidth[layer.number] = math.max(widest, 40) + pad
+                                    end
+
+                                    local flags = reaper.ImGui_TableFlags_RowBg() |
+                                                  reaper.ImGui_TableFlags_Borders() |
+                                                  reaper.ImGui_TableFlags_ScrollX() |
+                                                  reaper.ImGui_TableFlags_ScrollY() |
+                                                  reaper.ImGui_TableFlags_NoHostExtendX()
+                                    local height = math.max(60,
+                                        (windowH or 0) - reaper.ImGui_GetCursorPosY(ctx) - (bottomRowSpace() + 10))
+
+                                    if reaper.ImGui_BeginTable(ctx, 'notationTable', #layers + 1, flags,
+                                            0, height) then
+                                        reaper.ImGui_TableSetupScrollFreeze(ctx, 1, 1)
+                                        reaper.ImGui_TableSetupColumn(ctx, "Notation",
+                                            reaper.ImGui_TableColumnFlags_WidthFixed(), nameWidth + pad)
+                                        for _, layer in ipairs(layers) do
+                                            reaper.ImGui_TableSetupColumn(ctx, layerNameOf(layer.number),
+                                                reaper.ImGui_TableColumnFlags_WidthFixed(),
+                                                colWidth[layer.number])
+                                        end
+                                        reaper.ImGui_TableHeadersRow(ctx)
+
+                                        local changed = false
+                                        for _, row in ipairs(rows) do
+                                            reaper.ImGui_TableNextRow(ctx)
+                                            reaper.ImGui_TableSetColumnIndex(ctx, 0)
+
+                                            if row.heading then
+                                                -- What the group is about, and how long anything
+                                                -- in it lasts. The scope is on the heading
+                                                -- rather than on every row because a group's
+                                                -- markings all share it.
+                                                reaper.ImGui_TextColored(ctx, colorGrey, row.label)
+                                                if reaper.ImGui_IsItemHovered(ctx) then
+                                                    setToolTipFunc(row.scope == "note"
+                                                        and "One of these at most, and only on the note it is written over."
+                                                        or (row.scope == "span"
+                                                            and "Runs between two notes rather than sitting on one."
+                                                            or "A state the staff is in, from here until something cancels it."))
+                                                end
+                                            else
+                                                local shown, _ = notation_grid.columnsFor(notation, row.name,
+                                                    layers, layerInfo, layerNameOf)
+                                                local isAttached = notation_grid.attached(notation, row.name)
+
+                                                -- The Default row is not a marking and is
+                                                -- not indented under a group heading: it
+                                                -- lines up with the headings, because it is
+                                                -- above all of them rather than in one.
+                                                local inset = row.default and 0 or 12
+                                                if inset > 0 then reaper.ImGui_Indent(ctx, inset) end
+                                                if isAttached then
+                                                    reaper.ImGui_Text(ctx, row.name)
+                                                else
+                                                    reaper.ImGui_TextColored(ctx, colorGrey, row.name)
+                                                end
+                                                if inset > 0 then reaper.ImGui_Unindent(ctx, inset) end
+                                                if reaper.ImGui_IsItemHovered(ctx) then
+                                                    if row.default then
+                                                        setToolTipFunc(
+                                                            "What each layer plays when the score says nothing -- no marking on the note, nothing on the staff.\n"
+                                                            .. "Every marking below is laid on top of this, so a row only has to name the layers it changes.\n"
+                                                            .. (isAttached and "Right-click to clear it."
+                                                                or "Nothing set. Click a cell to choose an articulation."))
+                                                    elseif row.alias then
+                                                        setToolTipFunc(row.name .. " is how "
+                                                            .. table.concat(row.alias, " and ")
+                                                            .. " are written together. Set those two instead unless a score names it directly.")
+                                                    else
+                                                        setToolTipFunc(isAttached
+                                                            and "Right-click to clear this marking."
+                                                            or "Nothing attached. Click a cell to choose an articulation.")
+                                                    end
+                                                end
+                                                if reaper.ImGui_IsItemClicked(ctx, 1) and isAttached then
+                                                    notation = notation_grid.clear(notation, row.name)
+                                                    keepNotation(true)
+                                                end
+
+                                                for column, layer in ipairs(layers) do
+                                                    reaper.ImGui_TableSetColumnIndex(ctx, column)
+                                                    local chosen = notation_grid.chosen(notation, row.name, layer.number)
+                                                    local reachable = shown[layer.number] and true or false
+                                                    local id = "nt" .. row.name .. "_" .. layer.number
+
+                                                    -- A column this row has switched off is still
+                                                    -- drawn, and a cell already in it still shows
+                                                    -- what it said: putting the layer above back
+                                                    -- brings the whole row back, and a cell that
+                                                    -- vanished would look like one that was lost.
+                                                    if not reachable then reaper.ImGui_BeginDisabled(ctx) end
+                                                    local label = (chosen or "-") .. "##" .. id
+                                                    if reaper.ImGui_Selectable(ctx, label, chosen ~= nil) then
+                                                        reaper.ImGui_OpenPopup(ctx, id)
+                                                    end
+                                                    if not reachable then reaper.ImGui_EndDisabled(ctx) end
+
+                                                    if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+                                                        setToolTipFunc(not reachable
+                                                            and ("This layer is switched off by what " .. row.name
+                                                                 .. " chose further left. Change that and it comes back.")
+                                                            or (chosen and ("Set to " .. chosen .. ". Click to change it.")
+                                                                or "Nothing set. Click to choose an articulation."))
+                                                    end
+
+                                                    if reaper.ImGui_BeginPopup(ctx, id) then
+                                                        if reaper.ImGui_Selectable(ctx, "(nothing)##none" .. id, chosen == nil) then
+                                                            notation = notation_grid.setChosen(notation, row.name,
+                                                                layer.number, nil)
+                                                            keepNotation(true)
+                                                        end
+                                                        reaper.ImGui_Separator(ctx)
+                                                        -- Each name carries what it is
+                                                        -- already assigned to, so the list
+                                                        -- doubles as the overview of this
+                                                        -- layer: what is spoken for, what is
+                                                        -- spoken for twice, and what nothing
+                                                        -- has asked for yet.
+                                                        --
+                                                        -- Within THIS layer only. A title is
+                                                        -- only one articulation within one
+                                                        -- layer, so counting a namesake in
+                                                        -- another layer would be counting a
+                                                        -- different thing.
+                                                        for _, art in ipairs(layer.articulations) do
+                                                            local title = art.title
+                                                            if title ~= "" then
+                                                                local already = notation_grid.markingsFor(
+                                                                    notation, layer.number, title)
+                                                                local label = title
+                                                                if #already > 0 then
+                                                                    label = label .. "   ("
+                                                                        .. table.concat(already, ", ") .. ")"
+                                                                end
+                                                                if reaper.ImGui_Selectable(ctx, label .. "##" .. id .. art.row,
+                                                                        chosen == title) then
+                                                                    notation = notation_grid.setChosen(notation,
+                                                                        row.name, layer.number, title)
+                                                                    keepNotation(true)
+                                                                end
+                                                                if reaper.ImGui_IsItemHovered(ctx) then
+                                                                    setToolTipFunc(#already == 0
+                                                                        and (title .. " is not assigned to anything in this layer yet.")
+                                                                        or (title .. " is already what "
+                                                                            .. table.concat(already, ", ")
+                                                                            .. (#already == 1 and " asks for" or " ask for")
+                                                                            .. " in this layer. Several markings pointing at one articulation is ordinary -- staccato and staccatissimo often share a sample."))
+                                                                end
+                                                            end
+                                                        end
+                                                        if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
+                                                        reaper.ImGui_EndPopup(ctx)
+                                                    end
+                                                end
+                                            end
+                                        end
+
+                                        reaper.ImGui_EndTable(ctx)
+                                    end
+                                end
+                            else
+                                reaper.ImGui_TextColored(ctx, colorGrey,
+                                    "notation_grid.lua is missing, so the grid cannot be drawn.")
+                            end
+
                             reaper.ImGui_EndTabItem(ctx)
                         else
                             setToolTipFunc("Use cmd+alt+3 to select tab")

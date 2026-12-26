@@ -411,6 +411,12 @@ function export.importJsonString(jsonString)
                 -- written before this existed should behave as it always did.
                 columnOptions = luaTable.columnOptions or {}
 
+                -- A column that has been retired: its data comes out of the map here, at
+                -- the one point every import goes through -- a file, the clipboard, the
+                -- library, an importer. Nothing reads it any more, and a map that keeps
+                -- being handed a key nobody reads is how a retired column lives forever.
+                require("features").clearRetired(tableInfo, mapping)
+
                 genTime = luaTable.genTime or nil
                 return true, {genTime = genTime, tableInfo = tableInfo, mapping = mapping, instrumentSettings = instrumentSettings, mapName = mapName, creatorVersion = creatorVersion, layerInfo = layerInfo, columnNames = columnNames, columnOptions = columnOptions}
             end

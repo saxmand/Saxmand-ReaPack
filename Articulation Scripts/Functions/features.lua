@@ -20,6 +20,10 @@
 --   lanes    whether a lane row can carry its own value for this column
 --   always   present whether or not the mapping says so (only Title)
 --   state    what the generated script has to declare for this column (see below)
+--   retired  the column is gone: no heading, no button, and the key is stripped out of a
+--            map as it is read and as it is written. The description stays so that
+--            anything still naming the key can be found, and so the next one to go can be
+--            retired by one word rather than by deleting a block and hoping.
 
 local export = {}
 
@@ -65,7 +69,12 @@ export.list = {
         tip = "Add Layers to triggers, to have multilayered articulations.\nMultiple layers will be triggered based on articulation name." },
       selection = { kind = "options",  modifiers = { "Same", "Increment" }, default = "Same" },
     },
+    -- Retired. One articulation naming one marking could not say what a score actually
+    -- says -- a note is marcato AND slurred AND in a pizzicato passage, and that is three
+    -- markings naming three layers. The Notation tab holds that as a grid, so the column
+    -- has nothing left to carry. See notation_grid.lua.
     { key = "Notation", group = "identity", order = 140, width = { sample = "Notation     X" },
+      retired = true,
       button = { panel = "extras", at = 70, column = 1, name = "Notation", key = "O", ctrl = true,
         tip = "Use notation articulations for triggering" },
       editor = { kind = "exactFromTable", width = "set", options = "notation" },
@@ -529,6 +538,37 @@ function export.find(columnName)
     return nil
 end
 
+-- The keys of the columns that have been retired.
+--
+-- What a map is cleaned of as it is read and as it is written, so a column that is gone
+-- does not sit in everybody's saved data forever being carried about by code that has
+-- forgotten what it was for. See json_text.clearRetired.
+function export.retired()
+    local out = {}
+    for _, entry in ipairs(export.list) do
+        if entry.retired and entry.key then out[#out + 1] = entry.key end
+    end
+    return out
+end
+
+-- Takes a retired column's data out of a map.
+--
+-- Run on the way in and on the way out. On the way in because a map saved before the column
+-- went still carries it, and nothing reads it any more; on the way out because a map that
+-- came from somewhere else -- an importer, the library -- can carry it too, and a map saved
+-- from here should not hand it on.
+--
+-- Both the per-articulation value and the mapping's "this column is on", since a column that
+-- is gone is not on.
+function export.clearRetired(tableInfo, mapping)
+    for _, key in ipairs(export.retired()) do
+        for _, art in ipairs(tableInfo or {}) do
+            art[key] = nil
+        end
+        if type(mapping) == "table" then mapping[key] = nil end
+    end
+end
+
 function export.numberIn(columnName, family)
     local entry, n = export.find(columnName)
     if entry and entry.family == family then return n end
@@ -607,7 +647,10 @@ function export.order(mapping)
             -- inCell: carried in another column's cell rather than in one of its own,
             -- so it is part of the map and of the buttons but never part of the table's
             -- layout. Colour boxes: the articulation's in Title, the group's in Group.
-            if entry and not entry.inCell then
+            -- retired: the column is gone, and a map saved before it went still says it
+            -- is on. Filtered here rather than at every caller, so a retired column cannot
+            -- come back through one that forgot.
+            if entry and not entry.inCell and not entry.retired then
                 columns[#columns + 1] = { name = name, order = entry.order, number = number or 0 }
             end
         end
@@ -671,7 +714,7 @@ function export.buttons(panel)
     local found = {}
     for _, entry in ipairs(export.list) do
         local button = entry.button
-        if button and button.panel == panel then
+        if button and button.panel == panel and not entry.retired then
             found[#found + 1] = {
                 at          = button.at or 0,
                 column      = button.column or 1,
