@@ -394,4 +394,109 @@ function export.readingFor(dynamics, level)
     return out
 end
 
+--------------------------------------------------------------------------------
+-- The accents
+--------------------------------------------------------------------------------
+--
+-- fp, sfz and the rest are not levels. A level is where the instrument is until the score
+-- says otherwise; an accent is something that happens at one place and is then over. So
+-- each is a small shape rather than a number: what it hits, how long that is held, how long
+-- it takes to fall away, and where it ends up.
+--
+--   hit     a level ("f"), or "+2" for that many levels above where the part is standing
+--   hold    beats the hit is held
+--   fall    beats it takes to get from the hit to where it settles
+--   settle  a level ("p"), "back" for where the part was standing, or "-2" for that many
+--           levels under the hit
+--   on      whether this instrument plays the marking at all
+--
+-- Stored under dynamics.accents, one small table per marking and only the keys somebody
+-- changed. Anything not stored is the default below, so a map that has never been near
+-- these plays them all by the defaults.
+
+export.ACCENTS = { "fp", "sfp", "sfz", "sf", "fz", "sffz", "rfz", "rf" }
+
+export.ACCENT_DEFAULTS = {
+    fp   = { on = true, hit = "f",  hold = 0.25, fall = 0.5,  settle = "p" },
+    sfp  = { on = true, hit = "+2", hold = 0.25, fall = 0.5,  settle = "p" },
+    sfz  = { on = true, hit = "+2", hold = 0.25, fall = 0.25, settle = "back" },
+    sf   = { on = true, hit = "+2", hold = 0.25, fall = 0.25, settle = "back" },
+    fz   = { on = true, hit = "+2", hold = 0.25, fall = 0.25, settle = "back" },
+    sffz = { on = true, hit = "+3", hold = 0.25, fall = 0.25, settle = "back" },
+    rfz  = { on = true, hit = "+1", hold = 0.5,  fall = 0.5,  settle = "back" },
+    rf   = { on = true, hit = "+1", hold = 0.5,  fall = 0.5,  settle = "back" },
+}
+
+-- What a hit and a settle can be set to, in the order a menu offers them.
+export.ACCENT_HITS = { "+1", "+2", "+3", "fff", "ff", "f", "mf", "mp", "p", "pp", "ppp" }
+export.ACCENT_SETTLES = { "back", "-1", "-2", "-3", "fff", "ff", "f", "mf", "mp", "p", "pp", "ppp" }
+
+-- The same, as a person reads them.
+function export.accentChoiceLabel(choice)
+    choice = tostring(choice or "")
+    if choice == "back" then return "back where it was" end
+    local up = choice:match("^%+(%d+)$")
+    if up then return up .. (up == "1" and " level up" or " levels up") end
+    local down = choice:match("^%-(%d+)$")
+    if down then return down .. (down == "1" and " level under" or " levels under") end
+    return export.LABELS[choice] or choice
+end
+
+function export.isAccent(token)
+    return export.ACCENT_DEFAULTS[tostring(token or ""):lower()] ~= nil
+end
+
+-- The rule a marking is played by: the map's own where it has said, the default for
+-- everything it has not. Always a whole rule, and a fresh table -- changing what comes back
+-- changes nothing.
+function export.accentRule(dynamics, token)
+    token = tostring(token or ""):lower()
+    local default = export.ACCENT_DEFAULTS[token]
+    if not default then return nil end
+    local own = dynamics and type(dynamics.accents) == "table" and dynamics.accents[token]
+    local rule = {}
+    for key, value in pairs(default) do
+        local mine = nil
+        if type(own) == "table" then mine = own[key] end
+        if mine == nil then mine = value end
+        rule[key] = mine
+    end
+    return rule
+end
+
+-- Whether the map has said anything about its accents itself.
+function export.accentsSet(dynamics)
+    local accents = dynamics and dynamics.accents
+    if type(accents) ~= "table" then return false end
+    for _, own in pairs(accents) do
+        if type(own) == "table" and next(own) ~= nil then return true end
+    end
+    return false
+end
+
+-- One key of one rule. Setting it to what the default already says stores nothing, so a
+-- rule dragged away and back again is a rule that was never touched.
+function export.setAccent(dynamics, token, key, value)
+    token = tostring(token or ""):lower()
+    local default = export.ACCENT_DEFAULTS[token]
+    if not dynamics or not default or default[key] == nil then return dynamics end
+    if key == "hold" or key == "fall" then
+        value = tonumber(value) or 0
+        if value < 0 then value = 0 end
+    elseif key == "on" then
+        value = value and true or false
+    end
+    dynamics.accents = dynamics.accents or {}
+    local own = dynamics.accents[token] or {}
+    if value == default[key] then own[key] = nil else own[key] = value end
+    dynamics.accents[token] = next(own) ~= nil and own or nil
+    if next(dynamics.accents) == nil then dynamics.accents = nil end
+    return dynamics
+end
+
+function export.resetAccents(dynamics)
+    if dynamics then dynamics.accents = nil end
+    return dynamics
+end
+
 return export

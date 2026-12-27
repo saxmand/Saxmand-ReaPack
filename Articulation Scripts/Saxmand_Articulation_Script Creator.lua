@@ -353,9 +353,116 @@ local function notationDynamicsPanel()
             instrumentSettings.dynamics = nil
         end
         if reaper.ImGui_IsItemHovered(ctx) then
-            setToolTipFunc("Forgets this map's own numbers, so it is read with the standard\n" ..
-                "table again -- and stores nothing, so a map that has been in and out\n" ..
-                "of this tab is no bigger for it.")
+            setToolTipFunc("Forgets this map's own numbers and accent rules, so it is read with\n" ..
+                "the standard table again -- and stores nothing, so a map that has been\n" ..
+                "in and out of this tab is no bigger for it.")
+        end
+    end
+
+    --------------------------------------------------------------------
+    -- The accents: fp, sfz and the rest
+    --------------------------------------------------------------------
+    reaper.ImGui_Spacing(ctx)
+    reaper.ImGui_Separator(ctx)
+    reaper.ImGui_Spacing(ctx)
+    local accentsSet = notation_dynamics.accentsSet(dynamics)
+    reaper.ImGui_TextColored(ctx, colorGrey, accentsSet
+        and "Accents -- this map's own rules."
+        or "Accents -- the default rules, and changing any of them makes them this map's own.")
+    if reaper.ImGui_IsItemHovered(ctx) then
+        setToolTipFunc(
+            "What fp, sfz and the rest do when a score's dynamics are written out as CC.\n\n" ..
+            "An accent is not a level the part stays at. It hits something, holds it,\n" ..
+            "falls away and settles -- and each of those is set here per marking.\n\n" ..
+            "Untick one and it is left alone: the conversion names it and plays nothing.")
+    end
+
+    if reaper.ImGui_BeginTable(ctx, "notationAccentGrid", 5, tableFlags) then
+        reaper.ImGui_TableSetupColumn(ctx, "Marking", reaper.ImGui_TableColumnFlags_WidthFixed(), 90)
+        reaper.ImGui_TableSetupColumn(ctx, "Hits", reaper.ImGui_TableColumnFlags_WidthFixed(), 130)
+        reaper.ImGui_TableSetupColumn(ctx, "Held (beats)", reaper.ImGui_TableColumnFlags_WidthFixed(), 110)
+        reaper.ImGui_TableSetupColumn(ctx, "Falls over (beats)", reaper.ImGui_TableColumnFlags_WidthFixed(), 110)
+        reaper.ImGui_TableSetupColumn(ctx, "Settles", reaper.ImGui_TableColumnFlags_WidthFixed(), 150)
+        reaper.ImGui_TableHeadersRow(ctx)
+
+        for _, token in ipairs(notation_dynamics.ACCENTS) do
+            local rule = notation_dynamics.accentRule(dynamics, token)
+            reaper.ImGui_PushID(ctx, "accent" .. token)
+            reaper.ImGui_TableNextRow(ctx)
+
+            reaper.ImGui_TableNextColumn(ctx)
+            if reaper.ImGui_Checkbox(ctx, token, rule.on) then
+                notation_dynamics.setAccent(mine(), token, "on", not rule.on)
+            end
+            if reaper.ImGui_IsItemHovered(ctx) then
+                setToolTipFunc("Whether this instrument plays " .. token .. " at all.")
+            end
+
+            if not rule.on then
+                for _ = 1, 4 do
+                    reaper.ImGui_TableNextColumn(ctx)
+                    reaper.ImGui_TextColored(ctx, colorGrey, "--")
+                end
+            else
+                reaper.ImGui_TableNextColumn(ctx)
+                reaper.ImGui_SetNextItemWidth(ctx, 120)
+                if reaper.ImGui_BeginCombo(ctx, "##hit", notation_dynamics.accentChoiceLabel(rule.hit)) then
+                    for _, choice in ipairs(notation_dynamics.ACCENT_HITS) do
+                        if reaper.ImGui_Selectable(ctx, notation_dynamics.accentChoiceLabel(choice),
+                                choice == rule.hit) then
+                            notation_dynamics.setAccent(mine(), token, "hit", choice)
+                        end
+                    end
+                    reaper.ImGui_EndCombo(ctx)
+                end
+                if reaper.ImGui_IsItemHovered(ctx) then
+                    setToolTipFunc("What the accent goes to: a dynamic of its own, or so many\n" ..
+                        "levels above wherever the part is standing when it comes.")
+                end
+
+                for _, key in ipairs({ "hold", "fall" }) do
+                    reaper.ImGui_TableNextColumn(ctx)
+                    reaper.ImGui_SetNextItemWidth(ctx, 100)
+                    local changed, value = reaper.ImGui_SliderDouble(ctx, "##" .. key,
+                        tonumber(rule[key]) or 0, 0, 2, "%.2f")
+                    if changed then
+                        notation_dynamics.setAccent(mine(), token, key, value)
+                    end
+                    if reaper.ImGui_IsItemHovered(ctx) then
+                        setToolTipFunc(key == "hold"
+                            and "Beats the hit is held before it starts to fall. 0 falls at once."
+                            or "Beats it takes to get from the hit to where it settles. 0 drops at once.")
+                    end
+                end
+
+                reaper.ImGui_TableNextColumn(ctx)
+                reaper.ImGui_SetNextItemWidth(ctx, 140)
+                if reaper.ImGui_BeginCombo(ctx, "##settle", notation_dynamics.accentChoiceLabel(rule.settle)) then
+                    for _, choice in ipairs(notation_dynamics.ACCENT_SETTLES) do
+                        if reaper.ImGui_Selectable(ctx, notation_dynamics.accentChoiceLabel(choice),
+                                choice == rule.settle) then
+                            notation_dynamics.setAccent(mine(), token, "settle", choice)
+                        end
+                    end
+                    reaper.ImGui_EndCombo(ctx)
+                end
+                if reaper.ImGui_IsItemHovered(ctx) then
+                    setToolTipFunc("Where the part is once the accent is over: back where it was,\n" ..
+                        "so many levels under the hit, or a dynamic of its own -- which\n" ..
+                        "is then where the part stays until the score says otherwise.")
+                end
+            end
+            reaper.ImGui_PopID(ctx)
+        end
+        reaper.ImGui_EndTable(ctx)
+    end
+
+    if accentsSet then
+        if reaper.ImGui_Button(ctx, "Accents back to default") then
+            notation_dynamics.resetAccents(dynamics)
+        end
+        if reaper.ImGui_IsItemHovered(ctx) then
+            setToolTipFunc("Forgets this map's own accent rules and leaves its numbers alone.")
         end
     end
 end

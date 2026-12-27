@@ -920,6 +920,17 @@ function export.commit(take, edits)
         end
     end
 
+    -- A note's velocity, for the dynamics again. Nothing else about the note is said, so
+    -- nothing else about it changes.
+    for _, edit in ipairs(edits) do
+        if edit.kind == "setVel" then
+            if not reaper.MIDI_SetNote(take, edit.index, nil, nil, nil, nil, nil, nil,
+                    edit.velocity, true) then
+                refused = refused + 1
+            end
+        end
+    end
+
     reaper.MIDI_Sort(take)
 
     if shaped then
@@ -1077,7 +1088,7 @@ function export.run(what, ctx, takes)
 
     local merged = { converted = 0, skipped = 0, stripped = 0, kept = 0, staff = 0,
                      engraved = 0, markings = 0, gradual = 0, points = 0, removed = 0,
-                     replaced = 0, stranded = 0,
+                     replaced = 0, stranded = 0, accents = 0, velocities = 0, off = {},
                      uncovered = {}, noWord = {}, lonely = {}, unplaced = {},
                      overruled = {}, unread = {}, takes = 0 }
 
@@ -1118,7 +1129,7 @@ function export.run(what, ctx, takes)
         end
         for _, field in ipairs({ "converted", "skipped", "stripped", "kept", "staff",
                                  "engraved", "markings", "gradual", "points", "removed",
-                                 "replaced", "stranded" }) do
+                                 "replaced", "stranded", "accents", "velocities" }) do
             merged[field] = merged[field] + (report[field] or 0)
         end
         -- Which lane the dynamics were read from, and whether the map had numbers of its
@@ -1133,6 +1144,7 @@ function export.run(what, ctx, takes)
         gather(merged.noWord, report.noWord)
         gather(merged.lonely, report.lonely)
         gather(merged.unread, report.unread)
+        gather(merged.off, report.off)
         gather(merged.unplaced, report.unplaced)
         gather(merged.overruled, report.overruled,
             function(entry) return entry.layer .. "\0" .. entry.kept .. "\0" .. entry.over end)
@@ -1141,7 +1153,8 @@ function export.run(what, ctx, takes)
     reaper.Undo_EndBlock(export.UNDO[what] or "Notation", -1)
 
     for _, list in ipairs({ merged.uncovered, merged.noWord, merged.lonely,
-                            merged.unplaced, merged.overruled, merged.unread }) do
+                            merged.unplaced, merged.overruled, merged.unread,
+                            merged.off }) do
         list.seen = nil
     end
     return merged
@@ -1193,6 +1206,14 @@ function export.summary(what, report, layerName)
             if report.gradual > 0 then
                 said[#said + 1] = report.gradual ..
                     (report.gradual == 1 and " hairpin" or " hairpins")
+            end
+            if (report.accents or 0) > 0 then
+                said[#said + 1] = report.accents ..
+                    (report.accents == 1 and " accent" or " accents")
+            end
+            if (report.velocities or 0) > 0 then
+                said[#said + 1] = report.velocities ..
+                    (report.velocities == 1 and " note" or " notes") .. " given a velocity"
             end
             if (report.stranded or 0) > 0 then
                 said[#said + 1] = report.stranded ..
@@ -1247,7 +1268,10 @@ function export.summary(what, report, layerName)
         said[#said + 1] = marking .. " wanted on a note with nothing beside it to span to"
     end
     for _, token in ipairs(report.unread or {}) do
-        said[#said + 1] = "'" .. token .. "' is not a level or a hairpin, and was left"
+        said[#said + 1] = "'" .. token .. "' is not a level, an accent or a hairpin, and was left"
+    end
+    for _, token in ipairs(report.off or {}) do
+        said[#said + 1] = "'" .. token .. "' is switched off in this script's dynamics, and was left"
     end
     for _, part in ipairs(report.unplaced or {}) do
         said[#said + 1] = "'" .. part .. "' is in no layer of this script"

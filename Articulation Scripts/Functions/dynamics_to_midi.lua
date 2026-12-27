@@ -38,8 +38,14 @@
 -- level is set a beat ahead of where it is written, for an instrument that plays ahead of
 -- the beat and would otherwise sound its first note on whatever the lane held before.
 --
--- Note velocities are not touched. A lane is something this can own outright; the notes'
--- velocities may be somebody's playing.
+-- AN ACCENT. `TRAC dynamic sfz`, fp and the rest. Not a level the part then stays at but a
+-- small shape at one place: what it hits, how long that is held, how long it falls, and
+-- where it settles. Each is a rule on the script's Dynamics page (notation_dynamics), with
+-- a default for a script that has never said, and can be switched off there.
+--
+-- Note velocities are set off the same reading, by the map's velocity row: each note gets
+-- what the curve is at where it starts. That is a setting, and can be turned off for a part
+-- whose velocities are somebody's playing.
 
 local export = {}
 
@@ -60,7 +66,81 @@ export.DEFAULTS = {
     leadBeats = 1.0,
     -- Where a hairpin starts when nothing says: no level standing and none written after.
     startLevel = "mp",
+    -- Whether each note's velocity is set from the curve as well.
+    velocities = true,
+    -- Whether a hairpin following another of the same direction, with no level written
+    -- between them, is the same gesture again -- starting back where the first did and
+    -- arriving where it arrived -- rather than a second step further on.
+    similar = true,
+    -- How close together, start to start in beats, two hairpins have to be for that.
+    similarBeats = 4,
 }
+
+-- The knobs in the order a menu shows them, and what each may be set to.
+export.SETTINGS = {
+    { key = "easeBeats",    kind = "beats", min = 0, max = 4 },
+    { key = "stepBy",       kind = "count", min = 1, max = 4 },
+    { key = "arriveBeats",  kind = "beats", min = 0, max = 4 },
+    { key = "leadBeats",    kind = "beats", min = 0, max = 4 },
+    { key = "startLevel",   kind = "level" },
+    { key = "velocities",   kind = "flag" },
+    { key = "similar",      kind = "flag" },
+    { key = "similarBeats", kind = "beats", min = 0, max = 16 },
+}
+
+local EXT_SECTION, EXT_PREFIX = "articulationMap", "dynamicsToCC_"
+
+-- What somebody has set, over the defaults. These are how the person likes a score played
+-- rather than anything about one library, so they are kept with the user and not in a
+-- script -- the script keeps its numbers and its accents.
+function export.settings()
+    local out = {}
+    for key, value in pairs(export.DEFAULTS) do out[key] = value end
+    if not (reaper and reaper.GetExtState) then return out end
+    for _, setting in ipairs(export.SETTINGS) do
+        local stored = reaper.GetExtState(EXT_SECTION, EXT_PREFIX .. setting.key)
+        if stored and stored ~= "" then
+            if setting.kind == "flag" then
+                out[setting.key] = stored == "1"
+            elseif setting.kind == "level" then
+                if dynamics_model.isLevel(stored) then out[setting.key] = stored end
+            else
+                local number = tonumber(stored)
+                if number then
+                    if number < setting.min then number = setting.min end
+                    if number > setting.max then number = setting.max end
+                    out[setting.key] = number
+                end
+            end
+        end
+    end
+    return out
+end
+
+-- Whether anything is set away from its default.
+function export.settingsChanged()
+    local now = export.settings()
+    for key, value in pairs(export.DEFAULTS) do
+        if now[key] ~= value then return true end
+    end
+    return false
+end
+
+function export.setSetting(key, value)
+    if export.DEFAULTS[key] == nil then return end
+    if value == export.DEFAULTS[key] then
+        reaper.DeleteExtState(EXT_SECTION, EXT_PREFIX .. key, true)
+        return
+    end
+    if type(value) == "boolean" then value = value and "1" or "0" end
+    reaper.SetExtState(EXT_SECTION, EXT_PREFIX .. key, tostring(value), true)
+end
+
+function export.resetSettings()
+    for _, setting in ipairs(export.SETTINGS) do
+        reaper.DeleteExtState(EXT_SECTION, EXT_PREFIX .. setting.key, true)
+    end
+end
 
 local function option(opts, key)
     local value = opts and opts[key]
@@ -76,23 +156,35 @@ end
 -- The words
 --------------------------------------------------------------------------------
 
--- Every way a score spells the two directions. REAPER's own hairpins and a MusicXML wedge
--- both say crescendo and diminuendo in full; the short forms are what arrives as text.
-local GRADUAL = {
-    crescendo = "crescendo", ["cresc."] = "crescendo", cresc = "crescendo",
-    diminuendo = "diminuendo", ["dim."] = "diminuendo", dim = "diminuendo",
-    decrescendo = "diminuendo", ["decresc."] = "diminuendo", decresc = "diminuendo",
-}
+-- The two directions as a score writes them in words, which is a good many ways:
+-- cresc., crescendo, poco a poco cresc., cresc. molto, dim., dimin., decresc., and the
+-- Italian for dying away. Read a word at a time, so whatever is written round the word that
+-- matters does not stop it being found.
+local QUIETER_WORDS = { dim = true, decr = true, morendo = true, calando = true,
+                        smorzando = true, perdendosi = true }
+function export.gradualIn(text)
+    text = tostring(text or ""):lower()
+    for word in text:gmatch("%a+") do
+        if word == "cres" or word:find("^cresc") then return "crescendo" end
+        if QUIETER_WORDS[word] or word:find("^dimin") or word:find("^decresc") then
+            return "diminuendo"
+        end
+    end
+    return nil
+end
 
--- What a word out of a score is: "level" and which, "gradual" and which way, or nothing.
+-- What a word out of a score is: "level" and which, "accent" and which, "gradual" and which
+-- way, or nothing.
 --
--- Nothing is the honest answer for sfz, fp and the rest of the accents. They are not a
--- level the part then stays at, and playing one as if it were would move every note after
--- it -- so they are left for the caller to name rather than guessed at.
+-- sfz, fp and the rest are accents, played by the rule the script has for each. Nothing
+-- is the answer for a word that is none of the three, which the caller names rather than
+-- guesses at.
 function export.classify(token)
     token = tostring(token or ""):lower()
     if dynamics_model.isLevel(token) then return "level", token end
-    if GRADUAL[token] then return "gradual", GRADUAL[token] end
+    if dynamics_model.isAccent(token) then return "accent", token end
+    local gradual = export.gradualIn(token)
+    if gradual then return "gradual", gradual end
     -- More p's than the table has is still the quietest there is, and the same at the top.
     if token:match("^pppp+$") then return "level", "ppp" end
     if token:match("^ffff+$") then return "level", "fff" end
@@ -213,8 +305,8 @@ function export.shape(markings, dynamics, opts)
     local sorted = {}
     for i, marking in ipairs(markings or {}) do
         local level = marking.level and export.snap(dynamics, marking.level)
-        if marking.ppq and (level or marking.gradual) then
-            sorted[#sorted + 1] = { ppq = marking.ppq, level = level,
+        if marking.ppq and (level or marking.gradual or marking.accent) then
+            sorted[#sorted + 1] = { ppq = marking.ppq, level = level, accent = marking.accent,
                                     gradual = marking.gradual, endPpq = marking.endPpq,
                                     order = marking.order or i }
         end
@@ -228,12 +320,20 @@ function export.shape(markings, dynamics, opts)
     -- One point to a position. A later word about the same place replaces an earlier one,
     -- which is what lets a hairpin take over the level written under its start.
     local at = {}
-    local function put(ppq, level, ramp)
-        at[ppq] = { ppq = ppq, level = level, ramp = ramp }
+    local function put(ppq, level, ramp, sudden)
+        at[ppq] = { ppq = ppq, level = level, ramp = ramp, sudden = sudden }
+        return at[ppq]
     end
 
     local standing, open = nil, nil
-    local count = { hairpins = 0, stranded = 0 }
+    local count = { hairpins = 0, stranded = 0, accents = 0, off = {} }
+
+    -- The last hairpin written, for as long as no level has been said since.
+    local similar = option(opts, "similar")
+    local similarWithin = option(opts, "similarBeats") * ppqPerBeat
+    local lastHairpin = nil
+    -- Where the last accent's shape runs to, and the points it put after its own position.
+    local busyUntil, tail = nil, {}
 
     -- A hairpin is written out when what it arrives at is known, which is not until the
     -- marking after it has been seen. `arrival` is the level a score wrote for it, or nil
@@ -253,13 +353,101 @@ function export.shape(markings, dynamics, opts)
             end
         else
             from = from or export.snap(dynamics, option(opts, "startLevel"))
+            -- The same gesture again: back to where the one before started, so that it
+            -- arrives where that one arrived.
+            if hairpin.similar then
+                from = export.step(dynamics, from, hairpin.gradual, -stepBy)
+            end
             to = export.step(dynamics, from, hairpin.gradual, stepBy)
         end
-        put(hairpin.ppq, from, from ~= to and "hairpin" or nil)
+        local startAt = hairpin.ppq
+        local there = at[startAt]
+        if hairpin.similar and there and there.level ~= from then
+            -- The one before ends on this very tick, at the level this one is stepping
+            -- back from. Its end stays, and this starts a tick after it.
+            startAt = startAt + 1
+            put(startAt, from, from ~= to and "hairpin" or nil, true)
+        else
+            put(startAt, from, from ~= to and "hairpin" or nil)
+        end
         -- A written arrival puts its own point, as any level does.
         if not arrival then put(atPpq, to) end
         count.hairpins = count.hairpins + 1
         standing = to
+        lastHairpin = { gradual = hairpin.gradual, ppq = hairpin.ppq }
+    end
+
+    -- A hit or a settle as a level: one written out, or so many levels from another.
+    local function resolve(choice, from, gradual)
+        local by = tonumber(tostring(choice):match("^[%+%-](%d+)$"))
+        if by then return export.step(dynamics, from, gradual, by) end
+        return export.snap(dynamics, choice) or from
+    end
+
+    -- An accent's points are its own until something else is said. A marking written
+    -- inside one cuts it short there.
+    local function cutTail(ppq)
+        for _, tailPpq in ipairs(tail) do
+            if tailPpq >= ppq then at[tailPpq] = nil end
+        end
+        tail, busyUntil = {}, nil
+    end
+
+    local function accent(marking)
+        local rule = dynamics_model.accentRule(dynamics, marking.accent)
+        if not rule or not rule.on then
+            if not count.off[marking.accent] then
+                count.off[marking.accent] = true
+                count.off[#count.off + 1] = marking.accent
+            end
+            return
+        end
+        cutTail(marking.ppq)
+        if open then
+            -- A hairpin running into an accent arrives at what the accent hits, where
+            -- that is a level written out. Where it is so many levels up, the hairpin
+            -- goes where it would have gone -- ending a tick short where it runs right up
+            -- to the accent, so the hit is still a hit -- and the accent is taken from
+            -- there.
+            local written = dynamics_model.isLevel(rule.hit) and export.snap(dynamics, rule.hit)
+            if written and (open.endPpq == nil or marking.ppq - open.endPpq <= arrive) then
+                close(open, marking.ppq, written)
+            else
+                local endAt = open.endPpq or marking.ppq
+                if endAt >= marking.ppq then endAt = marking.ppq - 1 end
+                close(open, endAt)
+            end
+            open = nil
+        end
+        local base = standing or export.snap(dynamics, option(opts, "startLevel"))
+        local hit = resolve(rule.hit, base, "crescendo")
+        local settle = rule.settle == "back" and base or resolve(rule.settle, hit, "diminuendo")
+        local hold = round((tonumber(rule.hold) or 0) * ppqPerBeat)
+        local fall = round((tonumber(rule.fall) or 0) * ppqPerBeat)
+        -- Hitting where the part already is and settling there is nothing happening.
+        if hit == settle and settle == standing then return end
+        local first
+        if hit == settle or hold + fall <= 0 then
+            -- No time to be anything in, or nowhere to fall to: it is where it settles.
+            first = put(marking.ppq, settle, nil, true)
+        else
+            if hold > 0 then
+                first = put(marking.ppq, hit, nil, true)
+                if fall > 0 then put(marking.ppq + hold, hit, "ease") end
+            else
+                first = put(marking.ppq, hit, "ease", true)
+            end
+            put(marking.ppq + hold + fall, settle, nil, fall <= 0)
+            if hold > 0 and fall > 0 then tail[#tail + 1] = marking.ppq + hold end
+            tail[#tail + 1] = marking.ppq + hold + fall
+            busyUntil = marking.ppq + hold + fall
+        end
+        -- With nothing standing before it, what leads in is where the part was taken to
+        -- be, not the hit.
+        if standing == nil then first.leadLevel = base end
+        count.accents = count.accents + 1
+        standing = settle
+        lastHairpin = nil
     end
 
     for _, marking in ipairs(sorted) do
@@ -269,9 +457,18 @@ function export.shape(markings, dynamics, opts)
                 -- would, or here if it never said or said later than this.
                 close(open, open.endPpq and math.min(open.endPpq, marking.ppq) or marking.ppq)
             end
-            open = { ppq = marking.ppq, gradual = marking.gradual, endPpq = marking.endPpq,
-                     from = standing }
+            -- A hairpin written under an accent starts where the accent is done.
+            local startPpq = marking.ppq
+            if busyUntil and busyUntil > startPpq then startPpq = busyUntil end
+            open = { ppq = startPpq, gradual = marking.gradual, endPpq = marking.endPpq,
+                     from = standing,
+                     similar = similar and lastHairpin ~= nil
+                         and lastHairpin.gradual == marking.gradual
+                         and marking.ppq - lastHairpin.ppq < similarWithin }
+        elseif marking.accent then
+            accent(marking)
         else
+            cutTail(marking.ppq)
             if open then
                 if open.endPpq == nil or marking.ppq - open.endPpq <= arrive then
                     close(open, marking.ppq, marking.level)
@@ -282,6 +479,8 @@ function export.shape(markings, dynamics, opts)
             end
             put(marking.ppq, marking.level)
             standing = marking.level
+            -- A level said is a new place to start from: the next hairpin is no repeat.
+            lastHairpin = nil
         end
     end
     -- The last one has nothing after it to arrive at: its own end, or the end of the part
@@ -300,7 +499,8 @@ function export.shape(markings, dynamics, opts)
         local eased = {}
         for i, point in ipairs(points) do
             local before = points[i - 1]
-            if before and not before.ramp and before.level ~= point.level then
+            if before and not before.ramp and not point.sudden
+                    and before.level ~= point.level then
                 if point.ppq - ease > before.ppq then
                     eased[#eased + 1] = { ppq = point.ppq - ease, level = before.level,
                                           ramp = "ease" }
@@ -320,7 +520,7 @@ function export.shape(markings, dynamics, opts)
     if first and lead > 0 then
         local leadAt = math.max(0, first.ppq - lead)
         if leadAt < first.ppq then
-            table.insert(points, 1, { ppq = leadAt, level = first.level })
+            table.insert(points, 1, { ppq = leadAt, level = first.leadLevel or first.level })
         end
     end
 
@@ -378,6 +578,19 @@ end
 -- A dynamic event, or cresc. / dim. written as staff text -- which is how a score says a
 -- hairpin it does not draw, and how the MusicXML importer brings one in. Any other staff
 -- text is a playing technique and is the notation grid's business, not this one's.
+-- What a staff text says, whole: everything after `TRAC text`, less the position and
+-- length REAPER keeps behind it and any quotes it was written in.
+function export.staffText(msg)
+    local rest = tostring(msg or ""):match("^TRAC%s+text%s+(.-)%s*$")
+    if not rest then return nil end
+    local trimmed
+    repeat
+        trimmed = rest:match("^(.-)%s+ypos%s+%-?[%d%.]+$") or rest:match("^(.-)%s+len%s+%-?[%d%.]+$")
+        if trimmed then rest = trimmed end
+    until not trimmed
+    return (rest:gsub("^[\"']", ""):gsub("[\"']$", ""))
+end
+
 function export.read(take, ppqPerBeat)
     local notation_text = require("notation_text")
     ppqPerBeat = ppqPerBeat or 960
@@ -395,11 +608,15 @@ function export.read(take, ppqPerBeat)
                     unread[#unread + 1] = trac.value
                 end
             elseif trac and trac.kind == "text" then
-                what, value = export.classify(trac.value)
-                if what ~= "gradual" then what = nil end
+                -- The whole of what was written, not its first word: "poco a poco cresc."
+                -- says which way in its last.
+                value = export.gradualIn(export.staffText(msg))
+                what = value and "gradual" or nil
             end
             if what == "level" then
                 markings[#markings + 1] = { ppq = round(ppq), level = value, order = i }
+            elseif what == "accent" then
+                markings[#markings + 1] = { ppq = round(ppq), accent = value, order = i }
             elseif what == "gradual" then
                 -- The length is in beats, which is what dynamics_from_midi writes and what
                 -- a MusicXML wedge comes in as. No length, or none to speak of, is a
@@ -477,8 +694,49 @@ end
 --
 -- The whole take, whatever is selected: a dynamic sits on the staff and has no note to be
 -- selected with, which is the rule the other two dynamics entries go by as well.
+-- A lane's value at a position: what its last point says, or the way along the line to the
+-- next where that point ramps. Before the first point it is the first.
+function export.valueAt(lane, ppq)
+    local before, after
+    for _, point in ipairs(lane or {}) do
+        if point.ppq <= ppq then before = point else after = point; break end
+    end
+    if not before then return after and after.value or nil end
+    if before.shape ~= 1 or not after or after.ppq == before.ppq then return before.value end
+    local along = (ppq - before.ppq) / (after.ppq - before.ppq)
+    return round(before.value + (after.value - before.value) * along)
+end
+
+-- The velocity each note should have: what the map's velocity row is at where the note
+-- starts. Only the notes it would change, as edits. Never 0, which is no note at all.
+function export.velocityEdits(take, points, dynamics)
+    local row = dynamics_model.velocityRow(dynamics)
+        or dynamics_model.velocityRow(dynamics_model.standard())
+    local lane = export.pointsFor(points, dynamics, row)
+    local edits = {}
+    if #lane == 0 then return edits end
+    local _, count = reaper.MIDI_CountEvts(take)
+    for i = 0, count - 1 do
+        local ok, _, _, startPpq, _, _, _, velocity = reaper.MIDI_GetNote(take, i)
+        if ok then
+            local want = export.valueAt(lane, startPpq)
+            if want then
+                if want < 1 then want = 1 end
+                if want > 127 then want = 127 end
+                if want ~= velocity then
+                    edits[#edits + 1] = { kind = "setVel", index = i, velocity = want }
+                end
+            end
+        end
+    end
+    return edits
+end
+
 function export.plan(take, instrumentSettings, opts)
-    opts = opts or {}
+    -- What was handed over, over what the person has set, over the defaults.
+    local given = opts or {}
+    opts = export.settings()
+    for key, value in pairs(given) do opts[key] = value end
     local dynamics = dynamics_model.of(instrumentSettings)
     local rows = export.rowsFor(dynamics)
     -- A map with dynamics of its own and no CC among them -- velocities only -- is written
@@ -498,18 +756,18 @@ function export.plan(take, instrumentSettings, opts)
 
     local markings, unread = export.read(take, ppqPerBeat)
     local report = { markings = #markings, gradual = 0, points = 0, replaced = 0,
-                     stranded = 0, to = table.concat(labels, " and "), unread = unread,
+                     stranded = 0, accents = 0, velocities = 0, off = {}, to = table.concat(labels, " and "), unread = unread,
                      standard = dynamics.standard, fallback = fellBack or nil }
 
-    local points, count = export.shape(markings, dynamics, {
-        ppqPerBeat = ppqPerBeat,
-        endPpq = opts.endPpq or export.partEnd(take),
-        stepBy = opts.stepBy, arriveBeats = opts.arriveBeats,
-        easeBeats = opts.easeBeats, leadBeats = opts.leadBeats,
-        startLevel = opts.startLevel,
-    })
+    local shapeOpts = {}
+    for key, value in pairs(opts) do shapeOpts[key] = value end
+    shapeOpts.ppqPerBeat = ppqPerBeat
+    shapeOpts.endPpq = opts.endPpq or export.partEnd(take)
+    local points, count = export.shape(markings, dynamics, shapeOpts)
     report.gradual = count.hairpins
     report.stranded = count.stranded
+    report.accents = count.accents
+    for _, token in ipairs(count.off) do report.off[#report.off + 1] = token end
 
     local chan = export.channelFor(take)
     local edits = {}
@@ -529,6 +787,13 @@ function export.plan(take, instrumentSettings, opts)
                                       cc = row.cc, value = point.value, shape = point.shape }
                 report.points = report.points + 1
             end
+        end
+    end
+
+    if opts.velocities then
+        for _, edit in ipairs(export.velocityEdits(take, points, dynamics)) do
+            edits[#edits + 1] = edit
+            report.velocities = report.velocities + 1
         end
     end
 

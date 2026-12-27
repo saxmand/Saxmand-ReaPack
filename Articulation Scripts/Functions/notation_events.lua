@@ -191,6 +191,97 @@ local dynamic_layers = require("dynamic_layers")
 -- having on the second look as well as the first.
 local lastConversion = nil
 
+-- How a score's dynamics are played, which is the person's taste and kept with them rather
+-- than in a script -- and, beside it, whether the script on this track has rules of its own
+-- or is being read by the defaults, since that is the other half of what a conversion does.
+local DYNAMICS_SETTING_TEXT = {
+    easeBeats    = { "Change between dynamics (beats)",
+                     "A change of level with no hairpin is eased in over this long before\nit, rather than jumped to. 0 is a jump." },
+    stepBy       = { "Hairpin with no target moves (levels)",
+                     "How far a hairpin goes where the score writes no dynamic at its end." },
+    arriveBeats  = { "Target within (beats) of hairpin end",
+                     "A dynamic written this soon after a hairpin ends is what the\nhairpin arrives at." },
+    leadBeats    = { "First dynamic set early (beats)",
+                     "The first level is set this far ahead of where it is written, for an\ninstrument that plays ahead of the beat. 0 is where it is written." },
+    startLevel   = { "Starting dynamic when none is written",
+                     "Where a hairpin or an accent is taken to start from when the score\nhas said no dynamic yet." },
+    velocities   = { "Set note velocities from the curve",
+                     "Each note gets the velocity the map's velocity row has at the\ndynamic the curve is at where the note starts." },
+    similar      = { "Repeated hairpins repeat the same move",
+                     "A hairpin following another of the same direction, with no dynamic\nwritten between them, starts back where the first did and arrives\nwhere it arrived -- rather than going a further step on." },
+    similarBeats = { "...when they start within (beats)",
+                     "How close together, start to start, two hairpins have to be to count\nas the same one again." },
+}
+
+local function dynamicsSettingsMenu()
+    local okMidi, toMidi = pcall(require, "dynamics_to_midi")
+    local okModel, model = pcall(require, "notation_dynamics")
+    if not (okMidi and okModel) then return end
+    if not reaper.ImGui_BeginMenu(ctx, "Dynamics settings") then return end
+
+    -- What this track's script says, which the conversion reads before any of the below.
+    local dynamics = model.of(instrumentSettings)
+    reaper.ImGui_TextColored(ctx, 0x999999FF, model.isSet(instrumentSettings)
+        and "Numbers: this script's own."
+        or "Numbers: the standard table -- this script sets none.")
+    reaper.ImGui_TextColored(ctx, 0x999999FF, model.accentsSet(dynamics)
+        and "Accents: this script's own rules."
+        or "Accents: the default rules -- this script sets none.")
+    local off = {}
+    for _, token in ipairs(model.ACCENTS) do
+        if not model.accentRule(dynamics, token).on then off[#off + 1] = token end
+    end
+    if #off > 0 then
+        reaper.ImGui_TextColored(ctx, 0x999999FF, "Switched off: " .. table.concat(off, ", ") .. ".")
+    end
+    setToolTipFunc("Both are set on the Dynamics page of the script, in the Creator.")
+    reaper.ImGui_Separator(ctx)
+
+    local now = toMidi.settings()
+    for _, setting in ipairs(toMidi.SETTINGS) do
+        local words = DYNAMICS_SETTING_TEXT[setting.key] or { setting.key, "" }
+        local value = now[setting.key]
+        if setting.kind == "flag" then
+            if reaper.ImGui_Checkbox(ctx, words[1], value and true or false) then
+                toMidi.setSetting(setting.key, not value)
+            end
+        elseif setting.kind == "level" then
+            reaper.ImGui_SetNextItemWidth(ctx, 90)
+            if reaper.ImGui_BeginCombo(ctx, words[1], model.LABELS[value] or tostring(value)) then
+                for _, level in ipairs(model.LEVELS) do
+                    if reaper.ImGui_Selectable(ctx, model.LABELS[level], level == value) then
+                        toMidi.setSetting(setting.key, level)
+                    end
+                end
+                reaper.ImGui_EndCombo(ctx)
+            end
+        elseif setting.kind == "count" then
+            reaper.ImGui_SetNextItemWidth(ctx, 90)
+            local changed, to = reaper.ImGui_SliderInt(ctx, words[1], math.floor(value),
+                setting.min, setting.max)
+            if changed then toMidi.setSetting(setting.key, to) end
+        else
+            reaper.ImGui_SetNextItemWidth(ctx, 90)
+            local changed, to = reaper.ImGui_SliderDouble(ctx, words[1], value,
+                setting.min, setting.max, "%.2f")
+            if changed then toMidi.setSetting(setting.key, to) end
+        end
+        setToolTipFunc(words[2])
+    end
+
+    reaper.ImGui_Separator(ctx)
+    local changed = toMidi.settingsChanged()
+    reaper.ImGui_TextColored(ctx, 0x999999FF, changed
+        and "Some of these are set away from their defaults."
+        or "All at their defaults.")
+    if reaper.ImGui_Button(ctx, "Reset to defaults") then
+        toMidi.resetSettings()
+    end
+    setToolTipFunc("Puts every setting on this menu back. The script's own numbers and\n" ..
+        "accent rules are not touched -- those are reset on its Dynamics page.")
+    reaper.ImGui_EndMenu(ctx)
+end
+
 local function notationConverting(midi_editor)
     if not notation_convert then return end
 
@@ -340,8 +431,13 @@ local function notationConverting(midi_editor)
         "as text runs until the next marking.\n\n" ..
         "A change of level is eased in over the half beat before it, and the first\n" ..
         "level is set a beat early, for an instrument that plays ahead of the beat.\n\n" ..
-        "The lane's old points are replaced, on the whole take. The markings stay,\n" ..
-        "and note velocities are not touched.")
+        "fp, sfz and the other accents are played by the rules on the script's\n" ..
+        "Dynamics page, or the defaults where it sets none. Each note's velocity is\n" ..
+        "set from the same curve.\n\n" ..
+        "The lane's old points are replaced, on the whole take. The markings stay.\n" ..
+        "How long, how far and whether velocities are set is under Dynamics settings.")
+
+    dynamicsSettingsMenu()
 
     if reaper.ImGui_Selectable(ctx, "Remove dynamic markings", false,
             reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
