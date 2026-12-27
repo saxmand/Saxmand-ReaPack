@@ -401,7 +401,7 @@ local function notationDynamicsPanel()
     end
 
     if reaper.ImGui_BeginTable(ctx, "notationAccentGrid", 5, tableFlags) then
-        reaper.ImGui_TableSetupColumn(ctx, "Marking", reaper.ImGui_TableColumnFlags_WidthFixed(), 90)
+        reaper.ImGui_TableSetupColumn(ctx, "Marking", reaper.ImGui_TableColumnFlags_WidthFixed(), 170)
         reaper.ImGui_TableSetupColumn(ctx, "Hits", reaper.ImGui_TableColumnFlags_WidthFixed(), 130)
         reaper.ImGui_TableSetupColumn(ctx, "Held (beats)", reaper.ImGui_TableColumnFlags_WidthFixed(), 110)
         reaper.ImGui_TableSetupColumn(ctx, "Falls over (beats)", reaper.ImGui_TableColumnFlags_WidthFixed(), 110)
@@ -414,11 +414,13 @@ local function notationDynamicsPanel()
             reaper.ImGui_TableNextRow(ctx)
 
             reaper.ImGui_TableNextColumn(ctx)
-            if reaper.ImGui_Checkbox(ctx, token, rule.on) then
+            if reaper.ImGui_Checkbox(ctx, notation_dynamics.accentLabel(token), rule.on) then
                 notation_dynamics.setAccent(mine(), token, "on", not rule.on)
             end
             if reaper.ImGui_IsItemHovered(ctx) then
-                setToolTipFunc("Whether this instrument plays " .. token .. " at all.")
+                setToolTipFunc(token == notation_dynamics.NOTE_ACCENT
+                    and "The accent drawn over a note, read off the notes themselves.\n\nTicked, it is played as a short change in dynamic by this rule. Untick it\nfor a library whose accents are an articulation of their own and want\nno help from the lane."
+                    or ("Whether this instrument plays " .. token .. " at all."))
             end
 
             if not rule.on then
@@ -478,6 +480,26 @@ local function notationDynamicsPanel()
             reaper.ImGui_PopID(ctx)
         end
         reaper.ImGui_EndTable(ctx)
+    end
+
+    do
+        -- The > on a note, by the kind of note it is on.
+        local noteRule = notation_dynamics.accentRule(dynamics, notation_dynamics.NOTE_ACCENT)
+        if noteRule.on then
+            reaper.ImGui_AlignTextToFramePadding(ctx)
+            reaper.ImGui_TextColored(ctx, colorGrey, "> is also played on:")
+            for _, kind in ipairs({ { "onLegato", "notes under a slur",
+                    "Whether an accent on a note under a slur is played. Untick for a\nlegato patch that has no attack to push." },
+                    { "onShort", "staccato notes",
+                    "Whether an accent on a staccato or staccatissimo note is played.\nUntick where a short note is all attack already." } }) do
+                reaper.ImGui_SameLine(ctx)
+                if reaper.ImGui_Checkbox(ctx, kind[2] .. "##accent" .. kind[1], noteRule[kind[1]]) then
+                    notation_dynamics.setAccent(mine(), notation_dynamics.NOTE_ACCENT, kind[1],
+                        not noteRule[kind[1]])
+                end
+                if reaper.ImGui_IsItemHovered(ctx) then setToolTipFunc(kind[3]) end
+            end
+        end
     end
 
     if accentsSet then

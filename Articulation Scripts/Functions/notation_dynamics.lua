@@ -434,7 +434,18 @@ end
 -- changed. Anything not stored is the default below, so a map that has never been near
 -- these plays them all by the defaults.
 
-export.ACCENTS = { "fp", "sfp", "sfz", "sf", "fz", "sffz", "rfz", "rf" }
+--
+-- The last one is not a dynamic at all but the accent a score draws over a note -- the > --
+-- which is the same kind of thing said a different way: this note, harder, and then as
+-- before. It is read off the notes and played by its rule like the rest.
+export.NOTE_ACCENT = "accent"
+export.ACCENTS = { "fp", "sfp", "sfz", "sf", "fz", "sffz", "rfz", "rf", export.NOTE_ACCENT }
+
+-- What a marking is called where a person reads it.
+function export.accentLabel(token)
+    if token == export.NOTE_ACCENT then return "> (accent on a note)" end
+    return tostring(token)
+end
 
 export.ACCENT_DEFAULTS = {
     fp   = { on = true, hit = "f",  hold = 0.25, fall = 0.5,  settle = "p" },
@@ -445,6 +456,11 @@ export.ACCENT_DEFAULTS = {
     sffz = { on = true, hit = "+2", hold = 0.25, fall = 0.25, settle = "back" },
     rfz  = { on = true, hit = "+1", hold = 0.5,  fall = 0.5,  settle = "back" },
     rf   = { on = true, hit = "+1", hold = 0.5,  fall = 0.5,  settle = "back" },
+    -- onLegato and onShort: whether it is played on a note under a slur, and on a
+    -- staccato one. A legato patch often has no attack to push and a short one may be all
+    -- attack already, so each can be left out on its own.
+    accent = { on = true, hit = "+1", hold = 0.25, fall = 0.25, settle = "back",
+               onLegato = true, onShort = true },
 }
 
 -- What a hit and a settle can be set to, in the order a menu offers them.
@@ -503,7 +519,7 @@ function export.setAccent(dynamics, token, key, value)
     if key == "hold" or key == "fall" then
         value = tonumber(value) or 0
         if value < 0 then value = 0 end
-    elseif key == "on" then
+    elseif type(default[key]) == "boolean" then
         value = value and true or false
     end
     dynamics.accents = dynamics.accents or {}

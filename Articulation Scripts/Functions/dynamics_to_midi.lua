@@ -71,6 +71,10 @@ export.DEFAULTS = {
     -- Whether those velocities go by the main CC's numbers -- the first CC row -- whatever
     -- the script's velocity row says. A script can say the same of itself; either does it.
     linkVelocity = false,
+    -- Whether the accents drawn over notes -- the > -- are read as well. The script says
+    -- what one does and whether its instrument plays them; this is the person saying
+    -- whether they want them read at all.
+    noteAccents = true,
     -- Whether a hairpin following another of the same direction, with no level written
     -- between them, is the same gesture again -- starting back where the first did and
     -- arriving where it arrived -- rather than a second step further on.
@@ -88,6 +92,7 @@ export.SETTINGS = {
     { key = "startLevel",   kind = "level" },
     { key = "velocities",   kind = "flag" },
     { key = "linkVelocity", kind = "flag" },
+    { key = "noteAccents",  kind = "flag" },
     { key = "similar",      kind = "flag" },
     { key = "similarBeats", kind = "beats", min = 0, max = 16 },
 }
@@ -311,13 +316,19 @@ function export.shape(markings, dynamics, opts)
         local level = marking.level and export.snap(dynamics, marking.level)
         if marking.ppq and (level or marking.gradual or marking.accent) then
             sorted[#sorted + 1] = { ppq = marking.ppq, level = level, accent = marking.accent,
+                                    legato = marking.legato, short = marking.short,
                                     gradual = marking.gradual, endPpq = marking.endPpq,
                                     order = marking.order or i }
         end
     end
+    -- And an accent between the two: it is taken from the level written under it, and a
+    -- hairpin under it starts once it is done.
+    local function rank(marking)
+        return marking.gradual and 2 or marking.accent and 1 or 0
+    end
     table.sort(sorted, function(a, b)
         if a.ppq ~= b.ppq then return a.ppq < b.ppq end
-        if (a.gradual ~= nil) ~= (b.gradual ~= nil) then return b.gradual ~= nil end
+        if rank(a) ~= rank(b) then return rank(a) < rank(b) end
         return a.order < b.order
     end)
 
@@ -404,6 +415,12 @@ function export.shape(markings, dynamics, opts)
                 count.off[marking.accent] = true
                 count.off[#count.off + 1] = marking.accent
             end
+            return
+        end
+        -- An accent on a kind of note the script leaves alone is the script's choice, not
+        -- something that went unplayed, and is passed over without a word.
+        if (marking.legato and rule.onLegato == false)
+                or (marking.short and rule.onShort == false) then
             return
         end
         cutTail(marking.ppq)
@@ -595,16 +612,51 @@ function export.staffText(msg)
     return (rest:gsub("^[\"']", ""):gsub("[\"']$", ""))
 end
 
-function export.read(take, ppqPerBeat)
+--
+-- With noteAccents, the accents drawn over notes as well: one for each place that has one,
+-- however many notes of a chord carry it.
+local SHORT_MARKS = { staccato = true, staccatissimo = true }
+
+function export.read(take, ppqPerBeat, noteAccents)
     local notation_text = require("notation_text")
     ppqPerBeat = ppqPerBeat or 960
     local markings, unread, seen = {}, {}, {}
+    local accented = {}
     local _, _, _, count = reaper.MIDI_CountEvts(take)
     for i = 0, count - 1 do
         local ok, _, _, ppq, kind, msg = reaper.MIDI_GetTextSysexEvt(take, i)
         if ok and kind == 15 then
             local trac = notation_text.parseTrack(msg)
             local what, value
+            local onNote = noteAccents and not trac and notation_text.parseNote(msg)
+            if onNote then
+                -- What kind of note it is on goes with it: under a slur, or staccato. The
+                -- script may play the accent on one kind and not another.
+                local has, legato, short = false, false, false
+                for _, field in ipairs(onNote.fields or {}) do
+                    if field.k == "articulation" then
+                        for _, mark in ipairs(field.a or {}) do
+                            if mark == dynamics_model.NOTE_ACCENT then has = true end
+                            if SHORT_MARKS[mark] then short = true end
+                        end
+                    elseif field.k == "phrase" then
+                        for _, word in ipairs(field.a or {}) do
+                            if word == "slur" then legato = true end
+                        end
+                    end
+                end
+                if has then
+                    local at = accented[round(ppq)]
+                    if not at then
+                        at = { ppq = round(ppq), order = i, accent = dynamics_model.NOTE_ACCENT }
+                        accented[round(ppq)] = at
+                        markings[#markings + 1] = at
+                    end
+                    -- A chord is one accent, and of a kind if any note of it is.
+                    at.legato = at.legato or legato
+                    at.short = at.short or short
+                end
+            end
             if trac and trac.kind == "dynamic" then
                 what, value = export.classify(trac.value)
                 if not what and trac.value and not seen[trac.value] then
@@ -760,7 +812,7 @@ function export.plan(take, instrumentSettings, opts)
         ppqPerBeat = require("dynamics_from_midi").ppqPerBeat(take)
     end
 
-    local markings, unread = export.read(take, ppqPerBeat)
+    local markings, unread = export.read(take, ppqPerBeat, opts.noteAccents)
     local report = { markings = #markings, gradual = 0, points = 0, replaced = 0,
                      stranded = 0, accents = 0, velocities = 0, off = {}, to = table.concat(labels, " and "), unread = unread,
                      standard = dynamics.standard, fallback = fellBack or nil }

@@ -209,6 +209,8 @@ local DYNAMICS_SETTING_TEXT = {
                      "Each note gets the velocity the map's velocity row has at the\ndynamic the curve is at where the note starts." },
     linkVelocity = { "Velocity follows the main CC",
                      "Velocities are set by the numbers of the script's first CC row\nrather than its Velocity column. A script can be set to do this\nitself, on its Dynamics page; either one is enough." },
+    noteAccents  = { "Read accents on notes (>)",
+                     "An accent drawn over a note is played as a short rise in dynamic,\nby the rule on the script's Dynamics page. Untick to leave them\nto the articulation alone." },
     similar      = { "Repeated hairpins repeat the same move",
                      "A hairpin following another of the same direction, with no dynamic\nwritten between them, starts back where the first did and arrives\nwhere it arrived -- rather than going a further step on." },
     similarBeats = { "...when they start within (beats)",
@@ -231,8 +233,21 @@ local function dynamicsSettingsMenu()
         or "Accents: the default rules -- this script sets none.")
     local off = {}
     for _, token in ipairs(model.ACCENTS) do
-        if not model.accentRule(dynamics, token).on then off[#off + 1] = token end
+        if token ~= model.NOTE_ACCENT and not model.accentRule(dynamics, token).on then
+            off[#off + 1] = token
+        end
     end
+    -- Whether an accent over a note does anything takes both: the script playing them and
+    -- the person having them read.
+    local noteRule = model.accentRule(dynamics, model.NOTE_ACCENT)
+    reaper.ImGui_TextColored(ctx, 0x999999FF, "Accents on notes (>): " ..
+        ((not noteRule.on) and "not used -- switched off in this script."
+            or (not toMidi.settings().noteAccents) and "not used -- switched off below."
+            or ("used: " .. model.accentChoiceLabel(noteRule.hit) .. ", then " ..
+                model.accentChoiceLabel(noteRule.settle) ..
+                ((not noteRule.onLegato and not noteRule.onShort) and " -- not under slurs or on staccato notes"
+                    or (not noteRule.onLegato) and " -- not under slurs"
+                    or (not noteRule.onShort) and " -- not on staccato notes" or "") .. ".")))
     if model.velocityLinked(dynamics) then
         reaper.ImGui_TextColored(ctx, 0x999999FF, "Velocity: linked to the main CC by this script.")
     end

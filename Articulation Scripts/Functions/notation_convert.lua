@@ -1271,7 +1271,9 @@ function export.summary(what, report, layerName)
         said[#said + 1] = "'" .. token .. "' is not a level, an accent or a hairpin, and was left"
     end
     for _, token in ipairs(report.off or {}) do
-        said[#said + 1] = "'" .. token .. "' is switched off in this script's dynamics, and was left"
+        said[#said + 1] = (token == "accent" and "accents on notes are" or ("'" .. token .. "' is"))
+            .. " switched off in this script's dynamics, and "
+            .. (token == "accent" and "were left" or "was left")
     end
     for _, part in ipairs(report.unplaced or {}) do
         said[#said + 1] = "'" .. part .. "' is in no layer of this script"
