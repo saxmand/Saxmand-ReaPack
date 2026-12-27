@@ -11,6 +11,8 @@ local auto_articulation_ui = require("auto_articulation_ui")
 -- Whether a note carrying an articulation moves what was chosen, or only what is playing.
 -- Read out of the same ExtState the script is told it from, so there is one answer.
 local last_selected = require("last_selected")
+-- Which MIDI output a controller with motorised faders is sent the selected track's CCs on.
+local cc_feedback_ui = require("cc_feedback_ui")
 
 
 
@@ -637,6 +639,10 @@ function export.others()
         end
     
     end
+    -- Hardware, as the Stream Deck above is: one output for every surface, set here.
+    reaper.ImGui_SeparatorText(ctx, "Controller")
+    cc_feedback_ui.menu(ctx, { settings = settings, save = saveSettings, tip = setToolTipFunc })
+
     --reaper.ImGui_NewLine(ctx)
     reaper.ImGui_SeparatorText(ctx, "Others")
     if reaper.ImGui_Checkbox(ctx, "Show tooltip for articulation buttons", settings.show_tooltip_for_articaultion_buttons) then

@@ -105,6 +105,9 @@ change_articulation = require("change_articulation")
 -- Writes to the articulation script go through this, so a track in Touch, Write or
 -- Latch does not get an automation lane for them. See automation_guard.lua.
 local automation_guard = require("automation_guard")
+-- The selected track's CCs to a controller with motorised faders, when an output is
+-- chosen in the surfaces' Settings. See cc_feedback.lua.
+local cc_feedback = require("cc_feedback")
 changeArticulation = change_articulation.changeArticulation
 updateArticulationJSFX = change_articulation.updateArticulationJSFX
 
@@ -752,6 +755,10 @@ local function loop()
         track, section_id, fxName, fxNumber, item, take, midi_editor, focusIsOn, focusHwnd = track_depending_on_selection.trackDependingOnSelection()
     --end
 
+    -- Every pass: a track newly in front of the surfaces has its CCs sent, and the one
+    -- that stays there each change as it plays. Nothing at all with no output chosen.
+    cc_feedback.update(track, fxNumber, settings.ccFeedbackOutput)
+
     if settings.draw_delay_lines_on_piano_roll and midi_editor and fxNumber then 
         max_time_to_reset_legato = change_articulation.findParamWithNameValue(track, fxNumber, "Max time to reset legato") or 0
         if last_max_time_to_reset_legato and last_max_time_to_reset_legato ~= max_time_to_reset_legato then
@@ -1252,6 +1259,8 @@ local function exit()
     -- The link's sessions hold tracks and write a heartbeat; nothing else will let them
     -- go once this stops deferring.
     instrument_x.shutdown()
+    -- With nobody to read them, the scripts stop writing their CCs out.
+    cc_feedback.stop()
     if engine then engine:destroy() end
     reaper.SetExtState("articulationMapOnDevice", "trackName", "", false)
     reaper.SetExtState("articulationMapOnDevice", "focus", "", false)
