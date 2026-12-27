@@ -19,17 +19,40 @@ local function getLuaTable(mapName)
     return {}
 end
 
-local function findLargestDelay(luaTable)
-    local largestDelay = 0
-    if luaTable and luaTable.tableInfo and luaTable.tableInfo.Delay then
-        for _, value in pairs(luaTable.tableInfo.Delay) do
-            if value < largestDelay then
-                largestDelay = value
-            end
+local function readScript(mapName)
+    local file = io.open(articulationScriptsPath .. seperator .. mapName .. ".jsfx", "r")
+    if not file then return nil end
+    local text = file:read("*a")
+    file:close()
+    return text
+end
+
+-- How long the script holds every note back, in milliseconds: what it reports as PDC with
+-- "Use PDC" on, and what the track has to play early by with it off.
+--
+-- Read off the script, where the generator wrote it as trackDelay. That is the figure the
+-- script schedules every note against -- the largest Delay in the map, and on a map with a
+-- length filter the filter's window on top -- so the track is moved by exactly what the
+-- script holds back. Worked out from the table only where the script does not say, the way
+-- the generator works out the first half of it.
+--
+-- This used to look in tableInfo.Delay, which does not exist -- tableInfo is the rows, each
+-- with a Delay of its own -- and for a figure below zero, where the column holds how early
+-- an articulation starts as a positive number. So with PDC off the track was never moved,
+-- and every note came out late by the whole delay.
+local function trackDelayOf(scriptText, luaTable)
+    local said = scriptText and ("\n" .. scriptText):match("\ntrackDelay = (%-?[%d%.]+);")
+    if said and tonumber(said) then return math.max(0, tonumber(said)) end
+    local largest = 0
+    if luaTable and type(luaTable.tableInfo) == "table" then
+        for _, row in pairs(luaTable.tableInfo) do
+            local value = type(row) == "table" and tonumber(row.Delay)
+            if value and value > largest then largest = value end
         end
     end
-    return largestDelay 
+    return largest
 end
+ex.trackDelayOf = trackDelayOf
 
 
 --[[ 
@@ -81,11 +104,12 @@ function export.addMapToTrack(track, mapName, forceFxIndex)
     
     if luaTable and luaTable.instrumentSettings then 
         if not luaTable.instrumentSettings.usePDC then
-            local largestDelay = findLargestDelay(luaTable)
-            if largestDelay and largestDelay < 0 then 
-                --local offsetFlag = reaper.GetMediaTrackInfo_Value(track, "I_PLAY_OFFSET_FLAG" )            
+            local trackDelay = trackDelayOf(readScript(mapName), luaTable)
+            if trackDelay > 0 then
+                -- Earlier by all of it, in seconds: flag 0 is the offset switched on (&1 is
+                -- bypassed) and counted in seconds (&2 would be samples).
                 reaper.SetMediaTrackInfo_Value(track, "I_PLAY_OFFSET_FLAG", 0)
-                reaper.SetMediaTrackInfo_Value(track, "D_PLAY_OFFSET", largestDelay < 0 and largestDelay/1000 or 0)
+                reaper.SetMediaTrackInfo_Value(track, "D_PLAY_OFFSET", -trackDelay / 1000)
             end
         else
             reaper.SetMediaTrackInfo_Value(track, "I_PLAY_OFFSET_FLAG", 1)
@@ -182,6 +206,12 @@ function export.addMapToTrack(track, mapName, forceFxIndex)
         end
     end
 end
+
+-- On this module's own table too. The function lives on the generator's table, which is
+-- where everything in this file calls it from, but whoever requires this file is handed ex
+-- -- so the delay measurer, adding a map to a track from inside the Creator, could not reach
+-- it. Not moved, so nothing that calls it through the generator has to change.
+ex.addMapToTrack = export.addMapToTrack
 
 
 local function getArticulationScriptSettings(track, fxIndex)

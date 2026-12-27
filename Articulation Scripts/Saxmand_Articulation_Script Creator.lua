@@ -6915,25 +6915,27 @@ end
                                         chosen[row] = true
                                     end
                                 end
-                                local rows, program = {}, 0
+                                -- Where each articulation sits in the script: its layer, and
+                                -- its place in that layer. Worked out by the generator's own
+                                -- layering, because that is how the script numbers them -- a
+                                -- number counted down the table matched only on a map whose
+                                -- rows are in layer order. A row with no place is a live
+                                -- articulation, which nothing selects, so it is not measured.
+                                local layers, _, mappingUsed =
+                                    export.getArticulationsLayersFromTbl(tableInfo, mapping)
+                                local places = delay_measure.placesFor(layers, mappingUsed)
+                                local rows = {}
                                 for row = 1, #(tableInfo or {}) do
-                                    if rowIsAnArticulation(row) then
-                                        -- The number the script knows this articulation by.
-                                        -- Counted over the articulations in table order,
-                                        -- which is the order the generated script numbers
-                                        -- them in, and counted over all of them whether or
-                                        -- not this one is being measured -- a number that
-                                        -- skipped the rows left out would select the wrong
-                                        -- articulation.
-                                        if not onlySelected or chosen[row] then
-                                            rows[#rows + 1] = {
-                                                row = row,
-                                                program = program,
-                                                title = tableInfo[row].Title,
-                                                position = tableInfo[row].Position,
-                                            }
-                                        end
-                                        program = program + 1
+                                    local place = places[row]
+                                    if rowIsAnArticulation(row) and place
+                                        and (not onlySelected or chosen[row]) then
+                                        rows[#rows + 1] = {
+                                            row = row,
+                                            layer = place.layer,
+                                            slot = place.slot,
+                                            title = tableInfo[row].Title,
+                                            position = tableInfo[row].Position,
+                                        }
                                     end
                                 end
                                 return rows

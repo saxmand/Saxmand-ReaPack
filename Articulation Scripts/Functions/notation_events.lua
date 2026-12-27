@@ -576,7 +576,10 @@ function export.others()
         if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end                                
     end 
 
-    local sliderName = "Force Delay" --"Negative delay when not enough time"
+    -- In the place Force Delay had, which it replaced in the scripts too. Matched by the
+    -- slider's label, as the one above is; a script generated before it has no such slider,
+    -- and is passed over.
+    local sliderName = "Notes with no articulation uses last"
     local firstSelectedTrackValue = change_articulation.findParamWithNameValue(track, fxNumber, sliderName)
     reaper.ImGui_TextColored(ctx, 0x777777FF, sliderName)
     local selectionTypes = {"Off", "On"}
@@ -584,7 +587,13 @@ function export.others()
         if reaper.ImGui_RadioButton(ctx, s .. "##"..sliderName, firstSelectedTrackValue == i - 1) then
             change_articulation.setSliderOnArticulationScripts_allTracks(sliderName, i - 1)
         end
-        setToolTipFunc("You can force the delay on all plugins")
+        setToolTipFunc("On, a note with no articulation of its own is played with the last\n" ..
+            "one played, so an articulation sticks until something changes it --\n" ..
+            "a note carrying another, or a choice on a surface. It keeps that\n" ..
+            "articulation's delay too.\n\n" ..
+            "Off, such a note goes back to the articulation you chose, as\n" ..
+            '"Stay on last selected articulation" has it.\n\n' ..
+            "Needs the script generated again to have the slider.")
         if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end                                
     end 
 
