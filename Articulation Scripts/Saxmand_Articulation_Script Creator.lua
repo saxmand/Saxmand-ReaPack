@@ -77,6 +77,9 @@ local features = require("features")
 -- is on no track and may never have been written out, which is what it is for.
 local surface_preview = require("surface_preview")
 local dynamic_layers = require("dynamic_layers")
+-- Writes to the articulation script go through this, so a track in Touch, Write or
+-- Latch does not get an automation lane for them. See automation_guard.lua.
+local automation_guard = require("automation_guard")
 -- One slot each, for the two columns that give an articulation one: the Stream Deck
 -- button and the keyboard key.
 local unique_slots = require("unique_slots")
@@ -703,11 +706,11 @@ local function changeArticulationScriptEmbedUiTextSize(bigger)
                             
                             if bigger then 
                                 if size < sizeMax then
-                                    reaper.TrackFX_SetParam(track, i, p, size + 1)
+                                    automation_guard.setParam(track, i, p, size + 1)
                                 end
                             else
                                 if size > sizeMin then
-                                    reaper.TrackFX_SetParam(track, i, p, size - 1)
+                                    automation_guard.setParam(track, i, p, size - 1)
                                 end
                             end
                         end

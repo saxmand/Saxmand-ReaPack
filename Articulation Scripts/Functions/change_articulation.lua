@@ -12,6 +12,9 @@ local live_articulations = require("live_articulations")
 -- For handing a click on the Creator's own table back to the Creator, which is the only
 -- one that can play a map that is on no track.
 local live_preview = require("live_preview")
+-- Every write to the script goes through this, so a track in Touch, Write or Latch does
+-- not get an automation lane of articulations for it. See automation_guard.lua.
+local automation_guard = require("automation_guard")
 
 local takeClickState = { name = nil, time = 0, count = 0 }
 
@@ -24,10 +27,12 @@ local takeClickState = { name = nil, time = 0, count = 0 }
 -- from a layer being collapsed while a recording rolls. So the choice is written here, with
 -- it. A script generated before any of this has no slider for it and goes on as it was.
 local function chooseInLayer(track, fxNumber, slider, value)
-    reaper.TrackFX_SetParam(track, fxNumber, slider.param, value)
-    if slider.chosenParam then
-        reaper.TrackFX_SetParam(track, fxNumber, slider.chosenParam, value)
-    end
+    automation_guard.run(function()
+        automation_guard.setParam(track, fxNumber, slider.param, value)
+        if slider.chosenParam then
+            automation_guard.setParam(track, fxNumber, slider.chosenParam, value)
+        end
+    end)
 end
 export.chooseInLayer = chooseInLayer
 
@@ -53,7 +58,7 @@ local function findParamWithNameAndSetTo(track, fx_index, name, val)
     -- Set value
     -----------------------------------------------------------
     if param_index and val then
-        reaper.TrackFX_SetParam(track, fx_index, param_index, val)
+        automation_guard.setParam(track, fx_index, param_index, val)
     end
 end
 
@@ -797,7 +802,7 @@ function export.updateArticulationJSFX(take)
                     chooseInLayer(track, fxNumber, artSliders[layerNumber], index - 1)
                 end
                 if articulationNotFoundParam then
-                    reaper.TrackFX_SetParam(track, fxNumber, articulationNotFoundParam, 0)
+                    automation_guard.setParam(track, fxNumber, articulationNotFoundParam, 0)
                 end
             elseif shown[layerNumber] then
                 -- named by the text, but not by a name this layer has
@@ -805,7 +810,7 @@ function export.updateArticulationJSFX(take)
             end
         end
         if not allLayersFound and articulationNotFoundParam then
-            reaper.TrackFX_SetParam(track, fxNumber, articulationNotFoundParam, 1)
+            automation_guard.setParam(track, fxNumber, articulationNotFoundParam, 1)
         end
     end
 end

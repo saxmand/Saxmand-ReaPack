@@ -6,6 +6,9 @@ local file_handling = require("file_handling")
 local json = require("json")
 local embed_ui = require("embed_ui").main
 local export = require("export")
+-- Writes to the articulation script go through this, so a track in Touch, Write or
+-- Latch does not get an automation lane for them. See automation_guard.lua.
+local automation_guard = require("automation_guard")
 
 local contextName = "Articulation_Scripts"
  
@@ -229,12 +232,14 @@ end
 
 local function setArticulationScriptSettings(track, fxIndex, articulationScriptSettings)    
     local param_count = reaper.TrackFX_GetNumParams(track, fxIndex)
-    for p = 0, param_count - 1 do
-        local retval, param_name = reaper.TrackFX_GetParamName(track, fxIndex, p)
-        if articulationScriptSettings[param_name] and param_name ~= "PDC delay" then
-            reaper.TrackFX_SetParam(track, fxIndex, p, articulationScriptSettings[param_name])
+    automation_guard.run(function()
+        for p = 0, param_count - 1 do
+            local retval, param_name = reaper.TrackFX_GetParamName(track, fxIndex, p)
+            if articulationScriptSettings[param_name] and param_name ~= "PDC delay" then
+                automation_guard.setParam(track, fxIndex, p, articulationScriptSettings[param_name])
+            end
         end
-    end
+    end)
 end
 
 function ex.updateOrAddMapAfterWait()   

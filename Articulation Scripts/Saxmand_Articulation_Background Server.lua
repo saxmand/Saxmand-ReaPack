@@ -102,6 +102,9 @@ if not readArticulationScript then
     --return
 end
 change_articulation = require("change_articulation")
+-- Writes to the articulation script go through this, so a track in Touch, Write or
+-- Latch does not get an automation lane for them. See automation_guard.lua.
+local automation_guard = require("automation_guard")
 changeArticulation = change_articulation.changeArticulation
 updateArticulationJSFX = change_articulation.updateArticulationJSFX
 
@@ -926,7 +929,7 @@ local function loop()
                 local says = reaper.TrackFX_GetParam(track, fxNumber,
                     artSliders.stayOnLastSelectedParam)
                 if math.floor(says + 0.5) ~= wanted then
-                    reaper.TrackFX_SetParam(track, fxNumber,
+                    automation_guard.setParam(track, fxNumber,
                         artSliders.stayOnLastSelectedParam, wanted)
                 end
             end

@@ -56,6 +56,9 @@ function EnsureValidContext(ctx)
 end
  ]]
 local dynamic_layers = require("dynamic_layers")
+-- Writes to the articulation script go through this, so a track in Touch, Write or
+-- Latch does not get an automation lane for them. See automation_guard.lua.
+local automation_guard = require("automation_guard")
 -- Which articulation is sounding, as against which one was chosen.
 local last_selected = require("last_selected")
 local live_preview = require("live_preview")
@@ -756,7 +759,7 @@ function export.listOverviewSurface(focusIsOn, popup)
                                 -- track's articulations have no script behind them, so there
                                 -- is nothing to set and the header is just a heading.
                                 if artSliders[layerNumber] then
-                                    reaper.TrackFX_SetParam(track, fxNumber, artSliders[layerNumber].param + 1, layerCollabsed[layerNumber] and 0 or 1)
+                                    automation_guard.setParam(track, fxNumber, artSliders[layerNumber].param + 1, layerCollabsed[layerNumber] and 0 or 1)
                                 end
                             end
                             reaper.ImGui_PopStyleColor(ctx,4)
