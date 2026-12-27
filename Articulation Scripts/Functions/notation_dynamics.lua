@@ -244,9 +244,29 @@ function export.levelsOf(dynamics, row)
     return out
 end
 
+-- Whether the map's velocities follow its main CC -- the first CC row -- rather than
+-- carrying numbers of their own. For a library where the two were recorded to mean the
+-- same thing, which is one set of numbers to keep right instead of two.
+function export.velocityLinked(dynamics)
+    return (dynamics and dynamics.linkVelocity) and true or false
+end
+
+function export.setVelocityLinked(dynamics, on)
+    if dynamics then dynamics.linkVelocity = on and true or nil end
+    return dynamics
+end
+
 -- A row's number for a level, or nil where it says nothing about it.
+--
+-- A linked velocity row answers with the main CC's number wherever that row has one, and
+-- with its own only where the main CC says nothing about the level.
 function export.valueFor(dynamics, row, level)
     if not export.rowCovers(dynamics, row, level) then return nil end
+    if row.kind == "velocity" and export.velocityLinked(dynamics) then
+        local main = export.ccRows(dynamics)[1]
+        local linked = main and export.valueFor(dynamics, main, level)
+        if linked then return linked end
+    end
     local value = row.values and row.values[level]
     if type(value) ~= "number" then return nil end
     return math.floor(value + 0.5)
@@ -419,10 +439,10 @@ export.ACCENTS = { "fp", "sfp", "sfz", "sf", "fz", "sffz", "rfz", "rf" }
 export.ACCENT_DEFAULTS = {
     fp   = { on = true, hit = "f",  hold = 0.25, fall = 0.5,  settle = "p" },
     sfp  = { on = true, hit = "+2", hold = 0.25, fall = 0.5,  settle = "p" },
-    sfz  = { on = true, hit = "+2", hold = 0.25, fall = 0.25, settle = "back" },
-    sf   = { on = true, hit = "+2", hold = 0.25, fall = 0.25, settle = "back" },
-    fz   = { on = true, hit = "+2", hold = 0.25, fall = 0.25, settle = "back" },
-    sffz = { on = true, hit = "+3", hold = 0.25, fall = 0.25, settle = "back" },
+    sfz  = { on = true, hit = "+1", hold = 0.25, fall = 0.25, settle = "back" },
+    sf   = { on = true, hit = "+1", hold = 0.25, fall = 0.25, settle = "back" },
+    fz   = { on = true, hit = "+1", hold = 0.25, fall = 0.25, settle = "back" },
+    sffz = { on = true, hit = "+2", hold = 0.25, fall = 0.25, settle = "back" },
     rfz  = { on = true, hit = "+1", hold = 0.5,  fall = 0.5,  settle = "back" },
     rf   = { on = true, hit = "+1", hold = 0.5,  fall = 0.5,  settle = "back" },
 }

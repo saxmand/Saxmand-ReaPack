@@ -207,6 +207,8 @@ local DYNAMICS_SETTING_TEXT = {
                      "Where a hairpin or an accent is taken to start from when the score\nhas said no dynamic yet." },
     velocities   = { "Set note velocities from the curve",
                      "Each note gets the velocity the map's velocity row has at the\ndynamic the curve is at where the note starts." },
+    linkVelocity = { "Velocity follows the main CC",
+                     "Velocities are set by the numbers of the script's first CC row\nrather than its Velocity column. A script can be set to do this\nitself, on its Dynamics page; either one is enough." },
     similar      = { "Repeated hairpins repeat the same move",
                      "A hairpin following another of the same direction, with no dynamic\nwritten between them, starts back where the first did and arrives\nwhere it arrived -- rather than going a further step on." },
     similarBeats = { "...when they start within (beats)",
@@ -230,6 +232,9 @@ local function dynamicsSettingsMenu()
     local off = {}
     for _, token in ipairs(model.ACCENTS) do
         if not model.accentRule(dynamics, token).on then off[#off + 1] = token end
+    end
+    if model.velocityLinked(dynamics) then
+        reaper.ImGui_TextColored(ctx, 0x999999FF, "Velocity: linked to the main CC by this script.")
     end
     if #off > 0 then
         reaper.ImGui_TextColored(ctx, 0x999999FF, "Switched off: " .. table.concat(off, ", ") .. ".")

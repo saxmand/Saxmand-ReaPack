@@ -68,6 +68,9 @@ export.DEFAULTS = {
     startLevel = "mp",
     -- Whether each note's velocity is set from the curve as well.
     velocities = true,
+    -- Whether those velocities go by the main CC's numbers -- the first CC row -- whatever
+    -- the script's velocity row says. A script can say the same of itself; either does it.
+    linkVelocity = false,
     -- Whether a hairpin following another of the same direction, with no level written
     -- between them, is the same gesture again -- starting back where the first did and
     -- arriving where it arrived -- rather than a second step further on.
@@ -84,6 +87,7 @@ export.SETTINGS = {
     { key = "leadBeats",    kind = "beats", min = 0, max = 4 },
     { key = "startLevel",   kind = "level" },
     { key = "velocities",   kind = "flag" },
+    { key = "linkVelocity", kind = "flag" },
     { key = "similar",      kind = "flag" },
     { key = "similarBeats", kind = "beats", min = 0, max = 16 },
 }
@@ -709,9 +713,11 @@ end
 
 -- The velocity each note should have: what the map's velocity row is at where the note
 -- starts. Only the notes it would change, as edits. Never 0, which is no note at all.
-function export.velocityEdits(take, points, dynamics)
+function export.velocityEdits(take, points, dynamics, linked)
     local row = dynamics_model.velocityRow(dynamics)
         or dynamics_model.velocityRow(dynamics_model.standard())
+    -- Linked by the person's own setting: the main lane's row is the one read.
+    if linked then row = export.rowsFor(dynamics)[1] end
     local lane = export.pointsFor(points, dynamics, row)
     local edits = {}
     if #lane == 0 then return edits end
@@ -791,7 +797,8 @@ function export.plan(take, instrumentSettings, opts)
     end
 
     if opts.velocities then
-        for _, edit in ipairs(export.velocityEdits(take, points, dynamics)) do
+        for _, edit in ipairs(export.velocityEdits(take, points, dynamics,
+                opts.linkVelocity)) do
             edits[#edits + 1] = edit
             report.velocities = report.velocities + 1
         end

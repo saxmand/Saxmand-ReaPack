@@ -239,6 +239,14 @@ local function notationDynamicsPanel()
                         setToolTipFunc(notation_dynamics.rowLabel(row) ..
                             " says nothing about this dynamic -- it is outside its range.\nWiden the range under the table.")
                     end
+                elseif row.kind == "velocity" and notation_dynamics.velocityLinked(dynamics)
+                        and #notation_dynamics.ccRows(dynamics) > 0 then
+                    -- Linked: the main CC's number, shown and not typed.
+                    reaper.ImGui_TextColored(ctx, colorGrey,
+                        tostring(notation_dynamics.valueFor(dynamics, row, level) or 0))
+                    if reaper.ImGui_IsItemHovered(ctx) then
+                        setToolTipFunc("Velocity is linked to the main CC, so this is its number.\nUntick the link under the table to set velocities of their own.")
+                    end
                 else
                     local value = notation_dynamics.valueFor(dynamics, row, level) or 0
                     reaper.ImGui_SetNextItemWidth(ctx, 70)
@@ -258,6 +266,21 @@ local function notationDynamicsPanel()
         end
 
         reaper.ImGui_EndTable(ctx)
+    end
+
+    do
+        local linked = notation_dynamics.velocityLinked(dynamics)
+        local main = notation_dynamics.ccRows(dynamics)[1]
+        if reaper.ImGui_Checkbox(ctx, "Link velocity to the main CC" ..
+                (main and (" (" .. notation_dynamics.rowLabel(main) .. ")") or ""), linked) then
+            notation_dynamics.setVelocityLinked(mine(), not linked)
+        end
+        if reaper.ImGui_IsItemHovered(ctx) then
+            setToolTipFunc("Velocity goes by the first CC row's numbers instead of its own.\n\n" ..
+                "For a library where velocity and the main CC mean the same thing:\n" ..
+                "one column to keep right instead of two. Read both ways -- the\n" ..
+                "velocities a conversion sets, and the dynamics read back off notes.")
+        end
     end
 
     --------------------------------------------------------------------
