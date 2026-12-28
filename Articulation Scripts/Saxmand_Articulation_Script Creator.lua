@@ -3227,7 +3227,7 @@ function rereadDelayMeasurement(write)
     if wrote then undo_redo.commit({tableInfo, mapping}) end
 end
 
--- How sensitive the delay measurement's reading is: in the Delay heading's Advanced settings
+-- How sensitive the delay measurement's reading is: in the Delay heading's Sensitivity submenu
 -- and in the recordings window, the same four settings in both. Moving one reads the last
 -- measurement again as it moves, and once it is let go saves it and moves the delays that
 -- measurement left and nobody has changed since.
@@ -7662,9 +7662,11 @@ end
 
                             -- How the measuring goes: on which instrument -- which is where on
                             -- the keyboard the notes go -- and whether what it heard is put up
-                            -- afterwards. In the Advanced settings submenu: how sensitive the
-                            -- reading is, how many pitches and velocities, and the numbers that
-                            -- decide how the notes are played and how long they are listened to.
+                            -- afterwards. Then how sensitive the reading is, in a submenu of its
+                            -- own; whether the advanced settings are used, and those in theirs:
+                            -- how many pitches and velocities, and the numbers that decide how
+                            -- the notes are played and how long they are listened to. Last, how
+                            -- much that comes to for each articulation.
                             function delayMeasureSettingsMenu()
                                 if not delay_measure then return end
                                 appSettings.delayMeasure = appSettings.delayMeasure or {}
@@ -7710,14 +7712,49 @@ end
                                     "instrument and where the answer was read -- for when a\n" ..
                                     "number looks wrong.")
 
+                                -- How sensitive the reading is, in a submenu of its own: it is how
+                                -- what was recorded is read, not what is played, so it is used
+                                -- whether or not the advanced settings are.
+                                if reaper.ImGui_BeginMenu(ctx, "Sensitivity##delayMeasureSensitivity") then
+                                    -- Drawn by the recordings window too, where moving them
+                                    -- shows what they do. See delaySensitivityControls. With a
+                                    -- background behind each slider, which a menu does not paint
+                                    -- by itself.
+                                    if pushPopupFieldColors then pushPopupFieldColors() end
+                                    delaySensitivityControls("Menu")
+                                    if popPopupFieldColors then popPopupFieldColors() end
+
+                                    reaper.ImGui_Separator(ctx)
+                                    if reaper.ImGui_Selectable(ctx, "Reset sensitivity##delayMeasureResetSensitivity",
+                                        false, reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
+                                        delay_measure.resetSensitivity(store)
+                                        changed = true
+                                        -- The last measurement read again at the defaults.
+                                        rereadDelayMeasurement(true)
+                                    end
+                                    setToolTipFunc("The four back to their defaults.")
+
+                                    reaper.ImGui_EndMenu(ctx)
+                                end
+
+                                -- Whether the advanced settings are used: on unless switched off.
+                                -- Off, their submenu is greyed, and what is set in it is kept for
+                                -- when they are on again.
+                                local useAdvanced = set.useAdvanced
+                                local retAdvanced, advancedOn = popupCheckbox("Use advanced settings", useAdvanced)
+                                if retAdvanced then
+                                    store.useAdvanced = advancedOn
+                                    useAdvanced = advancedOn
+                                    changed = true
+                                end
+                                setToolTipFunc("Off, each articulation is measured at one pitch and one\n" ..
+                                    "velocity, and a legato over one interval, with the notes\n" ..
+                                    "played as the defaults play them. What is set under\n" ..
+                                    "Advanced settings is kept for when this is on again.")
+
                                 -- A submenu rather than a switch that unfolds the menu: what is
                                 -- changed most -- the instrument -- is what the menu opens on.
-                                if reaper.ImGui_BeginMenu(ctx, "Advanced settings##delayMeasureAdvanced") then
-                                    reaper.ImGui_SeparatorText(ctx, "Sensitivity")
-                                    -- Drawn by the recordings window too, where moving them
-                                    -- shows what they do. See delaySensitivityControls.
-                                    delaySensitivityControls("Menu")
-
+                                if reaper.ImGui_BeginMenu(ctx, "Advanced settings##delayMeasureAdvanced", useAdvanced) then
                                     reaper.ImGui_SeparatorText(ctx, "Notes")
                                     reaper.ImGui_PushItemWidth(ctx, 90)
                                     if pushPopupFieldColors then pushPopupFieldColors() end
@@ -7794,16 +7831,25 @@ end
                                         false, reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
                                         delay_measure.resetAdvanced(store)
                                         changed = true
-                                        -- The sensitivity is among them, so the last
-                                        -- measurement is read again at the defaults.
-                                        rereadDelayMeasurement(true)
                                     end
-                                    setToolTipFunc("The sensitivity, the pitches and velocities, and the\n" ..
-                                        "timings back to their defaults. The instrument, its range\n" ..
-                                        "and debug mode stay as they are.")
+                                    setToolTipFunc("The pitches and velocities and the timings back to\n" ..
+                                        "their defaults. The instrument, its range, debug mode and\n" ..
+                                        "the sensitivity stay as they are.")
 
                                     reaper.ImGui_EndMenu(ctx)
                                 end
+
+                                -- How much each articulation is checked at, as it stands: what
+                                -- the advanced settings say, or one of each with them off.
+                                local pitches, velocities, intervals = delay_measure.checks(store)
+                                local function many(n, one, more) return n .. " " .. (n == 1 and one or more) end
+                                reaper.ImGui_TextDisabled(ctx, "Checks " .. many(pitches, "pitch", "pitches") .. ", " ..
+                                    many(velocities, "velocity", "velocities") .. ", " ..
+                                    many(intervals, "interval", "intervals"))
+                                setToolTipFunc("For each articulation, at each velocity: an attack or a\n" ..
+                                    "repeat is played at each pitch, and a legato is one phrase\n" ..
+                                    "moving through that many intervals. A row's filters can make\n" ..
+                                    "it fewer.")
 
                                 if changed then saveAppSettings() end
                             end
