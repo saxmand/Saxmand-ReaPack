@@ -532,7 +532,8 @@ function export.options()
         
         
         else
-            reaper.ImGui_Text(ctx, "Open midi editor to see midi editor options")
+            -- A note, not an option: grey, as the menus' other notes are.
+            reaper.ImGui_TextDisabled(ctx, "Open midi editor to see midi editor options")
         end
 
         -- Notation sits outside the editor check that the View options are behind.
@@ -563,62 +564,67 @@ function export.options()
     end
 end
 
+-- The part of every surface's Settings menu that is not about the surface: under Others,
+-- each in a submenu of its own -- the articulation scripts, the Stream Deck, the controller
+-- -- then the app's own settings. The surface's own settings are above it, under a heading
+-- of its own.
 function export.others()
-    reaper.ImGui_SeparatorText(ctx, "Set all Articulation Scripts")
+    reaper.ImGui_SeparatorText(ctx, "Others")
     
-    local sliderName = "Trigger articulation on every note" --"Negative delay when not enough time"
-    local firstSelectedTrackValue = change_articulation.findParamWithNameValue(track, fxNumber, sliderName)
-    reaper.ImGui_TextColored(ctx, 0x777777FF, sliderName)
-    local selectionTypes = {"Off", "On"}
-    for i, s in ipairs(selectionTypes) do
-        if reaper.ImGui_RadioButton(ctx, s .. "##"..sliderName, firstSelectedTrackValue == i - 1) then
-            change_articulation.setSliderOnArticulationScripts_allTracks(sliderName, i - 1)
-        end
-        setToolTipFunc("You can choose to trigger articulation on every note input. Might be useful for some articulations.")
-        if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end                                
-    end 
+    if reaper.ImGui_BeginMenu(ctx, "Set all Articulation Scripts") then
+        local sliderName = "Trigger articulation on every note" --"Negative delay when not enough time"
+        local firstSelectedTrackValue = change_articulation.findParamWithNameValue(track, fxNumber, sliderName)
+        reaper.ImGui_TextColored(ctx, 0x777777FF, sliderName)
+        local selectionTypes = {"Off", "On"}
+        for i, s in ipairs(selectionTypes) do
+            if reaper.ImGui_RadioButton(ctx, s .. "##"..sliderName, firstSelectedTrackValue == i - 1) then
+                change_articulation.setSliderOnArticulationScripts_allTracks(sliderName, i - 1)
+            end
+            setToolTipFunc("You can choose to trigger articulation on every note input. Might be useful for some articulations.")
+            if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end                                
+        end 
 
-    -- In the place Force Delay had, which it replaced in the scripts too. Matched by the
-    -- slider's label, as the one above is; a script generated before it has no such slider,
-    -- and is passed over.
-    local sliderName = "Notes with no articulation uses last"
-    local firstSelectedTrackValue = change_articulation.findParamWithNameValue(track, fxNumber, sliderName)
-    reaper.ImGui_TextColored(ctx, 0x777777FF, sliderName)
-    local selectionTypes = {"Off", "On"}
-    for i, s in ipairs(selectionTypes) do
-        if reaper.ImGui_RadioButton(ctx, s .. "##"..sliderName, firstSelectedTrackValue == i - 1) then
-            change_articulation.setSliderOnArticulationScripts_allTracks(sliderName, i - 1)
-        end
-        setToolTipFunc("On, a note with no articulation of its own is played with the last\n" ..
-            "one played, so an articulation sticks until something changes it --\n" ..
-            "a note carrying another, or a choice on a surface. It keeps that\n" ..
-            "articulation's delay too.\n\n" ..
-            "Off, such a note goes back to the articulation you chose, as\n" ..
-            '"Stay on last selected articulation" has it.\n\n' ..
-            "Needs the script generated again to have the slider.")
-        if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end                                
-    end 
+        -- In the place Force Delay had, which it replaced in the scripts too. Matched by the
+        -- slider's label, as the one above is; a script generated before it has no such slider,
+        -- and is passed over.
+        local sliderName = "Notes with no articulation uses last"
+        local firstSelectedTrackValue = change_articulation.findParamWithNameValue(track, fxNumber, sliderName)
+        reaper.ImGui_TextColored(ctx, 0x777777FF, sliderName)
+        local selectionTypes = {"Off", "On"}
+        for i, s in ipairs(selectionTypes) do
+            if reaper.ImGui_RadioButton(ctx, s .. "##"..sliderName, firstSelectedTrackValue == i - 1) then
+                change_articulation.setSliderOnArticulationScripts_allTracks(sliderName, i - 1)
+            end
+            setToolTipFunc("On, a note with no articulation of its own is played with the last\n" ..
+                "one played, so an articulation sticks until something changes it --\n" ..
+                "a note carrying another, or a choice on a surface. It keeps that\n" ..
+                "articulation's delay too.\n\n" ..
+                "Off, such a note goes back to the articulation you chose, as\n" ..
+                '"Stay on last selected articulation" has it.\n\n' ..
+                "Needs the script generated again to have the slider.")
+            if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end                                
+        end 
 
-    -- Hidden for now: the full negative delay is always used, and the generator writes
-    -- the slider out commented, so there is nothing here to set. Left commented so it can
-    -- come back with it.
-    --[[
-    local sliderName = "enough time" --"Negative delay when not enough time"
-    local firstSelectedTrackValue = change_articulation.findParamWithNameValue(track, fxNumber, sliderName)
-    reaper.ImGui_TextColored(ctx, 0x777777FF, "Negative delay when start playing too close to note")
-    local selectionTypes = {"Full negative delay", "Use playstart to note, amount", "Do not delay"}
-    for i, s in ipairs(selectionTypes) do
-        if reaper.ImGui_RadioButton(ctx, s, firstSelectedTrackValue == i - 1) then
-            change_articulation.setSliderOnArticulationScripts_allTracks(sliderName, i - 1)
+        -- Hidden for now: the full negative delay is always used, and the generator writes
+        -- the slider out commented, so there is nothing here to set. Left commented so it can
+        -- come back with it.
+        --[[
+        local sliderName = "enough time" --"Negative delay when not enough time"
+        local firstSelectedTrackValue = change_articulation.findParamWithNameValue(track, fxNumber, sliderName)
+        reaper.ImGui_TextColored(ctx, 0x777777FF, "Negative delay when start playing too close to note")
+        local selectionTypes = {"Full negative delay", "Use playstart to note, amount", "Do not delay"}
+        for i, s in ipairs(selectionTypes) do
+            if reaper.ImGui_RadioButton(ctx, s, firstSelectedTrackValue == i - 1) then
+                change_articulation.setSliderOnArticulationScripts_allTracks(sliderName, i - 1)
+            end
+            setToolTipFunc("If your articulation is using Negative Delay, and you play closer to the note than the negative delay, choose what amount should delay.\nThis option is only relevant if you script contains Delay. This also affects rendering if there's no 'pre-roll' before notes with negative delay.\nThis will set all Articulation scripts")
+            if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end                                
         end
-        setToolTipFunc("If your articulation is using Negative Delay, and you play closer to the note than the negative delay, choose what amount should delay.\nThis option is only relevant if you script contains Delay. This also affects rendering if there's no 'pre-roll' before notes with negative delay.\nThis will set all Articulation scripts")
-        if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end                                
+        ]]
+        reaper.ImGui_EndMenu(ctx)
     end
-    ]]
 
-    reaper.ImGui_NewLine(ctx)
-    if sd_installed then 
-        reaper.ImGui_SeparatorText(ctx, "Streamdeck")
+    if sd_installed and reaper.ImGui_BeginMenu(ctx, "Streamdeck") then
 
         reaper.ImGui_SetNextItemWidth(ctx, 150)
         ret, settings.streamdeck_fontSize = reaper.ImGui_SliderInt(ctx, "Font size", settings.streamdeck_fontSize, 10, 60)
@@ -637,14 +643,13 @@ function export.others()
         if reaper.ImGui_Button(ctx, (plugin_installed and "Update" or "Install") .. " stream deck plugin") then
             streamdeck.install_plugin()
         end
-    
+
+        reaper.ImGui_EndMenu(ctx)
     end
-    -- Hardware, as the Stream Deck above is: one output for every surface, set here.
-    reaper.ImGui_SeparatorText(ctx, "Controller")
+    -- Hardware, as the Stream Deck above is: one output for every surface, set here. A
+    -- submenu of its own already.
     cc_feedback_ui.menu(ctx, { settings = settings, save = saveSettings, tip = setToolTipFunc })
 
-    --reaper.ImGui_NewLine(ctx)
-    reaper.ImGui_SeparatorText(ctx, "Others")
     if reaper.ImGui_Checkbox(ctx, "Show tooltip for articulation buttons", settings.show_tooltip_for_articaultion_buttons) then
         settings.show_tooltip_for_articaultion_buttons = not settings.show_tooltip_for_articaultion_buttons
         saveSettings()

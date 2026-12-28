@@ -419,6 +419,9 @@ function export.keyboardTriggerSurface(focusIsOn, focusHwnd)
             
             --local posX1 = reaper.ImGui_GetCursorPosX(ctx)
             if reaper.ImGui_BeginMenu(ctx, "Settings") then
+                -- This surface's own settings first, under its name; what every surface
+                -- shares is under Others, below (notation_events.others).
+                reaper.ImGui_SeparatorText(ctx, "Keyboard trigger layout")
 
                 -- The web surface draws by the same switches, so it is said once here
                 -- rather than set twice in two places.

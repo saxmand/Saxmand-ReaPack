@@ -254,6 +254,9 @@ function export.listOverviewSurface(focusIsOn, popup)
             --local posX1 = reaper.ImGui_GetCursorPosX(ctx)
             if reaper.ImGui_BeginMenu(ctx, "Settings") then
                 menuOpen = true
+                -- This surface's own settings first, under its name; what every surface
+                -- shares is under Others, below (notation_events.others).
+                reaper.ImGui_SeparatorText(ctx, "List overview layout")
                 if reaper.ImGui_Checkbox(ctx, "Show Layer text", settings.listOverview_showLayerText) then
                     settings.listOverview_showLayerText = not settings.listOverview_showLayerText
                     saveSettings()
