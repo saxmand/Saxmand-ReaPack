@@ -71,8 +71,8 @@ end
 -- note is what the script knows as the note arrives: its pitch, velocity and channel as
 -- written (chan counted from 0, as in the item), the pitch of the note before it (lastPitch,
 -- nil for the first), how far it starts after the last one ended (gap, nil for the first),
--- how many milliseconds after the last one started it does (speed, nil for the first), and
--- how many notes are down (count).
+-- how many milliseconds after the last one started it does (speed; the first is measured
+-- from 0, as the script measures it), and how many notes are down, itself included (count).
 function PreDelayOverlay.takes(art, note)
   local passes = PreDelayOverlay.passes
   local Position = art.Position
@@ -290,8 +290,9 @@ function PreDelayOverlay:_redraw()
   -- Pass 2: notes
   local used = 0
 
-  local last_pitch, last_chan, last_endppq, last_startppq, last_vel, last_last_endppq
-  local filterCount = 0
+  local last_pitch, last_chan, last_endppq, last_startppq, last_vel
+  -- Where each note that is still down ends, for the count.
+  local down_ends = {}
   for i = 0, notecnt - 1 do
     -- add sustain pedal
     local ok, selected, muted, startppq, endppq, chan, pitch, vel = reaper.MIDI_GetNote(take, i)
@@ -299,13 +300,19 @@ function PreDelayOverlay:_redraw()
       local note_x              = bounds:notePPQToPixelX(startppq)
       local top, bottom, in_fov = bounds:notePixelPosition(pitch)
 
-      if not last_last_endppq then
-        filterCount = filterCount + 1
-      elseif last_last_endppq > startppq then
-        filterCount = filterCount + 1
-      else
-        filterCount = filterCount - 1
+      -- How many notes are down as this one starts, itself included. The script counts one
+      -- up at every note on and one down at every note off, so it is the notes that have
+      -- started and not yet ended; one that ends where this one starts has let go first.
+      -- This used to go up where a note overlapped the one before and down where it did
+      -- not, and so counted notes played one after another 1, 0, -1 ... where the script
+      -- counts 1 each.
+      local still_down = {}
+      for _, ends in ipairs(down_ends) do
+        if ends > startppq then still_down[#still_down + 1] = ends end
       end
+      still_down[#still_down + 1] = endppq
+      down_ends = still_down
+      local count = #down_ends
 
       if note_x and top and in_fov then
         local text = text_by_ppq_pitch[startppq .. "_" .. chan .. "_" .. pitch]
@@ -314,12 +321,15 @@ function PreDelayOverlay:_redraw()
 
         if #arts > 0 then
           local note = {
-            pitch = pitch, vel = vel, chan = chan, count = filterCount,
+            pitch = pitch, vel = vel, chan = chan, count = count,
             lastPitch = last_pitch,
             gap = last_endppq and
               math.floor((reaper.MIDI_GetProjTimeFromPPQPos(take, last_endppq) - reaper.MIDI_GetProjTimeFromPPQPos(take, startppq)) * 1000) + max_time_to_reset_legato or nil,
-            speed = last_startppq and
-              math.floor((reaper.MIDI_GetProjTimeFromPPQPos(take, startppq) - reaper.MIDI_GetProjTimeFromPPQPos(take, last_startppq)) * 1000) or nil,
+            -- Rounded, as the script rounds it. The script measures the first note from 0,
+            -- which is where its last note on starts out, so the first note is as far from
+            -- the start of the project as it is; left out, it was let through every row.
+            speed = math.floor((reaper.MIDI_GetProjTimeFromPPQPos(take, startppq) -
+              (last_startppq and reaper.MIDI_GetProjTimeFromPPQPos(take, last_startppq) or 0)) * 1000 + 0.5),
           }
           -- One part of the text for each layer, in order. A layer whose row has no Delay
           -- leaves the one before it standing, as the script's delay variable does.
@@ -363,11 +373,6 @@ function PreDelayOverlay:_redraw()
       last_vel = vel
       last_endppq = endppq
       last_startppq = startppq
-      if not last_last_endppq or last_last_endppq < last_endppq then
-        last_last_endppq = last_endppq
-      else
-        filterCount = filterCount - 1
-      end
     end
   end
 

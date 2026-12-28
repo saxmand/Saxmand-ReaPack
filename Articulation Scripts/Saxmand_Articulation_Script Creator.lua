@@ -1627,6 +1627,8 @@ colorRowHighlight = reaper.ImGui_ColorConvertDouble4ToU32(0.34,0.34,0.34,1)
 colorWhite = reaper.ImGui_ColorConvertDouble4ToU32(1, 1, 1,1)
 colorBlue = reaper.ImGui_ColorConvertDouble4ToU32(0.2, 0.2, 1,1)
 colorRed = reaper.ImGui_ColorConvertDouble4ToU32(1, 0.2, 0.2,1)
+-- A cell that is allowed but probably not meant: red is for one that is wrong.
+colorOrange = reaper.ImGui_ColorConvertDouble4ToU32(1, 0.6, 0.1, 1)
 colorAlmostWhite = reaper.ImGui_ColorConvertDouble4ToU32(0.8, 0.8, 0.8,1)
 
 -- The box of a tickbox in a popup.
@@ -6501,6 +6503,21 @@ len > 0 ? (
                                 elseif kind == "exact" then
                                     if editor.options == "legato" then
                                         modifyExact(id, columnName, row, column, legatoSelection, legatoKeys)
+                                        -- A Position on a row with no lanes under it lets only
+                                        -- notes in that position have the row; there is no row
+                                        -- for the rest. Allowed, and sometimes meant, so ringed
+                                        -- in orange rather than red, with what it does.
+                                        if mapping_handling.positionAlone(tableInfo, row) then
+                                            local x, y = reaper.ImGui_GetItemRectMin(ctx)
+                                            local x2, y2 = reaper.ImGui_GetItemRectMax(ctx)
+                                            reaper.ImGui_DrawList_AddRect(draw_list, x, y, x2, y2, colorOrange, nil, nil, 2)
+                                            setToolTipFunc("Only notes in this position get this row's settings:\n" ..
+                                                "its Delay, Transpose, Velocity and the rest. A note in\n" ..
+                                                "any other position still gets the articulation's\n" ..
+                                                "keyswitches, and nothing else.\n\n" ..
+                                                "Add a lane under this row to give those notes\n" ..
+                                                "settings of their own.")
+                                        end
                                     elseif editor.options == "live" then
                                         modifyExact(id, columnName, row, column, liveArticulationSelection, liveArticulationKeys)
                                     end

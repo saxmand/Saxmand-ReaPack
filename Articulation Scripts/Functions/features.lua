@@ -162,6 +162,13 @@ export.list = {
           { phase = "clear", at = 50, lines = {
               { "noteTrackingDelay[i] = 0;" },
           } },
+          -- The note before a legato one, when it has to be stopped short: a note's slot,
+          -- and -1 for none. It started at 0, which is a slot, so the first note after the
+          -- script loaded sent a note off made out of an empty slot -- a status byte of
+          -- -17 and a pitch of -1.
+          { phase = "afterChannelOutput", at = 45, lines = {
+              { "scheduleLegatoNoteOffIfTooLong = -1;" },
+          } },
       },
     },
     { key = "Pitch",     group = "note", order = 425, width = { sameAs = "FilterVelocity" },
