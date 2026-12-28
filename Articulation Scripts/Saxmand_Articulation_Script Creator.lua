@@ -3362,6 +3362,59 @@ function drawDelayMeasureWindow()
     if not open then delayMeasureWindowOpen = false end
 end
 
+-- The measurement in hand, in a popup over the window while it runs: how far it has got,
+-- about how long is left, and a button that stops it -- escape too. Modal, as the track is
+-- borrowed and the table is written to when it is done. Opened every frame it runs and
+-- closed the first frame it does not, the way the video editor's progress popups are.
+-- Drawn from the main window, so its name means the same where it is opened as where it is
+-- begun.
+function drawDelayMeasureProgress()
+    if not delay_measure then return end
+    local name = "Measuring delays##delayMeasureProgress"
+    local running = delay_measure.running()
+    if running then reaper.ImGui_OpenPopup(ctx, name) end
+
+    -- In the middle of the window when it comes up.
+    local center_x, center_y = reaper.ImGui_Viewport_GetCenter(reaper.ImGui_GetWindowViewport(ctx))
+    reaper.ImGui_SetNextWindowPos(ctx, center_x, center_y, reaper.ImGui_Cond_Appearing(), 0.5, 0.5)
+    if not reaper.ImGui_BeginPopupModal(ctx, name, nil, reaper.ImGui_WindowFlags_AlwaysAutoResize()) then
+        return
+    end
+    if not running then
+        reaper.ImGui_CloseCurrentPopup(ctx)
+        reaper.ImGui_EndPopup(ctx)
+        return
+    end
+
+    local state = delay_measure.state() or {}
+    local of = math.max(1, state.of or 1)
+    reaper.ImGui_Text(ctx, string.format("Measuring %d of %d%s", math.min(state.at or 1, of), of,
+        state.title and (" -- " .. tostring(state.title)) or ""))
+    local fraction = math.max(0, math.min(1, state.fraction or 0))
+    reaper.ImGui_ProgressBar(ctx, fraction, 300, 0, string.format("%d%%", math.floor(fraction * 100)))
+
+    -- Minutes and seconds, to the second.
+    local function clock(seconds)
+        seconds = math.max(0, math.floor((tonumber(seconds) or 0) + 0.5))
+        return string.format("%d:%02d", seconds // 60, seconds % 60)
+    end
+    if state.stopping then
+        reaper.ImGui_TextDisabled(ctx, "Stopping: letting the notes go...")
+    else
+        reaper.ImGui_Text(ctx, "About " .. clock(state.left) .. " left")
+    end
+
+    -- Asked once: stopping takes the moment the notes need to be let go in.
+    reaper.ImGui_BeginDisabled(ctx, state.stopping == true)
+    if reaper.ImGui_Button(ctx, "Cancel", 120, 0) or (escape and not state.stopping) then
+        delay_measure.cancel("Stopped.")
+    end
+    reaper.ImGui_EndDisabled(ctx)
+    setToolTipFunc("Stop measuring (escape). Nothing is written into the Delay\n" ..
+        "column, and what was recorded so far can still be looked at.")
+    reaper.ImGui_EndPopup(ctx)
+end
+
 
 local function loop()
     -- Which frame this is. Nothing is counted from it; it is only how something worked out
@@ -11441,6 +11494,9 @@ end
 
         reaper.ImGui_EndChild(ctx)
         dropFiles()
+
+        -- A measurement in hand, over the window: see drawDelayMeasureProgress.
+        drawDelayMeasureProgress()
 
         windowW, windowH = reaper.ImGui_GetWindowSize(ctx)
         windowH = windowH - 8
