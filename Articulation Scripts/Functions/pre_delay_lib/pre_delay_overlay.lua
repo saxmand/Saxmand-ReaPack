@@ -50,6 +50,75 @@ function PreDelayOverlay.passes(art, key, value)
   return false
 end
 
+-- The interval filter, for a note whose note before it was at lastPitch.
+--
+-- The first note has no note before it, and the script does not let it through every row:
+-- a row asking for at least some distance -- Minimum, or Within, whose bottom is one --
+-- turns it away, and the rest take it (previousIntervalNote < 0 || ... in the script).
+-- Passed everywhere, as it was, the first note could be drawn with a row the script does
+-- not give it.
+function PreDelayOverlay.intervalPasses(art, lastPitch, pitch)
+  if lastPitch then
+    return PreDelayOverlay.passes(art, "FilterInterval", math.abs(lastPitch - pitch))
+  end
+  if not tonumber(art.FilterInterval) then return true end
+  local kind = art.FilterIntervalType
+  return kind ~= "Minimum" and kind ~= "Within"
+end
+
+-- Whether one row takes a note, asked as the generated script asks it.
+--
+-- note is what the script knows as the note arrives: its pitch, velocity and channel as
+-- written (chan counted from 0, as in the item), the pitch of the note before it (lastPitch,
+-- nil for the first), how far it starts after the last one ended (gap, nil for the first),
+-- how many milliseconds after the last one started it does (speed, nil for the first), and
+-- how many notes are down (count).
+function PreDelayOverlay.takes(art, note)
+  local passes = PreDelayOverlay.passes
+  local Position = art.Position
+  local sustainPedal = false
+  local gap, last_pitch, pitch = note.gap, note.lastPitch, note.pitch
+  if not ((not Position or Position == "Any" or Position == "")
+      or (Position == "First" and (not gap or (gap < 0 and not sustainPedal)))
+      or (Position == "Repeated" and (last_pitch and last_pitch == pitch and (gap >= 0 or sustainPedal)))
+      or (Position == "First+Repeated" and ((not gap or (gap <= 0 and not sustainPedal)) or (last_pitch and last_pitch == pitch and (gap >= 0 or sustainPedal))))
+      or (Position == "Legato" and (last_pitch and last_pitch ~= pitch and (gap >= 0 or sustainPedal)))) then
+    return false
+  end
+  -- interval. Not asked of a row that is only for the first note of a phrase, and only of
+  -- that row: the script leaves the test out where the row's Position is First. A row for
+  -- First+Repeated is asked it on a first note too -- it used to be let off, as if it were
+  -- First, and so took a first note the script turns away.
+  if Position ~= "First" and not PreDelayOverlay.intervalPasses(art, last_pitch, pitch) then
+    return false
+  end
+  -- speed
+  if note.speed and not passes(art, "FilterSpeed", note.speed) then return false end
+  -- velocity, pitch and channel: as the note was written, which is what the script is
+  -- handed. The channel counts from 0 here and from 1 in the table.
+  if not (passes(art, "FilterVelocity", note.vel)
+      and passes(art, "FilterPitch", pitch)
+      and passes(art, "FilterChannel", note.chan + 1)) then
+    return false
+  end
+  -- count
+  return passes(art, "FilterCount", note.count)
+end
+
+-- The delay an articulation's rows give a note, or nil for none.
+--
+-- The rows are its own row and the lanes under it, in order, and the script tries them in
+-- that order: the first that takes the note runs and every row after it is shut out
+-- (filterLane). So the first row that takes the note is the answer, and a row that takes
+-- it with no Delay means no delay, whatever the rows after it would have said. The last
+-- row to take it used to win, which drew a later row's delay wherever two rows matched.
+function PreDelayOverlay.delayFor(rows, note)
+  for _, row in ipairs(rows) do
+    if PreDelayOverlay.takes(row, note) then return tonumber(row.Delay) end
+  end
+  return nil
+end
+
 function PreDelayOverlay.new()
   local self      = setmetatable({}, PreDelayOverlay)
   self.me         = nil
@@ -243,48 +312,21 @@ function PreDelayOverlay:_redraw()
         local arts = split_exact(text)
         local delay_ms
 
-        local isWithinType = PreDelayOverlay.passes
-
-        for i, a in ipairs(arts) do
-          if self.delay_map[a] then
-            for _, art in ipairs(self.delay_map[a]) do
-              if art.Delay then
-                -- position
-                local Position = art.Position
-                local sustainPedal = false
-                local distanceBetweenLastEndAndNewStart = last_endppq and
-                math.floor((reaper.MIDI_GetProjTimeFromPPQPos(take, last_endppq) - reaper.MIDI_GetProjTimeFromPPQPos(take, startppq)) * 1000) + max_time_to_reset_legato or nil
-                if (not Position or Position == "Any" or Position == "")
-                    or (Position == "First" and (not distanceBetweenLastEndAndNewStart or (distanceBetweenLastEndAndNewStart < 0 and not sustainPedal)))
-                    or (Position == "Repeated" and (last_pitch and last_pitch == pitch and (distanceBetweenLastEndAndNewStart >= 0 or sustainPedal)))
-                    or (Position == "First+Repeated" and ((not distanceBetweenLastEndAndNewStart or (distanceBetweenLastEndAndNewStart <= 0 and not sustainPedal)) or (last_pitch and last_pitch == pitch and (distanceBetweenLastEndAndNewStart >= 0 or sustainPedal))))
-                    or (Position == "Legato" and (last_pitch and last_pitch ~= pitch and (distanceBetweenLastEndAndNewStart >= 0 or sustainPedal)))
-                then
-                  if Position == "First+Repeated" and (not distanceBetweenLastEndAndNewStart or (distanceBetweenLastEndAndNewStart <= 0 and not sustainPedal)) then
-                    Position = "First"
-                  end
-                  -- interval
-                  if (Position == "First") or (not last_pitch or isWithinType(art, "FilterInterval", math.abs(last_pitch - pitch))) then
-                    --reaper.ShowConsoleMsg(pitch .. " - " .. tostring(Position) .. " - "  .. tostring(distanceBetweenLastEndAndNewStart) .. "\n")
-                    -- speed
-                    if not last_startppq or isWithinType(art, "FilterSpeed", math.floor((reaper.MIDI_GetProjTimeFromPPQPos(take, startppq) - reaper.MIDI_GetProjTimeFromPPQPos(take, last_startppq)) * 1000)) then
-                      -- velocity, pitch and channel: as the note was written, which is
-                      -- what the script is handed. The channel counts from 0 here and
-                      -- from 1 in the table.
-                      if isWithinType(art, "FilterVelocity", vel)
-                          and isWithinType(art, "FilterPitch", pitch)
-                          and isWithinType(art, "FilterChannel", chan + 1) then
-                        -- count
-                        if isWithinType(art, "FilterCount", filterCount) then
-                          --reaper.ShowConsoleMsg(pitch .. " - " .. Position .. " - " .. art.Delay .. " - FilterInterval: " .. tostring(art.FilterInterval) .. " - FilterIntervalType: " .. tostring(art.FilterIntervalType) .. " - distanceBetweenLastEndAndNewStart: " .. tostring(distanceBetweenLastEndAndNewStart) .. "\n")
-                          delay_ms = art.Delay
-                        end
-                      end
-                    end
-                  end
-                end
-              end
-            end
+        if #arts > 0 then
+          local note = {
+            pitch = pitch, vel = vel, chan = chan, count = filterCount,
+            lastPitch = last_pitch,
+            gap = last_endppq and
+              math.floor((reaper.MIDI_GetProjTimeFromPPQPos(take, last_endppq) - reaper.MIDI_GetProjTimeFromPPQPos(take, startppq)) * 1000) + max_time_to_reset_legato or nil,
+            speed = last_startppq and
+              math.floor((reaper.MIDI_GetProjTimeFromPPQPos(take, startppq) - reaper.MIDI_GetProjTimeFromPPQPos(take, last_startppq)) * 1000) or nil,
+          }
+          -- One part of the text for each layer, in order. A layer whose row has no Delay
+          -- leaves the one before it standing, as the script's delay variable does.
+          for _, a in ipairs(arts) do
+            local rows = self.delay_map[a]
+            local delay = rows and PreDelayOverlay.delayFor(rows, note)
+            if delay then delay_ms = delay end
           end
         end
         if delay_ms then
