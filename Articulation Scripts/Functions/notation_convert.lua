@@ -441,12 +441,20 @@ end
 --
 -- A slur is a phrase ACROSS notes -- `phrase <n> slur begin|continue|end`, one field on
 -- every note under it -- so it is a run and not a mark, and no note on its own can say
--- where it belongs in one. A run is the notes wanting a slur in a row within one channel.
--- A chord counts as one place in the run rather than several, since a slur is drawn over
--- the phrase and the notes of a chord all sit at the same place in it.
+-- where it belongs in one. A run is the notes wanting a slur in a row within one channel,
+-- all of one articulation. A chord counts as one place in the run rather than several,
+-- since a slur is drawn over the phrase and the notes of a chord all sit at the same place
+-- in it.
 --
--- Sets `where` on every plan in a run of two places or more, and leaves a run of one place
--- without one -- a slur from a note to itself is not a slur, and the caller says so instead.
+-- Of one articulation, because the Slur row speaks for one layer and a note can change in
+-- another while still wanting it: "Long / Plain" into "Long / Marcato" is two articulations
+-- under one slur unless the slur ends where the name changes. So it does, and the notes
+-- after it begin their own.
+--
+-- Sets `where` on every plan in a run. A run of one place -- a note, or a chord, with
+-- nothing beside it wanting the same -- begins a slur that nothing ends. There is nowhere
+-- to draw it to, but the note is still under one, and that is what reading it back goes
+-- by, and what an accent under a slur is told apart by.
 function export.spanSlurs(plans)
     local byChan = {}
     for _, plan in ipairs(plans or {}) do
@@ -458,25 +466,26 @@ function export.spanSlurs(plans)
     for _, list in pairs(byChan) do
         local run = {}
 
+        -- By tick and not by note, which is what makes a chord one place: every note at the
+        -- first tick begins the slur, every note at the last one ends it.
         local function close()
-            local places = {}
+            local first = run[1] and run[1].entry.ppq
+            local last = run[#run] and run[#run].entry.ppq
             for _, plan in ipairs(run) do
-                if places[#places] ~= plan.entry.ppq then
-                    places[#places + 1] = plan.entry.ppq
-                end
-            end
-            if #places > 1 then
-                for _, plan in ipairs(run) do
-                    if plan.entry.ppq == places[1] then plan.where = "begin"
-                    elseif plan.entry.ppq == places[#places] then plan.where = "end"
-                    else plan.where = "continue" end
-                end
+                if plan.entry.ppq == first then plan.where = "begin"
+                elseif plan.entry.ppq == last then plan.where = "end"
+                else plan.where = "continue" end
             end
             run = {}
         end
 
         for _, plan in ipairs(list) do
-            if plan.slur then run[#run + 1] = plan else close() end
+            if not plan.slur then
+                close()
+            else
+                if run[1] and run[#run].text ~= plan.text then close() end
+                run[#run + 1] = plan
+            end
         end
         close()
     end
@@ -485,9 +494,9 @@ end
 function export.planToNotation(take, ctx, selectedOnly)
     local edits = {}
     local report = { converted = 0, skipped = 0, engraved = 0, staff = 0,
-                     uncovered = {}, noWord = {}, lonely = {}, unplaced = {} }
+                     uncovered = {}, noWord = {}, unplaced = {} }
 
-    local seenNoWord, seenMissing, seenUnplaced, seenLonely = {}, {}, {}, {}
+    local seenNoWord, seenMissing, seenUnplaced = {}, {}, {}
     local staffAt = export.staffStates(take)
     local standingStaff = nil
 
@@ -559,12 +568,6 @@ function export.planToNotation(take, ctx, selectedOnly)
 
         if plan.where then
             fields[#fields + 1] = { k = "phrase", a = { "1", "slur", plan.where } }
-        elseif plan.slur and not seenLonely[plan.slur] then
-            -- Wanted one and had nowhere to draw it to: nothing before or after it wants the
-            -- same. Said rather than written, so whoever asked can draw it by hand. This is
-            -- not the same as having no word -- REAPER has one; this note has no phrase.
-            seenLonely[plan.slur] = true
-            report.lonely[#report.lonely + 1] = plan.slur
         end
 
         -- A staff and a stem on every note, which is what REAPER engraves itself and what
@@ -1089,7 +1092,7 @@ function export.run(what, ctx, takes)
     local merged = { converted = 0, skipped = 0, stripped = 0, kept = 0, staff = 0,
                      engraved = 0, markings = 0, gradual = 0, points = 0, removed = 0,
                      replaced = 0, stranded = 0, accents = 0, velocities = 0, off = {},
-                     uncovered = {}, noWord = {}, lonely = {}, unplaced = {},
+                     uncovered = {}, noWord = {}, unplaced = {},
                      overruled = {}, unread = {}, takes = 0 }
 
     local function gather(into, from, key)
@@ -1142,7 +1145,6 @@ function export.run(what, ctx, takes)
         gather(merged.uncovered, report.uncovered,
             function(entry) return entry.layer .. "\0" .. entry.title end)
         gather(merged.noWord, report.noWord)
-        gather(merged.lonely, report.lonely)
         gather(merged.unread, report.unread)
         gather(merged.off, report.off)
         gather(merged.unplaced, report.unplaced)
@@ -1152,7 +1154,7 @@ function export.run(what, ctx, takes)
     end
     reaper.Undo_EndBlock(export.UNDO[what] or "Notation", -1)
 
-    for _, list in ipairs({ merged.uncovered, merged.noWord, merged.lonely,
+    for _, list in ipairs({ merged.uncovered, merged.noWord,
                             merged.unplaced, merged.overruled, merged.unread,
                             merged.off }) do
         list.seen = nil
@@ -1263,9 +1265,6 @@ function export.summary(what, report, layerName)
     end
     for _, marking in ipairs(report.noWord or {}) do
         said[#said + 1] = marking .. " has no word REAPER writes"
-    end
-    for _, marking in ipairs(report.lonely or {}) do
-        said[#said + 1] = marking .. " wanted on a note with nothing beside it to span to"
     end
     for _, token in ipairs(report.unread or {}) do
         said[#said + 1] = "'" .. token .. "' is not a level, an accent or a hairpin, and was left"

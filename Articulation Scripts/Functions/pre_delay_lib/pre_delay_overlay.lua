@@ -24,6 +24,32 @@ local Bounds            = require("pre_delay_lib.midi_editor_bounds")
 local PreDelayOverlay   = {}
 PreDelayOverlay.__index = PreDelayOverlay
 
+-- What an empty second number stands for, filter by filter: the same as the generator
+-- fills in, so a band given one end reaches as far here as it does in the script.
+local CEILING = {
+  FilterChannel = 16, FilterPitch = 127, FilterVelocity = 127,
+  FilterInterval = 127, FilterSpeed = 127, FilterCount = 127,
+}
+
+-- Whether one filter of a row takes a value, read the way the generated script reads it.
+-- A row with no number for the filter takes everything.
+--
+-- Outside is everything but the band: below its bottom OR above its top. Tested with AND,
+-- as it was, it asked for both at once, which no value is, and a row set to Outside never
+-- showed its delay. Within with one end given reaches the ceiling, as in the script.
+function PreDelayOverlay.passes(art, key, value)
+  local a = tonumber(art[key])
+  if not a then return true end
+  local b = tonumber(art[key .. "2"]) or CEILING[key] or 127
+  local kind = art[key .. "Type"]
+  if kind == nil or kind == "" or kind == "Fixed" then return value == a end
+  if kind == "Minimum" then return value >= a end
+  if kind == "Maximum" then return value <= a end
+  if kind == "Within" then return value >= a and value <= b end
+  if kind == "Outside" then return value < a or value > b end
+  return false
+end
+
 function PreDelayOverlay.new()
   local self      = setmetatable({}, PreDelayOverlay)
   self.me         = nil
@@ -217,24 +243,7 @@ function PreDelayOverlay:_redraw()
         local arts = split_exact(text)
         local delay_ms
 
-        local function isWithinType(art, _type, val)
-          if art[_type] and art[_type] ~= "" then --and art.Position ~= "First" then
-            if not art[_type .. "Type"] or art[_type .. "Type"] == "Fixed" or art[_type .. "Type"] == "" then
-              if val == art[_type] then return true end
-            elseif art[_type .. "Type"] == "Minimum" then
-              if val >= art[_type] then return true end
-            elseif art[_type .. "Type"] == "Maximum" then
-              if val <= art[_type] then return true end
-            elseif art[_type .. "Type"] == "Within" and art[_type .. "2"] then
-              local val2 = (art[_type .. "2"] and art[_type .. "2"] ~= "") and art[_type .. "2"] or 127
-              if val >= art[_type] and val <= art[_type .. "2"] then return true end
-            elseif art[_type .. "Type"] == "Outside" and art[_type .. "2"] then
-              if val < art[_type] and val > art[_type .. "2"] then return true end
-            end
-          else
-            return true
-          end
-        end
+        local isWithinType = PreDelayOverlay.passes
 
         for i, a in ipairs(arts) do
           if self.delay_map[a] then
@@ -259,8 +268,12 @@ function PreDelayOverlay:_redraw()
                     --reaper.ShowConsoleMsg(pitch .. " - " .. tostring(Position) .. " - "  .. tostring(distanceBetweenLastEndAndNewStart) .. "\n")
                     -- speed
                     if not last_startppq or isWithinType(art, "FilterSpeed", math.floor((reaper.MIDI_GetProjTimeFromPPQPos(take, startppq) - reaper.MIDI_GetProjTimeFromPPQPos(take, last_startppq)) * 1000)) then
-                      -- velocity
-                      if isWithinType(art, "FilterVelocity", vel) then
+                      -- velocity, pitch and channel: as the note was written, which is
+                      -- what the script is handed. The channel counts from 0 here and
+                      -- from 1 in the table.
+                      if isWithinType(art, "FilterVelocity", vel)
+                          and isWithinType(art, "FilterPitch", pitch)
+                          and isWithinType(art, "FilterChannel", chan + 1) then
                         -- count
                         if isWithinType(art, "FilterCount", filterCount) then
                           --reaper.ShowConsoleMsg(pitch .. " - " .. Position .. " - " .. art.Delay .. " - FilterInterval: " .. tostring(art.FilterInterval) .. " - FilterIntervalType: " .. tostring(art.FilterIntervalType) .. " - distanceBetweenLastEndAndNewStart: " .. tostring(distanceBetweenLastEndAndNewStart) .. "\n")

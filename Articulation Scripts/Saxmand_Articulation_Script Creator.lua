@@ -16,16 +16,17 @@ local function exit()
     -- And the script the preview was standing in for goes back on. Closing the window with
     -- the preview up otherwise left the track silent, with no sign of why.
     if type(releaseLivePreviewBypass) == "function" then releaseLivePreviewBypass() end
+    -- A delay measurement under way is called off, and the track it borrowed handed back:
+    -- left, the probes stay on the track and the edit cursor where the measuring put it.
+    if type(stopDelayMeasurement) == "function" then stopDelayMeasurement() end
 end
 
 local inDevMappings = {
     --["Position (Legato)"] = true,
     --["Trills Trigger"] = true,
     -- Live Articulation ships: the exporter writes it, the reader reads it back, and the
-    -- surfaces press and release it. Filter Channel and Filter Pitch do not -- the columns
-    -- take a value and the reader expects one, but the generated script never acts on it.
-    ["Filter Channel"] = true,
-    ["Filter Pitch"] = true,
+    -- surfaces press and release it. So do Filter Channel and Filter Pitch now: the
+    -- generated script tests the channel and the pitch a note arrived on.
     -- Notation is not held back here any more: the column is retired outright, so there is
     -- no button left to disable. See features.lua and the Notation tab.
     --["Notation"] = true,
@@ -73,6 +74,9 @@ local export = require("export")
 local file_handling = require("file_handling")
 local mapping_handling = require("mapping_handling")
 local features = require("features")
+-- Every key the Creator answers to, what the user has made of them, and the window they are
+-- changed in. Global, as the Creator is near the number of locals one chunk can have.
+key_commands = require("key_commands")
 -- Showing the map as one of its surfaces instead of as a table. The map being edited
 -- is on no track and may never have been written out, which is what it is for.
 local surface_preview = require("surface_preview")
@@ -632,6 +636,13 @@ default_settings = require("default_settings")
 saveAppSettings = default_settings.saveAppSettings
 
 appSettings = default_settings.getAppSettings()
+
+-- The keys the user has changed, kept with the rest of the settings and saved with them. A
+-- function rather than the table, as appSettings is read in again now and then.
+key_commands.use(function()
+    if type(appSettings.keyCommands) ~= "table" then appSettings.keyCommands = {} end
+    return appSettings.keyCommands
+end, function() saveAppSettings() end)
 
 -- The dev switch, now that there are settings to read it out of. Only a development machine
 -- can be in dev mode at all, so the setting can only ever take it away.
@@ -1710,45 +1721,6 @@ function setToolTipFunc(text, color)
     end
 end
 
-function createActionButton(data)  
-    if data.sameLine then reaper.ImGui_SameLine(ctx) end
-    local keyTrigger = nil
-    if #data.key > 1 then
-        keys = {["up"] = reaper.ImGui_Key_UpArrow(), ["down"] = reaper.ImGui_Key_DownArrow(), ["delete"] = reaper.ImGui_Key_Delete()}
-        keyTrigger = keys[data.key]
-    else
-        keyTrigger = _G["reaper"]["ImGui_Key_" .. data.key]()
-    end
-    
-    -- A button that offers more than one way of doing its job carries a menu. The plain
-    -- click goes on doing what it always did; shift and the right button ask instead.
-    local menuId = data.menu and ("actionMenu" .. data.name) or nil
-
-    local clicked = reaper.ImGui_Button(ctx, data.name)
-    local askedForMenu = menuId and (shift and clicked
-        or reaper.ImGui_IsItemClicked(ctx, reaper.ImGui_MouseButton_Right()))
-
-    if askedForMenu then
-        reaper.ImGui_OpenPopup(ctx, menuId)
-    elseif clicked or ((not data.ctrl or data.ctrl == ctrl) and (not data.shift or data.shift == shift) and (not data.alt or data.alt == alt) and (not data.cmd or data.cmd == cmd) and reaper.ImGui_IsKeyReleased(ctx, keyTrigger)) then  
-        data.func()
-    end
-
-    if menuId and reaper.ImGui_BeginPopup(ctx, menuId) then
-        data.menu()
-        if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
-        reaper.ImGui_EndPopup(ctx)
-    end
-    
-    setToolTipFunc(data.tip)
-    reaper.ImGui_SameLine(ctx)
-    local shortcut = (data.ctrl and "ctrl+" or "") .. (data.shift and "shift+" or "") .. (data.alt and "alt+" or "") .. (data.cmd and "cmd+" or "") .. string.lower(data.key)
-    reaper.ImGui_TextColored(ctx, 0x777777FF, "(".. shortcut .. ")")
-    setToolTipFunc(data.tip)
-    
-end
-
-        
 ----------------------------------------------------------------------
 ----------------------------------------------------------------------
 ----------------------------------------------------------------------
@@ -2021,8 +1993,9 @@ function multipleSelectionOptions(title, modifierNames)
         if not modifierSettings[title .. "Increment"] then
             modifierSettings[title .. "Increment"] = 1
         end
-        if cmd and not iconPickerIsUp and
-            reaper.ImGui_IsKeyReleased(ctx, _G["reaper"]["ImGui_Key_" .. i]()) then
+        -- The option's place in the list is its key command: options.1 is the first option
+        -- of whichever column is focused. On release, as it always was.
+        if not iconPickerIsUp and key_commands.released("options." .. i) then
             -- Asking for it again, with it already chosen, is what inserts the values.
             if isSelected and dividingModifiers[name] then
                 insertEvenDivision(title)
@@ -2071,10 +2044,13 @@ function multipleSelectionOptions(title, modifierNames)
             reaper.ImGui_PopStyleColor(ctx, 1)
         end
 
-        reaper.ImGui_SameLine(ctx)
-        reaper.ImGui_TextColored(ctx, 0x777777FF, "(cmd+" .. i .. ")")
-        
-        
+        local shortcut = key_commands.shortcutText("options." .. i)
+        if shortcut then
+            reaper.ImGui_SameLine(ctx)
+            reaper.ImGui_TextColored(ctx, 0x777777FF, shortcut)
+        end
+
+
         if i ~= 3 and i < #modifierNames then reaper.ImGui_SameLine(ctx) end
     end
 end
@@ -2101,8 +2077,7 @@ function multipleSelectionVelocity(title, modifierNames, defaultType)
         -- option is kept on the rows rather than in modifierSettings here, but it is the
         -- same option and it behaves the same way.
         local chooseIt = false
-        if cmd and not iconPickerIsUp and
-            reaper.ImGui_IsKeyReleased(ctx, _G["reaper"]["ImGui_Key_" .. i]()) then
+        if not iconPickerIsUp and key_commands.released("options." .. i) then
             chooseIt = true
         end
 
@@ -2132,10 +2107,13 @@ function multipleSelectionVelocity(title, modifierNames, defaultType)
             reaper.ImGui_PopStyleColor(ctx, 1)
         end
 
-        reaper.ImGui_SameLine(ctx)
-        reaper.ImGui_TextColored(ctx, 0x777777FF, "(cmd+" .. i .. ")")
-        
-        
+        local shortcut = key_commands.shortcutText("options." .. i)
+        if shortcut then
+            reaper.ImGui_SameLine(ctx)
+            reaper.ImGui_TextColored(ctx, 0x777777FF, shortcut)
+        end
+
+
         if i % 3 ~= 0 and i < #modifierNames then reaper.ImGui_SameLine(ctx) end
     end
 end
@@ -2143,15 +2121,6 @@ end
 -------------------------------------------------------------------------------------------
 -------------------------------------------------------------------------------------------
 -------------------------------------------------------------------------------------------
-
-local keyNameTranslation = {
-["up"] = reaper.ImGui_Key_UpArrow(), 
-["down"] = reaper.ImGui_Key_DownArrow(), 
-["delete"] = reaper.ImGui_Key_Delete(),
-["minus"] = reaper.ImGui_Key_Minus(),
-["keypadMinus"] = reaper.ImGui_Key_KeypadSubtract(),
-["plus"] = reaper.ImGui_Key_KeypadAdd(),
-}
 
 -- How much room the row of buttons along the bottom of the window needs.
 --
@@ -2313,16 +2282,11 @@ end
 -- answers: measured without it, a column was given the room its widest NAME needs and
 -- every shortcut in it ran on into the column beside it.
 --
--- The same reading of data.key the drawing does. A name of more than one character is one
--- of ours and is nothing at all if it is not in the table; a single character is one of
--- ImGui's own.
+-- The first key of the button's key command, as the key commands window has it now: the
+-- user's own where they changed it, and nothing where the command has no key left.
 function buttonShortcut(data)
-    if data.doNotshowShortCut then return nil end
-    if not data.key or data.key == "" or data.noKeyTrigger then return nil end
-    if #data.key > 1 and not keyNameTranslation[data.key] then return nil end
-    return "(" .. (data.ctrl and "ctrl+" or "") .. (data.shift and "shift+" or "")
-        .. (data.alt and "alt+" or "") .. (data.cmd and "cmd+" or "")
-        .. string.lower(data.key) .. ")"
+    if data.doNotshowShortCut or not data.command then return nil end
+    return key_commands.shortcutText(data.command)
 end
 
 -- Where each column of a set of button lists begins, measured from the widest entry in it.
@@ -2431,45 +2395,27 @@ function createMappingButton(data, dontCreateButtons, columnX)
             reaper.ImGui_SetCursorPosX(ctx, columnX)
         end
         local triggerName = data.triggerName and data.triggerName or data.name:gsub("%s", "")
-        
-        local keyTrigger = nil 
-        if not data.key or data.key == "" or data.noKeyTrigger then
-            keyTrigger = false
-        elseif #data.key > 1 then 
-            keyTrigger = keyNameTranslation[data.key]
-        else
-            keyTrigger = _G["reaper"]["ImGui_Key_" .. data.key]()
-        end
-        
-        if keyTrigger and not reaper.ImGui_IsKeyReleased(ctx, keyTrigger) and data.key2 then
-            local keyTrigger2 = nil
-            if #data.key2 > 1 then 
-                keyTrigger2 =  keyNameTranslation[data.key2]
-            else
-                keyTrigger = _G["reaper"]["ImGui_Key_" .. data.ke2]()
-            end
-            if keyTrigger2 then
-                keyTrigger = keyTrigger2
-            end
-        end
-        
-        
+
+        -- Pressed from the keyboard: the button's key command (key_commands.lua) went down
+        -- with exactly its modifiers held. The button says which command and nothing about
+        -- its keys, which are the user's to change -- so the key that presses it and the
+        -- one written beside it are the same key.
         local keyTriggerTrigger = not disable and not iconPickerIsUp
-            and keyTrigger and reaper.ImGui_IsKeyPressed(ctx, keyTrigger, false) -- (data.quickKeyTrigger and reaper.ImGui_IsKeyPressed(ctx, keyTrigger) or reaper.ImGui_IsKeyReleased(ctx, keyTrigger)) or nil
-        
+            and data.command and key_commands.pressed(data.command)
+
         local doTrigger
         if data.func then
             -- A button that offers more than one way in carries a menu, as the action
             -- buttons do: the plain click goes on doing what it always did, and shift
             -- or the right button asks instead.
-            if not dontCreateButtons then 
+            if not dontCreateButtons then
                 if mappingButtonWithMenu(data) then doTrigger = true end
             end
-            if (keyTrigger and (not data.ctrl and not ctrl or data.ctrl == ctrl) and (not data.shift and not shift or data.shift == shift) and (not data.alt and not alt or data.alt == alt) and (not data.cmd and not cmd or data.cmd == cmd) and keyTriggerTrigger) then 
+            if keyTriggerTrigger then
                 doTrigger = true
             end
-            if doTrigger then 
-                if data.refocus then 
+            if doTrigger then
+                if data.refocus then
                     reaper.ImGui_SetKeyboardFocusHere(ctx)
                     refocusActionData = data 
                     refocusButtonFirst = true
@@ -2485,13 +2431,13 @@ function createMappingButton(data, dontCreateButtons, columnX)
         elseif data.buttonType == "popup" then
             -- A popup button can carry a menu too: the plain press asks what it always
             -- asked, and the menu says where the answer goes.
-            if not dontCreateButtons then 
+            if not dontCreateButtons then
                 if mappingButtonWithMenu(data) then doTrigger = true end
             end
-            if ((not data.ctrl and not ctrl or data.ctrl == ctrl) and (not data.shift and not shift or data.shift == shift) and (not data.alt and not alt or data.alt == alt) and (not data.cmd and not cmd or data.cmd == cmd) and keyTriggerTrigger) then 
-                doTrigger = true                    
+            if keyTriggerTrigger then
+                doTrigger = true
             end
-            if doTrigger then 
+            if doTrigger then
                 popup = triggerName
                 -- A place chosen from this button's menu belongs to the press that chose
                 -- it. A plain press is "wherever it goes by default" again.
@@ -2499,14 +2445,14 @@ function createMappingButton(data, dontCreateButtons, columnX)
             end
         elseif data.buttonType == "multi" then
             if not dontCreateButtons then 
-                if reaper.ImGui_Button(ctx, data.name) then 
-                    doTrigger = true                    
+                if reaper.ImGui_Button(ctx, data.name) then
+                    doTrigger = true
                 end
             end
-            if ((not data.ctrl and not ctrl or data.ctrl == ctrl) and (not data.shift and not shift or data.shift == shift) and (not data.alt and not alt or data.alt == alt) and (not data.cmd and not cmd or data.cmd == cmd) and keyTriggerTrigger) then 
+            if keyTriggerTrigger then
                 doTrigger = true
             end
-            if doTrigger then 
+            if doTrigger then
                 if triggerName == "Note realtime" then
                     table.insert(instrumentSettings.realtimeTrigger, {"Note", "", "", ""})
                 elseif triggerName == "Channel realtime" then 
@@ -2543,10 +2489,10 @@ function createMappingButton(data, dontCreateButtons, columnX)
                         doTrigger = true
                     end
                 end
-                if ((not data.ctrl and not ctrl or data.ctrl == ctrl) and (not data.shift and not shift or data.shift == shift) and (not data.alt and not alt or data.alt == alt) and (not data.cmd and not cmd or data.cmd == cmd) and keyTriggerTrigger) then 
+                if keyTriggerTrigger then
                     doTrigger = true
                 end
-                if doTrigger then 
+                if doTrigger then
                     mapping[triggerName] = true
                     setFocusOnNewMapping = data.focusName and data.focusName or data.name
                     -- The columns that come with this one. A group is drawn together on
@@ -2593,7 +2539,7 @@ function createMappingButton(data, dontCreateButtons, columnX)
         end
         
         local shortcut = buttonShortcut(data)
-        if keyTrigger and shortcut and not dontCreateButtons then
+        if shortcut and not dontCreateButtons then
             reaper.ImGui_SameLine(ctx)  
             reaper.ImGui_TextColored(ctx, 0x777777FF, shortcut)
             setToolTipFunc(data.tip) 
@@ -2607,17 +2553,6 @@ end
 local firstLoop = true
 --local shift, cmd, ctrl, alt
 
-
-function checkShortCut(shortcut_key, isCmd, isShift, isCtrl, isAlt)
-    
-    if (isCmd == nil or isCmd == cmd) and (isShift == nil or isShift == shift) and (isCtrl == nil or isCtrl == ctrl) and (isAlt == nil or isAlt == alt) then  
-        --if reaper.ImGui_IsKeyReleased(ctx, reaper["ImGui_Key_" .. shortcut_key]()) then
-        if reaper.ImGui_IsKeyPressed(ctx, reaper["ImGui_Key_" .. shortcut_key](), false) then
-        
-            return true
-        end 
-    end
-end
 
 function editFirstSelected(firstArticulationScriptOnFirstSelectedTrack)
     if firstArticulationScriptOnFirstSelectedTrack then
@@ -3236,6 +3171,122 @@ local function delayRecordAsText(rec)
     return table.concat(out, "\n")
 end
 
+-- What the last measurement left in the Delay column, row by row: the row's own table, its
+-- title, and every text the measurement has left in its Delay -- the answer, or whatever was
+-- there when the row could not be read, and each answer a later reading gave it. A later
+-- reading moves a delay only while the row is the same row and its Delay still says one of
+-- those. One somebody has typed over is theirs.
+--
+-- The title as well as the table, and every text rather than the last: undo puts back
+-- copies, so after one the row is a different table with the same title, and undoing a
+-- reading puts back the text the one before it left.
+delayMeasureWrote = {}
+
+-- A Delay as the text it is compared as. A row nothing was ever typed in has none.
+function delayMeasureText(value)
+    return tostring(value or "")
+end
+
+-- What the measurement remembers of a row it left, so a later reading can tell whether the
+-- row is still its own.
+function delayMeasureLeft(info)
+    return { info = info, title = info.Title,
+             left = { [delayMeasureText(info.Delay)] = true } }
+end
+
+-- The last measurement read again at the settings as they are now. Nothing is played: the
+-- curves are kept, which is what makes moving the sensitivity worth doing after the fact.
+-- With `write`, the delays the measurement left and nobody has changed since are moved to
+-- the new answers, as one undo step.
+function rereadDelayMeasurement(write)
+    if not (delay_measure and delayMeasureRecords and #delayMeasureRecords > 0) then return end
+    local answers = delay_measure.reanswer(delayMeasureRecords, appSettings.delayMeasure)
+    delayMeasureAnswers = answers
+    if not write then return end
+    local wrote = false
+    for _, one in ipairs(answers) do
+        local was = one.ms and one.primary and delayMeasureWrote[one.row]
+        local info = was and tableInfo[one.row]
+        -- The same row: the very table, or the copy of it an undo put back, which still has
+        -- its title. A row with no title has only the table to go by.
+        local same = info and (info == was.info
+            or (was.title ~= nil and was.title ~= "" and info.Title == was.title))
+        if same and was.left[delayMeasureText(info.Delay)] then
+            local value = tostring(math.floor(one.ms + 0.5))
+            if value ~= delayMeasureText(info.Delay) then
+                if not wrote then undo_redo.commit({tableInfo, mapping}) end
+                info.Delay = value
+                wrote = true
+            end
+            was.info = info
+            was.left[value] = true
+        end
+    end
+    if wrote then undo_redo.commit({tableInfo, mapping}) end
+end
+
+-- How sensitive the delay measurement's reading is: in the Delay heading's Advanced settings
+-- and in the recordings window, the same four settings in both. Moving one reads the last
+-- measurement again as it moves, and once it is let go saves it and moves the delays that
+-- measurement left and nobody has changed since.
+function delaySensitivityControls(id)
+    if not delay_measure then return false end
+    appSettings.delayMeasure = appSettings.delayMeasure or {}
+    local store = appSettings.delayMeasure
+    local set = delay_measure.settings(store)
+    local moved, settled = false, false
+    local width = math.ceil(appSettings.fontSize / 100 * 150)
+
+    local function slider(key, label, low, high, format, tip, whole)
+        reaper.ImGui_SetNextItemWidth(ctx, width)
+        local changed, value
+        if whole then
+            changed, value = reaper.ImGui_SliderInt(ctx, label .. "##delaySensitivity" .. key .. id,
+                math.floor(set[key] + 0.5), low, high, format)
+        else
+            changed, value = reaper.ImGui_SliderDouble(ctx, label .. "##delaySensitivity" .. key .. id,
+                set[key], low, high, format)
+        end
+        if changed then
+            store[key] = value
+            moved = true
+        end
+        if reaper.ImGui_IsItemDeactivatedAfterEdit(ctx) then settled = true end
+        setToolTipFunc(tip)
+    end
+
+    slider("share", "Attack: share of the rise", 0.01, 0.9, "%.2f",
+        "How far up its rise a note's sound has to come to count as\n" ..
+        "begun, from whatever was sounding before it to its loudest.\n" ..
+        "Smaller is earlier. A tenth is where the harness found the\n" ..
+        "start of the sound; half finds the top of a slow swell.")
+    slider("repeatShare", "Repeat: share of the parting", 0.05, 0.95, "%.2f",
+        "A repeat is read where the note struck again parts from the\n" ..
+        "note left alone: how far apart they have to come, as a share\n" ..
+        "of the most they ever do. Smaller is earlier.")
+    slider("pitchShare", "Legato: share of the move", 0.05, 0.95, "%.2f",
+        "A legato transition is read where the sound moves from the\n" ..
+        "note before's pitch to its own: how much of the way it has to\n" ..
+        "have moved. Smaller is earlier.")
+    slider("hold", "Stays past it for", 1, 50, "%d ms",
+        "How long it has to stay past that to count, so a click or a\n" ..
+        "tail dying away is not read as the note. Larger is later.", true)
+
+    if moved then rereadDelayMeasurement(false) end
+    if settled then
+        saveAppSettings()
+        rereadDelayMeasurement(true)
+    end
+    return moved or settled
+end
+
+-- Called off as the window closes: the track is handed back there and then, there being no
+-- next frame to wait for the notes in. See delay_measure.cancel.
+function stopDelayMeasurement()
+    if not (delay_measure and delay_measure.running()) then return end
+    delay_measure.cancel("Closed.", true)
+end
+
 function drawDelayMeasureWindow()
     if not (delayMeasureWindowOpen and delay_measure and delayMeasureRecords) then return end
     reaper.ImGui_SetNextWindowSize(ctx, 900, 560, reaper.ImGui_Cond_FirstUseEver())
@@ -3245,6 +3296,14 @@ function drawDelayMeasureWindow()
         delayMeasurePick = math.max(1, math.min(delayMeasurePick or 1, math.max(#records, 1)))
 
         if delayMeasureSaid then reaper.ImGui_TextDisabled(ctx, tostring(delayMeasureSaid)) end
+
+        -- The sensitivity, here where its effect can be seen: moving it moves the answers
+        -- drawn below, and once let go, the delays the measurement left in the table.
+        reaper.ImGui_SeparatorText(ctx, "Sensitivity")
+        delaySensitivityControls("Window")
+        reaper.ImGui_TextDisabled(ctx, "Moving these reads the recordings again. The delays " ..
+            "this measurement wrote follow, unless they have been changed since.")
+        reaper.ImGui_Separator(ctx)
 
         -- Which run, on the left; what it heard, on the right.
         local listWidth = math.ceil(appSettings.fontSize / 100 * 260)
@@ -3329,6 +3388,7 @@ local function loop()
         local answers, said, records = delay_measure.take()
         if answers then
             local wrote = false
+            delayMeasureWrote = {}
             for _, one in ipairs(answers) do
                 -- A row's Delay is one number, and it is the one for the kind its Position
                 -- names first: a legato row's transition, a first note's attack, a repeated
@@ -3338,6 +3398,12 @@ local function loop()
                     if not wrote then undo_redo.commit({tableInfo, mapping}) end
                     tableInfo[one.row].Delay = tostring(math.floor(one.ms + 0.5))
                     wrote = true
+                end
+                -- What each row measured was left saying, answered or not: a row that could
+                -- not be read at this sensitivity may be at another, and is filled in then
+                -- if nobody has given it a delay in the meantime.
+                if one.primary and tableInfo[one.row] then
+                    delayMeasureWrote[one.row] = delayMeasureLeft(tableInfo[one.row])
                 end
             end
             if wrote then undo_redo.commit({tableInfo, mapping}) end
@@ -3527,6 +3593,10 @@ local function loop()
         iconPickerIsUp = iconPickerDrawing == true
         iconPickerDrawing = false
 
+        -- What is held, whether a key typed into a field, and whether the picker has the
+        -- keyboard to itself: the key commands ask all three.
+        key_commands.frame(ctx, iconPickerIsUp and "iconPicker" or nil)
+
         downArrow = not aPopupIsUp and reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_DownArrow())
         upArrow = not aPopupIsUp and reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_UpArrow())
 
@@ -3561,20 +3631,20 @@ local function loop()
         reaper.ImGui_BeginGroup(ctx)
         
         reaper.ImGui_PushStyleVar(ctx, reaper.ImGui_StyleVar_ItemSpacing(),math.ceil(appSettings.fontSize/100 * 4), math.ceil(appSettings.fontSize/100 * 2))
-        if redCross("CloseApp", math.ceil(appSettings.fontSize/100 * 20)) or checkShortCut("W", true) then 
+        if redCross("CloseApp", math.ceil(appSettings.fontSize/100 * 20)) or key_commands.pressed("window.close") then
             confirmLosingChanges(
                 'Close app?',
                 'Do you want to close this window.\n\nThis map has changes that are not saved.',
                 closeApp, nil, 'Save and close')
-        end 
-        setToolTipFunc("Close Articulation Map Creator (cmd+w)")
-        
-        
-        if expandIcon("autoResizeWindowWidth", math.ceil(appSettings.fontSize/100 * 20), appSettings.autoResizeWindowWidth) or checkShortCut("R", true, true) then
+        end
+        setToolTipFunc(key_commands.withShortcut("Close Articulation Map Creator", "window.close"))
+
+
+        if expandIcon("autoResizeWindowWidth", math.ceil(appSettings.fontSize/100 * 20), appSettings.autoResizeWindowWidth) or key_commands.pressed("window.autoResize") then
             appSettings.autoResizeWindowWidth = not appSettings.autoResizeWindowWidth
             saveAppSettings()
         end
-        setToolTipFunc("Auto resize window to table (cmd+shift+r)")
+        setToolTipFunc(key_commands.withShortcut("Auto resize window to table", "window.autoResize"))
         reaper.ImGui_PopStyleVar(ctx)
         
         reaper.ImGui_EndGroup(ctx)
@@ -3741,6 +3811,15 @@ local function loop()
 
             reaper.ImGui_Separator(ctx)
 
+            -- Every key the Creator answers to, in a window of its own beside this one.
+            if reaper.ImGui_Button(ctx, "Key commands...") then
+                keyCommandsWindowOpen = true
+                reaper.ImGui_CloseCurrentPopup(ctx)
+            end
+            setToolTipFunc("See and change every key command in the Creator, reset them, or export and import them.")
+
+            reaper.ImGui_Separator(ctx)
+
             if reaper.ImGui_BeginMenu(ctx, "Export") then
                 local exportTip = "Copies rows as tab-separated values (TSV) to the clipboard.\nPaste directly into Google Sheets or Excel: each column becomes a cell, each row becomes a new line."
                 if reaper.ImGui_MenuItem(ctx, "Export selected rows") then
@@ -3833,7 +3912,7 @@ local function loop()
 
 
         local importClipboardButton = {
-                name = "Import clipboard", refocus = true, key = "V", cmd = true, shift = true, sameLine = true, func = function() importArticulationSet() end,
+                name = "Import clipboard", refocus = true, command = "map.importClipboard", sameLine = true, func = function() importArticulationSet() end,
                 tip = 'Import clipboard.\n - A new line is a new row.\n - tabs separates columns (like copying from google sheet) and if no tab is used we look for ";" as columns seperator.\n\n-Example:\nShort;C0;10\nLong;D0;11\nFX;E0;12\n\nCan also import "//json:{...}" string from Articulation Script JSFX'
                 }
         
@@ -3879,17 +3958,20 @@ local function loop()
                 -- reaper.ImGui_SameLine(ctx)
                 
                 reaper.ImGui_PushFont(ctx, font, math.ceil(appSettings.fontSize/100 * 30))
-                if reaper.ImGui_Button(ctx, mapName .. "##mapname", math.ceil(appSettings.fontSize/100 * 540)) or checkShortCut("R", true) then
+                if reaper.ImGui_Button(ctx, mapName .. "##mapname", math.ceil(appSettings.fontSize/100 * 540)) or key_commands.pressed("map.rename") then
                     popup = "Name"
                     mapNameButton = ""
                     popupStringName = mapName or ""
-                end 
+                end
                 dropFiles("mapName")
                 reaper.ImGui_PopFont(ctx)
-                
+
                 setToolTipFunc("Click to rename map")
-                reaper.ImGui_SameLine(ctx)
-                reaper.ImGui_TextColored(ctx, 0x777777FF, "(cmd+r)")
+                local renameShortcut = key_commands.shortcutText("map.rename")
+                if renameShortcut then
+                    reaper.ImGui_SameLine(ctx)
+                    reaper.ImGui_TextColored(ctx, 0x777777FF, renameShortcut)
+                end
               
             end
     
@@ -3934,9 +4016,12 @@ local function loop()
                   -- missing: the question used to be lose it or stay here.
                   if saveLabel then
                       reaper.ImGui_SameLine(ctx)
+                      -- On the key coming up, as cmd and enter always was: answered on the
+                      -- way down, the enter still to come up would answer whatever the save
+                      -- asks next -- the overwrite question takes plain enter as overwrite.
                       local saveAsked = reaper.ImGui_Button(ctx, saveLabel, 160, 0)
-                          or reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_S())
-                          or (cmd and enter)
+                          or key_commands.released("dialog.save")
+                      setToolTipFunc(key_commands.withShortcut("Save the map first, then go on", "dialog.save"))
                       if saveAsked then
                           export.createObjectForExport()
                           markMapSaved()
@@ -3985,14 +4070,14 @@ local function loop()
              
             local buttonsData = {
             {
-              name = "New", key = "N", shift = true, cmd = true, sameLine = false, func = function() newMap() end, tip = 'Create a new map', hide = not mapName 
+              name = "New", command = "map.new", sameLine = false, func = function() newMap() end, tip = 'Create a new map', hide = not mapName
             },{
-              name = "Edit first selected", key = "E", cmd = true, sameLine = true, func = function() editFirstSelected(firstArticulationPath) end,
+              name = "Edit first selected", command = "map.editFirstSelected", sameLine = true, func = function() editFirstSelected(firstArticulationPath) end,
               tip = "Edit articulation map on first selected track.", 
               disabled = not firstArticulationPath, 
               disabledText = "No articulation map matching this format on selected track"
             },{
-              name = "Open", key = "O", cmd = true, sameLine = false,
+              name = "Open", command = "map.open", sameLine = false,
               func = function()
                   -- The same question as New or Close: opening another map loses this
                   -- one, so it is asked about in the same way, and the browser is only
@@ -4039,10 +4124,10 @@ local function loop()
                   setToolTipFunc(table.concat(lines, "\n"))
               end
             },{
-              name = "Folder", key = "F", cmd = true, sameLine = true, func = function() openArticulationFolder() end,
+              name = "Folder", command = "map.folder", sameLine = true, func = function() openArticulationFolder() end,
               tip = "Show folder containing articulation maps."
             },{
-              name = "Save", key = "S", cmd = true, sameLine = true, func = function() export.createObjectForExport(); markMapSaved() end,
+              name = "Save", command = "map.save", sameLine = true, func = function() export.createObjectForExport(); markMapSaved() end,
               tip = "Save the current map", hide = #tableInfo == 0, buttonType = "action"
             }}
             for _, data in ipairs(buttonsData) do
@@ -4338,10 +4423,10 @@ len > 0 ? (
                     
                     --mappingsFlag = reaper.ImGui_TabItemFlags_SetSelected()
                     tipTable = {}
-                    openMappingsTab = checkShortCut("1", true, false, false, true)
+                    openMappingsTab = key_commands.pressed("tab.mappings")
                     settingsTabFlag = openMappingsTab and reaper.ImGui_TabItemFlags_SetSelected() or nil
                     if reaper.ImGui_BeginTabItem(ctx, 'Mappings', openMappingsTab, settingsTabFlag) then
-                        setToolTipFunc("Use cmd+alt+1 to select tab")
+                        setToolTipFunc(key_commands.useText("tab.mappings", "select tab"))
                         scriptShared = false
                         
                         reaper.ImGui_BeginGroup(ctx)
@@ -4506,7 +4591,7 @@ len > 0 ? (
                         
                         --reaper.ImGui_Spacing(ctx)
                         local editButtonsData = {{
-                            name = "Add Articulation", key = "A", cmd = true, ctrl = true,
+                            name = "Add Articulation", command = "art.add",
                             func = function() addArticulation() end,
                             tip = "Adds an articulation after the selection, or at the end when\n" ..
                                   "nothing is selected.\nShift-click or right-click for where to put it.",
@@ -4521,7 +4606,7 @@ len > 0 ? (
                                 end
                             end,
                         },{
-                            name = "Add Multiple Articulations", triggerName = "Art", key = "A",cmd = true, ctrl = true, alt = true, buttonType = "popup", sameLine = true,
+                            name = "Add Multiple Articulations", triggerName = "Art", command = "art.addMultiple", buttonType = "popup", sameLine = true,
                             tip = "Asks how many to add, then adds them after the selection, or at\n" ..
                                   "the end when nothing is selected.\n" ..
                                   "Shift-click or right-click for where to put them.",
@@ -4540,50 +4625,50 @@ len > 0 ? (
                                 end
                             end,
                         },{
-                            name = "Duplicate", key = "D",cmd = true, func = function() duplicateRows() end, sameLine = false
+                            name = "Duplicate", command = "art.duplicate", func = function() duplicateRows() end, sameLine = false
                         }}
-                        
+
                         if hasFilterMapping then
                             table.insert(editButtonsData, {
-                                name = "Add Filter Lane", key = "L",cmd = true, func = function() addLane() end, sameLine = true
+                                name = "Add Filter Lane", command = "art.addLane", func = function() addLane() end, sameLine = true
                             })
                             table.insert(editButtonsData, {
-                                name = "Articulation <> Lane", key = "L", cmd = true, ctrl = true, func = function()  makeArticulationALaneOrNot() end, sameLine = true, 
+                                name = "Articulation <> Lane", command = "art.toggleLane", func = function()  makeArticulationALaneOrNot() end, sameLine = true,
                                 tip = "Swap row between being an articulation or lane"
                             })
                         end
                         
                         local rowButtonsData = {{
-                        name = "Select all rows", key = "A", cmd = true, shift = true, sameLine = false, func = function() selectAllRows(true) end,
+                        name = "Select all rows", command = "rows.selectAll", sameLine = false, func = function() selectAllRows(true) end,
                         tip = 'Select all rows'
                         },{
-                        name = "Move up rows", key = "up", cmd = true, alt = true, sameLine = false, func = function() moveRowStart(true) end,
+                        name = "Move up rows", command = "rows.moveUp", sameLine = false, func = function() moveRowStart(true) end,
                         tip = "Move selected articulations rows up"
                         },{
-                        name = "Move down rows", key = "down", cmd = true, alt = true, sameLine = true, func = function() moveRowStart(false) end,
-                        tip = "Move selected articulations rows up"
+                        name = "Move down rows", command = "rows.moveDown", sameLine = true, func = function() moveRowStart(false) end,
+                        tip = "Move selected articulations rows down"
                         },{
-                        name = "Delete rows", key = "delete", cmd = true, sameLine = false, func = function() deleteRowsStart() end,
+                        name = "Delete rows", command = "rows.delete", sameLine = false, func = function() deleteRowsStart() end,
                         tip = "Deleted selected articulations rows"
                         },{
-                        name = "Delete column", key = "delete",shift = true, cmd = true, sameLine = true, func = function() deleteColumn() end,
+                        name = "Delete column", command = "table.deleteColumn", sameLine = true, func = function() deleteColumn() end,
                         tip = "Deleted selected focused column"
                         },{
-                        name = "Undo", cmd = true, ctrl = true, key = "Z",
+                        name = "Undo", command = "edit.undo",
                         tip = "Undo last action", sameLine = false,
-                        func = function() 
-                            local t = undo_redo.undo({tableInfo, mapping}) 
+                        func = function()
+                            local t = undo_redo.undo({tableInfo, mapping})
                             tableInfo = t[1]
                             mapping = t[2]
-                        end, quickKeyTrigger = true
+                        end
                         },{
-                        name = "Redo", cmd = true, ctrl = true, shift = true, key = "Z",
+                        name = "Redo", command = "edit.redo",
                         tip = "Redo last action", sameLine = true,
-                        func = function() 
-                            local t = undo_redo.redo({tableInfo, mapping}) 
+                        func = function()
+                            local t = undo_redo.redo({tableInfo, mapping})
                             tableInfo = t[1]
                             mapping = t[2]
-                        end, quickKeyTrigger = true
+                        end
                         }}
 
                         table.insert(rowButtonsData, 2, importClipboardButton)
@@ -4595,7 +4680,7 @@ len > 0 ? (
                         -- when it is missing the module says so in the words of the platform
                         -- it is missing from.
                         table.insert(rowButtonsData, 3, {
-                            name = "OCR", refocus = true, key = "O", cmd = true, shift = true, sameLine = true, func = function() run_ocr = true; first_ocr_run = 0 end,
+                            name = "OCR", refocus = true, command = "art.ocr", sameLine = true, func = function() run_ocr = true; first_ocr_run = 0 end,
                             tip = 'Read screen text. This is a new experimental feature.\nYou need to install Tesseract; if it is missing, pressing this says how.\n\nRight-click for what the reading keeps.',
                             -- What the reading keeps. The lines are the module's, not this
                             -- button's: a filter added there is a line here without this
@@ -4669,7 +4754,7 @@ len > 0 ? (
                             -- reached only after every earlier name test had failed -- two of them
                             -- substring tests, so the order they sat in mattered and nothing said
                             -- so. Proved branch by branch against a copy of that chain.
-                            local function renderNotesHeldToggle(columnName, modifierCount)
+                            local function renderNotesHeldToggle(columnName)
                                 reaper.ImGui_SameLine(ctx)
                                 -- Read off the selection, because that is what pressing it
                                 -- changes. Saying "On" because some other articulation holds
@@ -4680,9 +4765,11 @@ len > 0 ? (
 
                                 reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Button(), isHeld and 0x22AA2299 or colorTransparent)
                                 local buttenName = "Notes Held: " .. (isHeld and "On" or "Off") .. "##mappingsettings"
+                                -- Its own key command, which starts out as the key after the
+                                -- Note column's five options; the label below is the
+                                -- command's, so the two cannot say different keys again.
                                 if reaper.ImGui_Button(ctx, buttenName)
-                                   or (cmd and not iconPickerIsUp
-                                       and reaper.ImGui_IsKeyReleased(ctx, _G["reaper"]["ImGui_Key_" .. 6]())) then
+                                   or (not iconPickerIsUp and key_commands.released("options.notesHeld")) then
                                     -- The selected articulations, not the whole column: this
                                     -- is the options panel for a selection, and everything
                                     -- else in it acts on exactly that.
@@ -4693,8 +4780,11 @@ len > 0 ? (
                                 end
 
                                 reaper.ImGui_PopStyleColor(ctx, 1)
-                                reaper.ImGui_SameLine(ctx)
-                                reaper.ImGui_TextColored(ctx, 0x777777FF, "(cmd+" .. modifierCount + 1 .. ")")
+                                local heldShortcut = key_commands.shortcutText("options.notesHeld")
+                                if heldShortcut then
+                                    reaper.ImGui_SameLine(ctx)
+                                    reaper.ImGui_TextColored(ctx, 0x777777FF, heldShortcut)
+                                end
                             end
 
                             local function renderSelectionOptions(columnName)
@@ -4705,7 +4795,7 @@ len > 0 ? (
                                 if selection.kind == "options" then
                                     multipleSelectionOptions(columnName, selection.modifiers)
                                     if entry.heldToggle then
-                                        renderNotesHeldToggle(columnName, #selection.modifiers)
+                                        renderNotesHeldToggle(columnName)
                                     end
                                 elseif selection.kind == "velocity" then
                                     multipleSelectionVelocity(columnName, selection.modifiers)
@@ -7555,9 +7645,9 @@ end
 
                             -- How the measuring goes: on which instrument -- which is where on
                             -- the keyboard the notes go -- and whether what it heard is put up
-                            -- afterwards. Past the Advanced switch: how many pitches and
-                            -- velocities, and the numbers that decide how the notes are played
-                            -- and how long they are listened to.
+                            -- afterwards. In the Advanced settings submenu: how sensitive the
+                            -- reading is, how many pitches and velocities, and the numbers that
+                            -- decide how the notes are played and how long they are listened to.
                             function delayMeasureSettingsMenu()
                                 if not delay_measure then return end
                                 appSettings.delayMeasure = appSettings.delayMeasure or {}
@@ -7565,11 +7655,6 @@ end
                                 local store = appSettings.delayMeasure
                                 local changed = false
                                 local name = delay_measure.noteName
-
-                                local retAdv, advanced = popupCheckbox("Advanced settings", set.advanced)
-                                if retAdv then store.advanced = advanced; changed = true end
-                                setToolTipFunc("How many pitches and velocities each articulation is\n" ..
-                                    "measured at, and how the notes are played and listened to.")
 
                                 -- The instrument, which is where on the keyboard the notes go.
                                 local low, high, chosen = delay_measure.rangeFor(set)
@@ -7608,8 +7693,15 @@ end
                                     "instrument and where the answer was read -- for when a\n" ..
                                     "number looks wrong.")
 
-                                if set.advanced then
-                                    reaper.ImGui_Separator(ctx)
+                                -- A submenu rather than a switch that unfolds the menu: what is
+                                -- changed most -- the instrument -- is what the menu opens on.
+                                if reaper.ImGui_BeginMenu(ctx, "Advanced settings##delayMeasureAdvanced") then
+                                    reaper.ImGui_SeparatorText(ctx, "Sensitivity")
+                                    -- Drawn by the recordings window too, where moving them
+                                    -- shows what they do. See delaySensitivityControls.
+                                    delaySensitivityControls("Menu")
+
+                                    reaper.ImGui_SeparatorText(ctx, "Notes")
                                     reaper.ImGui_PushItemWidth(ctx, 90)
                                     if pushPopupFieldColors then pushPopupFieldColors() end
 
@@ -7679,13 +7771,21 @@ end
                                     reaper.ImGui_PopItemWidth(ctx)
 
                                     reaper.ImGui_Separator(ctx)
-                                    -- Everything back but the two switches: this is where
-                                    -- somebody is standing when they press it.
-                                    if reaper.ImGui_Selectable(ctx, "Reset to defaults##delayMeasureReset",
+                                    -- What is in this submenu, back as it was. The instrument,
+                                    -- its range and debug mode are not in here, and stay.
+                                    if reaper.ImGui_Selectable(ctx, "Reset advanced settings##delayMeasureReset",
                                         false, reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
-                                        appSettings.delayMeasure = { advanced = store.advanced, debug = store.debug }
+                                        delay_measure.resetAdvanced(store)
                                         changed = true
+                                        -- The sensitivity is among them, so the last
+                                        -- measurement is read again at the defaults.
+                                        rereadDelayMeasurement(true)
                                     end
+                                    setToolTipFunc("The sensitivity, the pitches and velocities, and the\n" ..
+                                        "timings back to their defaults. The instrument, its range\n" ..
+                                        "and debug mode stay as they are.")
+
+                                    reaper.ImGui_EndMenu(ctx)
                                 end
 
                                 if changed then saveAppSettings() end
@@ -8237,7 +8337,8 @@ end
                                 if iconPickOnNone then reaper.ImGui_PopStyleColor(ctx) end
                                 setToolTipFunc("Leave this articulation without an icon, so the\n" ..
                                     "table and the surfaces show its name instead." ..
-                                    "\n\ncmd+N")
+                                    (key_commands.firstText("icon.none")
+                                        and ("\n\n" .. key_commands.firstText("icon.none")) or ""))
 
                                 -- The guess the heading's Auto fill makes, for one row.
                                 --
@@ -8253,15 +8354,15 @@ end
                                     if guessed then choose(guessed) end
                                 end
                                 reaper.ImGui_SameLine(ctx)
-                                local findNow = cmd
-                                    and reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_F())
+                                local findNow = key_commands.pressed("icon.find")
                                 if reaper.ImGui_Button(ctx, "Find##" .. id) or findNow then
                                     findByName()
                                 end
                                 setToolTipFunc("Pick the icon this articulation's name asks for,\n" ..
                                     "and its group where the name says nothing." ..
                                     "\n\nThe same guess the Icon heading's Auto fill makes." ..
-                                    "\n\ncmd+F")
+                                    (key_commands.firstText("icon.find")
+                                        and ("\n\n" .. key_commands.firstText("icon.find")) or ""))
 
                                 -- How big they are drawn, beside the thing that clears them, because
                                 -- both are about the grid rather than about any one icon.
@@ -8340,9 +8441,9 @@ end
                                     if pressed then choose(name) end
                                 end
 
-                                -- cmd+N takes the icon off without having to walk up to the
-                                -- button that does it.
-                                local clearNow = cmd and reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_N())
+                                -- A key takes the icon off without having to walk up to the
+                                -- button that does it (cmd+n unless changed).
+                                local clearNow = key_commands.pressed("icon.none")
 
                                 if noneClicked or clearNow or (accept and iconPickOnNone) then
                                     chooseNone()
@@ -8505,7 +8606,9 @@ end
                                     mouseOrKeyHasTriggeredArticulation = nil
                                 end
                                 
-                                if playingArticulationTime and reaper.ImGui_IsKeyReleased(ctx, reaper.ImGui_Key_P()) and mouseOrKeyHasTriggeredArticulation == "key" then 
+                                -- Its key coming up ends it, whatever is still held: the
+                                -- modifiers are often let go first.
+                                if playingArticulationTime and key_commands.keyReleased("art.play") and mouseOrKeyHasTriggeredArticulation == "key" then
                                     mouseOrKeyHasTriggeredArticulation = nil
                                 end
                                 
@@ -8857,6 +8960,18 @@ end
                                     local keyboardClashes = unique_slots.conflicts(
                                         tableInfo, layerNameOf, rowIsAnArticulation, keyboardSlots)
 
+                                    -- The articulation the play key plays: the row the keyboard
+                                    -- is on, or the top one selected before any row has had it.
+                                    -- Asked once, not once a row. It used to ask for cmd held
+                                    -- and cmd not held in one breath, so it never played.
+                                    local playRowByKey = not mouseOrKeyHasTriggeredArticulation
+                                        and key_commands.pressed("art.play")
+                                        and (focusedRow or (selectedArticulationsCountKeys or {})[1])
+                                    local playTip = "Play articulation by pressing with mouse"
+                                        .. (key_commands.firstText("art.play")
+                                            and (", or " .. key_commands.firstText("art.play")
+                                                 .. " for the selected articulation.") or ".")
+
                                     for row = 1, #tableInfo do
                                         
                                         --reaper.ImGui_TableNextRow(ctx) 
@@ -8876,11 +8991,11 @@ end
                                                 sendArticulation(row, "mouse")
                                             end
                                             
-                                            if (row == focusedRow and cmd and ctrl and reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_P()) and not shift and not cmd) then
-                                                sendArticulation(focusedRow, "key") 
+                                            if playRowByKey and row == playRowByKey then
+                                                sendArticulation(row, "key")
                                             end
                                         end
-                                        setToolTipFunc("Play articulation by pressing with mouse or super+ctrl+p for the top selected articulation.")
+                                        setToolTipFunc(playTip)
                                         
                                         
                                         local color = isHovered and colorLightGrey or colorGrey
@@ -9223,7 +9338,7 @@ end
 
                         reaper.ImGui_EndTabItem(ctx)
                     else
-                        setToolTipFunc("Use cmd+alt+1 to select tab")
+                        setToolTipFunc(key_commands.useText("tab.mappings", "select tab"))
                     end
 
                     -----------------------------------------------------------------
@@ -9239,10 +9354,10 @@ end
                     --
                     -- Everything starts on, which is what every script already does, so a map
                     -- that never comes here behaves exactly as before.
-                    openDynamicLayersTab = checkShortCut("5", true, false, false, true)
+                    openDynamicLayersTab = key_commands.pressed("tab.dynamicLayers")
                     settingsTabFlag = openDynamicLayersTab and reaper.ImGui_TabItemFlags_SetSelected() or nil
                     if reaper.ImGui_BeginTabItem(ctx, 'Dynamic Layers', openDynamicLayersTab, settingsTabFlag) then
-                        setToolTipFunc("Use cmd+alt+5 to select tab")
+                        setToolTipFunc(key_commands.useText("tab.dynamicLayers", "select tab"))
                         scriptShared = false
 
                         -- Opening the tab goes through the arrangement first and puts right
@@ -9986,7 +10101,7 @@ end
 
                         reaper.ImGui_EndTabItem(ctx)
                     else
-                        setToolTipFunc("Use cmd+alt+5 to select tab")
+                        setToolTipFunc(key_commands.useText("tab.dynamicLayers", "select tab"))
                         -- Closed, so the next opening goes through the arrangement again.
                         -- Which it has to: the rows and the layers' names can both change on
                         -- another tab, and either of them can leave a tick nothing reads.
@@ -10003,10 +10118,10 @@ end
                     -------------------------NEW TAB--------------------------------------
                     ----------------------------------------------------------------------
                     
-                    openSettingsTab = checkShortCut("2", true, false, false, true)
+                    openSettingsTab = key_commands.pressed("tab.settings")
                     settingsTabFlag = openSettingsTab and reaper.ImGui_TabItemFlags_SetSelected() or nil
                     if reaper.ImGui_BeginTabItem(ctx, 'Instrument Settings',openSettingsTab, settingsTabFlag) then
-                        setToolTipFunc("Use cmd+alt+2 to select tab")
+                        setToolTipFunc(key_commands.useText("tab.settings", "select tab"))
                         scriptShared = false
 
                         local childSizeW = windowW - 16
@@ -10261,16 +10376,16 @@ end
                             end
                             
                             buttonsData = {{
-                            name = "Controller", triggerName = "CC realtime", key = "C", ctrl = true, buttonType = "popup",
+                            name = "Controller", triggerName = "CC realtime", command = "realtime.controller", buttonType = "popup",
                             tip = "Send a CC switch on realtime / articulation playing"
                             },{
-                            name = "Note", triggerName = "Note realtime", key = "N", ctrl = true, buttonType = "multi",
+                            name = "Note", triggerName = "Note realtime", command = "realtime.note", buttonType = "multi",
                             tip = "Send a note keyswitch on realtime / articulation playing"
                             },{
-                            name = "Velocity", key = "V", ctrl = true, triggerName = "Velocity realtime", buttonType = "multi",
+                            name = "Velocity", command = "realtime.velocity", triggerName = "Velocity realtime", buttonType = "multi",
                             tip = "Make notes a specific velocity on realtime / articulation playing", disabled = alreadyHaveVelocity,
                             },{
-                            name = "Channel",key = "X", ctrl = true, triggerName = "Channel realtime", buttonType = "multi",
+                            name = "Channel", command = "realtime.channel", triggerName = "Channel realtime", buttonType = "multi",
                             tip = "Set global channel on realtime / articulation playing", disabled = alreadyHaveChannel,
                             }}
                             
@@ -10407,7 +10522,7 @@ end
                             
                         reaper.ImGui_EndTabItem(ctx)
                     else
-                        setToolTipFunc("Use cmd+alt+2 to select tab")
+                        setToolTipFunc(key_commands.useText("tab.settings", "select tab"))
                     end  
                     
                     
@@ -10417,10 +10532,10 @@ end
                     ----------------------------------------------------------------------
                     
                     if devMode then 
-                        openNotationTab = checkShortCut("3", true, false, false, true)
+                        openNotationTab = key_commands.pressed("tab.notation")
                         settingsTabFlag = openNotationTab and reaper.ImGui_TabItemFlags_SetSelected() or nil
                         if reaper.ImGui_BeginTabItem(ctx, 'Notation',openNotationTab, settingsTabFlag) then
-                            setToolTipFunc("Use cmd+alt+3 to select tab")
+                            setToolTipFunc(key_commands.useText("tab.notation", "select tab"))
                             scriptShared = false
 
                             -- Two halves of one subject, and two quite different tables. A playing technique is a
@@ -10717,7 +10832,7 @@ end
 
                             reaper.ImGui_EndTabItem(ctx)
                         else
-                            setToolTipFunc("Use cmd+alt+3 to select tab")
+                            setToolTipFunc(key_commands.useText("tab.notation", "select tab"))
                         end  
                     end
                     
@@ -10775,10 +10890,10 @@ end
                     -------------------------NEW TAB--------------------------------------
                     ----------------------------------------------------------------------
                     
-                    openSharingTab = checkShortCut("4", true, false, false, true)
+                    openSharingTab = key_commands.pressed("tab.sharing")
                     settingsTabFlag = openSharingTab and reaper.ImGui_TabItemFlags_SetSelected() or nil
                     if reaper.ImGui_BeginTabItem(ctx, 'Sharing',openSharingTab, settingsTabFlag) then
-                        setToolTipFunc("Use cmd+alt+4 to select tab")
+                        setToolTipFunc(key_commands.useText("tab.sharing", "select tab"))
                         local childSizeW = windowW - 16
                         if reaper.ImGui_BeginChild(ctx, "instrument settings", childSizeW, windowH - reaper.ImGui_GetCursorPosY(ctx) - (bottomRowSpace() + 8)) then 
                             reaper.ImGui_NewLine(ctx) 
@@ -10840,7 +10955,7 @@ end
                         
                         reaper.ImGui_EndTabItem(ctx)
                     else
-                        setToolTipFunc("Use cmd+alt+4 to select tab")
+                        setToolTipFunc(key_commands.useText("tab.sharing", "select tab"))
                     end  
                     
                     
@@ -10867,23 +10982,29 @@ end
             
                 reaper.ImGui_SetCursorPosY(ctx, windowH - bottomRowSpace())
                 buttonsData = {{
-                name = "Add script to selected tracks", key = "P", cmd = true, func = function() addmapToSelectedTracks() end,
+                name = "Add script to selected tracks", command = "tracks.addScript", func = function() addmapToSelectedTracks() end,
                 disabled = not hasTrackSelection,
                 },{
-                name = "Update script", key = "U", cmd = true, sameLine = true, func = function() updateMapOnTracks() end, tip = "Update script on all tracks that already have the script", sameLine = true,
+                name = "Update script", command = "tracks.update", func = function() updateMapOnTracks() end, tip = "Update script on all tracks that already have the script", sameLine = true,
                 },{
-                name = "Embed UI in TCP", triggerName = "Position", key = "T", cmd = true,
+                name = "Embed UI in TCP", triggerName = "Position", command = "tracks.embedUi",
                 tip = "UI from articulation script can be shown next to the track name.", sameLine = true,
                 func = function() embed_ui.on_selected_tracks() end, -- FX: Show next single FX embedded UI in TCP (selected tracks)
                 disabled = not hasTrackSelection,
                 },{
-                name = "-", triggerName = "EmbedUISize", key = "minus", key2 = "keypadMinus" ,cmd = true, doNotshowShortCut = true, sameLine = true,
-                tip = "Make embedded UI text smaller.\nHold shift to make all the same size.\nUse 'cmd+minus' or 'cmd+keypad minus' to change with keyboard shortcut", sameLine = true,
-                func = function() changeArticulationScriptEmbedUiTextSize(false) end, 
+                name = "-", triggerName = "EmbedUISize", command = "tracks.uiSmaller", doNotshowShortCut = true,
+                tip = "Make embedded UI text smaller.\nHold shift to make all the same size."
+                    .. (key_commands.useText("tracks.uiSmaller", "change it from the keyboard")
+                        and ("\n" .. key_commands.useText("tracks.uiSmaller", "change it from the keyboard")) or ""),
+                sameLine = true,
+                func = function() changeArticulationScriptEmbedUiTextSize(false) end,
                 },{
-                name = "+", triggerName = "EmbedUISize", key = "plus", cmd = true, doNotshowShortCut = true, sameLine = true,
-                tip = "Make embedded UI text bigger.\nHold shift to make all the same size.\nUse ''cmd+keypad plus' to change with keyboard shortcut", sameLine = true,
-                func = function() changeArticulationScriptEmbedUiTextSize(true) end, 
+                name = "+", triggerName = "EmbedUISize", command = "tracks.uiBigger", doNotshowShortCut = true,
+                tip = "Make embedded UI text bigger.\nHold shift to make all the same size."
+                    .. (key_commands.useText("tracks.uiBigger", "change it from the keyboard")
+                        and ("\n" .. key_commands.useText("tracks.uiBigger", "change it from the keyboard")) or ""),
+                sameLine = true,
+                func = function() changeArticulationScriptEmbedUiTextSize(true) end,
                 }}
                 
                 for _, data in ipairs(buttonsData) do
@@ -11132,26 +11253,26 @@ end
         if reaper.ImGui_BeginPopupModal(ctx, "Overwrite file", nil, reaper.ImGui_WindowFlags_AlwaysAutoResize()) then
             reaper.ImGui_Text(ctx, "Articulation map already exists!\n\nDo you want to create it with a new name?")
             
-            if reaper.ImGui_Button(ctx, 'Overwrite', 120, 30) or enter or reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_O(), false) then 
+            if reaper.ImGui_Button(ctx, 'Overwrite', 120, 30) or enter or key_commands.pressed("dialog.overwrite") then
                 export.writeFile(overWriteFile_filePath, overWriteFile_text)
                 addMap.updateOrAddMapAfterWait()
-                reaper.ImGui_CloseCurrentPopup(ctx) 
+                reaper.ImGui_CloseCurrentPopup(ctx)
             end
             reaper.ImGui_SameLine(ctx)
-            setToolTipFunc("Press O or enter on keyboard")
-            
-            if reaper.ImGui_Button(ctx, 'Unique file', 120, 30) or reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_U(), false) then 
+            setToolTipFunc(key_commands.pressTip("dialog.overwrite", "enter"))
+
+            if reaper.ImGui_Button(ctx, 'Unique file', 120, 30) or key_commands.pressed("dialog.uniqueFile") then
                 export.writeFile(overWriteFile_uniqueFilePath, overWriteFile_text)
                 addMap.updateOrAddMapAfterWait()
-                reaper.ImGui_CloseCurrentPopup(ctx) 
-            end 
+                reaper.ImGui_CloseCurrentPopup(ctx)
+            end
             reaper.ImGui_SameLine(ctx)
-            setToolTipFunc("Press U on keyboard")
-            
-            if reaper.ImGui_Button(ctx, 'Cancel', 120, 30) or escape or reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_C(), false) then
-                reaper.ImGui_CloseCurrentPopup(ctx) 
-            end 
-            setToolTipFunc("Press C or escape on keyboard")
+            setToolTipFunc(key_commands.pressTip("dialog.uniqueFile"))
+
+            if reaper.ImGui_Button(ctx, 'Cancel', 120, 30) or escape or key_commands.pressed("dialog.cancel") then
+                reaper.ImGui_CloseCurrentPopup(ctx)
+            end
+            setToolTipFunc(key_commands.pressTip("dialog.cancel", "escape"))
             
             reaper.ImGui_EndPopup(ctx)
         end
@@ -11196,29 +11317,29 @@ end
                 end
             end
 
-            if reaper.ImGui_Button(ctx, 'Open selected', 120, 30) or (not cmd and reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Enter(), false)) or openSelected then 
+            if reaper.ImGui_Button(ctx, 'Open selected', 120, 30) or key_commands.pressed("dialog.openSelected") or openSelected then
                 importReabankFromTbl(banksForImport[focusedBankToImport])
-                reaper.ImGui_CloseCurrentPopup(ctx) 
+                reaper.ImGui_CloseCurrentPopup(ctx)
                 ImportScripts = false
                 focusedBankToImport = nil
                 popup = false
-            end 
+            end
             reaper.ImGui_SameLine(ctx)
-            setToolTipFunc("Press Enter to open selected")
+            setToolTipFunc(key_commands.pressTip("dialog.openSelected"))
 
 
-            if reaper.ImGui_Button(ctx, 'Cancel', 120, 30) or escape or reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_C(), false) then
-                reaper.ImGui_CloseCurrentPopup(ctx) 
+            if reaper.ImGui_Button(ctx, 'Cancel', 120, 30) or escape or key_commands.pressed("dialog.cancel") then
+                reaper.ImGui_CloseCurrentPopup(ctx)
                 ImportScripts = false
                 focusedBankToImport = nil
                 popup = false
-            end 
-            setToolTipFunc("Press C or escape on keyboard")            
+            end
+            setToolTipFunc(key_commands.pressTip("dialog.cancel", "escape"))
             reaper.ImGui_SameLine(ctx)
-            
 
-            
-            if reaper.ImGui_Button(ctx, 'Generate Articulation Scripts for all', 240, 30) or (cmd and reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Enter(), false)) then                
+
+
+            if reaper.ImGui_Button(ctx, 'Generate Articulation Scripts for all', 240, 30) or key_commands.pressed("dialog.generateAll") then
                 local store = deepcopy({tableInfo = tableInfo, mapName = mapName, instrumentSettings = instrumentSettings, mapping = mapping})
 
                 for _, bank in ipairs(banksForImport) do
@@ -11237,9 +11358,9 @@ end
                 instrumentSettings = store.instrumentSettings
                 mapping = store.mapping
                 
-                reaper.ImGui_CloseCurrentPopup(ctx) 
-            end 
-            setToolTipFunc("Press Super+enter on keyboard")
+                reaper.ImGui_CloseCurrentPopup(ctx)
+            end
+            setToolTipFunc(key_commands.pressTip("dialog.generateAll"))
                 
             reaper.ImGui_EndPopup(ctx)
         end
@@ -11266,6 +11387,14 @@ end
 
     -- The delay measurement's recordings, in a window of their own beside this one.
     drawDelayMeasureWindow()
+
+    -- The key commands, the same way: opened from the app settings.
+    if keyCommandsWindowOpen then
+        keyCommandsWindowOpen = key_commands.drawWindow(ctx, {
+            tip = setToolTipFunc,
+            font = font, fontSize = math.ceil(appSettings.fontSize/100 * 16),
+        })
+    end
 
 
         

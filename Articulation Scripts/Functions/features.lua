@@ -242,8 +242,9 @@ export.list = {
     },
     { key = "FilterPitch",    label = "F.Pitch",    group = "filter", order = 515,
       width = { sameAs = "FilterVelocity" }, lanes = true,
-      button = { panel = "filters", at = 30, name = "Filter Pitch", key = "P", ctrl = true, shift = true,
-        tip = "Filter based on incoming velocity" },
+      -- K, not P: ctrl+shift+P is Position's, and one key on two buttons pressed both.
+      button = { panel = "filters", at = 30, name = "Filter Pitch", key = "K", ctrl = true, shift = true,
+        tip = "Filter based on incoming pitch" },
       editor = { kind = "pitchRange", width = "arg", min = 0, max = 127 },
       selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" } },
       spacer = false,
@@ -733,6 +734,10 @@ function export.buttons(panel)
                 -- columnOn.
                 defaultOn   = button.defaultOn,
                 triggerName = entry.key or entry.family,
+                -- The key command that presses it. The keys below are its defaults, which
+                -- the key commands (key_commands.lua) start from and the user can change;
+                -- what presses the button is the command, whatever keys it has now.
+                command     = "columns." .. (entry.key or entry.family),
                 key         = button.key,
                 ctrl        = button.ctrl,
                 shift       = button.shift,
