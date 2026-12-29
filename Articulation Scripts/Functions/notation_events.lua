@@ -13,6 +13,20 @@ local auto_articulation_ui = require("auto_articulation_ui")
 local last_selected = require("last_selected")
 -- Which MIDI output a controller with motorised faders is sent the selected track's CCs on.
 local cc_feedback_ui = require("cc_feedback_ui")
+-- Whether REAPER starts the Background Server, which is a line in its startup file.
+local startup_action = require("startup_action")
+
+-- What that file said when a Settings menu last opened. Nil until one has.
+local startupOn
+-- The embedded UI's text size the slider last set, shown while the selected track has no
+-- script to read one from.
+local embeddedTextSize
+
+-- The server's action, which the line in the startup file runs. These menus are drawn by
+-- the server itself, so its file is in the folder serverScriptPath names.
+local function startupCommand()
+    return startup_action.commandName(serverScriptPath .. "Saxmand_Articulation_Background Server.lua")
+end
 
 
 
@@ -624,6 +638,31 @@ function export.others()
             if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end
         end
 
+        -- The text on the scripts' own UI, the one "Embed UI in TCP" puts in the track panel
+        -- and the mixer. A hidden slider named Text Size, found by its label as the ones
+        -- above are; a script generated before it existed is passed over.
+        --
+        -- Set on every track's script while it is dragged, so the panels change under the
+        -- mouse, and without an undo point for each step of the drag -- the Creator's own
+        -- -/+ for it makes none either.
+        local sliderName = "Text Size"
+        -- On its own first, as the reads above are: the lookup answers the slider's range
+        -- after its value, which tonumber would take for a number base.
+        local size = change_articulation.findParamWithNameValue(track, fxNumber, sliderName)
+        reaper.ImGui_TextColored(ctx, 0x777777FF, "Text size of the embedded UI")
+        reaper.ImGui_SetNextItemWidth(ctx, 150)
+        local changed, newSize = reaper.ImGui_SliderInt(ctx, "##" .. sliderName,
+            math.floor(tonumber(size) or embeddedTextSize or 16), 4, 40)
+        if changed then
+            embeddedTextSize = newSize
+            for i = 0, reaper.CountTracks(0) - 1 do
+                change_articulation.setSliderOnArticulationScripts(reaper.GetTrack(0, i), sliderName, newSize)
+            end
+        end
+        setToolTipFunc("How big the text is on the UI every articulation script shows in the\n" ..
+            "track panel and the mixer (the Creator's Embed UI in TCP).\n\n" ..
+            "Shows the selected track's size, and sets every script in the project.")
+
         -- Hidden for now: the full negative delay is always used, and the generator writes
         -- the slider out commented, so there is nothing here to set. Left commented so it can
         -- come back with it.
@@ -676,6 +715,23 @@ function export.others()
     setToolTipFunc("Disable to not see tooltip when hovering an articulation buttons")
 
     reaper.ImGui_SeparatorText(ctx, "App settings")
+
+    -- Read out of REAPER's startup file as the menu opens, not on every frame it is open:
+    -- it is a file on disk, and nothing but this box changes it while the menu is up.
+    if startupOn == nil or reaper.ImGui_IsWindowAppearing(ctx) then
+        startupOn = startup_action.isOn(startupCommand())
+    end
+    if reaper.ImGui_Checkbox(ctx, "Start the Background Server with REAPER", startupOn) then
+        local command = startupCommand()
+        startup_action.set(command, not startupOn)
+        -- What the file says now rather than what was asked, so a file that could not be
+        -- written leaves the box as it was.
+        startupOn = startup_action.isOn(command)
+    end
+    setToolTipFunc("Starts the Background Server as REAPER starts, so everything it does\n" ..
+        "is running before a surface is opened.\n\n" ..
+        "It is a line in the __startup.lua in REAPER's Scripts folder. Unticking\n" ..
+        "takes the line out again and leaves the rest of the file as it was.")
 
     local sep = package.config:sub(1,1)
     local settingsFolder = serverScriptPath .. "settings" .. sep
