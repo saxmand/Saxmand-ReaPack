@@ -10086,6 +10086,423 @@ end
                         setToolTipFunc(key_commands.useText("tab.mappings", "select tab"))
                     end
 
+                    ----------------------------------------------------------------------
+                    -------------------------NEW TAB--------------------------------------
+                    ----------------------------------------------------------------------
+                    
+                    openSettingsTab = key_commands.pressed("tab.settings")
+                    settingsTabFlag = openSettingsTab and reaper.ImGui_TabItemFlags_SetSelected() or nil
+                    if reaper.ImGui_BeginTabItem(ctx, 'Instrument Settings',openSettingsTab, settingsTabFlag) then
+                        setToolTipFunc(key_commands.useText("tab.settings", "select tab"))
+                        scriptShared = false
+
+                        local childSizeW = windowW - 16
+                        if reaper.ImGui_BeginChild(ctx, "instrument settings", childSizeW, windowH - reaper.ImGui_GetCursorPosY(ctx) - (bottomRowSpace() + 8)) then 
+                            local width = 200
+                            
+
+                            reaper.ImGui_TextColored(ctx, 0x777777FF, 'Instrument settings')
+                            
+                            
+                            reaper.ImGui_SetNextItemWidth(ctx, width)
+                            _, instrumentSettings.globalTranspose = reaper.ImGui_SliderInt(ctx, "Global transpose", instrumentSettings.globalTranspose or 0, -48, 48)
+                            setToolTipFunc("Transpose playing notes globally.\nArticulation notes are not affected")
+                            
+
+                            _, instrumentSettings.useFilterInputChannel = reaper.ImGui_Checkbox(ctx, "Use input midi bus and channel filter", instrumentSettings.useFilterInputChannel)
+                            setToolTipFunc("To make the articulation script simpler, you need to activate filter channel in order to use it")
+                            if instrumentSettings.useFilterInputChannel then 
+                                reaper.ImGui_SetNextItemWidth(ctx, width)
+                                _, instrumentSettings.filterInputBus = reaper.ImGui_SliderInt(ctx, "Filter bus to", instrumentSettings.filterInputBus or 0, 0, 16)
+                                setToolTipFunc("Filter to a specific midi bus and let everything else pass through.\nYou might want to leave this as 0, and then set the filter bus when loading the scripts\n0 = off")
+                                
+                                reaper.ImGui_SetNextItemWidth(ctx, width)
+                                _, instrumentSettings.filterInputChannel = reaper.ImGui_SliderInt(ctx, "Filter channel to", instrumentSettings.filterInputChannel or 0, 0, 16)
+                                setToolTipFunc("Filter input channel to a specific midi channel and let everything else pass through.\nYou might want to leave this as 0, and then set the filter channel when loading the scripts\n0 = off")                                
+                            end
+                            
+                            
+                            reaper.ImGui_SetNextItemWidth(ctx, width)
+                            _, instrumentSettings.forceChannel = reaper.ImGui_SliderInt(ctx, "Force channel", instrumentSettings.forceChannel or 0, 0, 16)
+                            setToolTipFunc("Force output to a specific midi channel.\nThis overwrites any channel settings in the mappings page.\n0 = off")
+                            
+                            
+                            reaper.ImGui_NewLine(ctx) 
+                            reaper.ImGui_TextColored(ctx, 0x777777FF, 'Instrument performance')
+                            
+                            if instrumentSettings.sustainPedalForcesLegato == nil then instrumentSettings.sustainPedalForcesLegato = true end 
+                            _, instrumentSettings.sustainPedalForcesLegato = reaper.ImGui_Checkbox(ctx, "Sustain pedal forces legato", instrumentSettings.sustainPedalForcesLegato)
+                            setToolTipFunc("This is useful for instruments like Cinematic Studio Series, that will consider notes with large space a legato line when sustain pedal (CC64) is pressed.\nOnly relevant when using position filter")
+                            
+                            
+                             
+                            if instrumentSettings.maxLegatoSpacingInMiliseconds == nil then instrumentSettings.maxLegatoSpacingInMiliseconds = 1 end
+                            reaper.ImGui_SetNextItemWidth(ctx, width)
+                            _, instrumentSettings.maxLegatoSpacingInMiliseconds = reaper.ImGui_SliderInt(ctx, "Max time to reset legato", instrumentSettings.maxLegatoSpacingInMiliseconds, 1, 2000)
+                            setToolTipFunc("Some instruments register legato even when notes are not connected.\nYou can obtain this behavior by setting this value higher")
+                             
+                            _, instrumentSettings.enableSustainPedalOnRepeatedNotes = reaper.ImGui_Checkbox(ctx, "Enable Sustain pedal on repeated notes", instrumentSettings.enableSustainPedalOnRepeatedNotes)
+                            setToolTipFunc("This is useful for instruments like Cinematic Studio Series, that triggers a repeat sample when sustain pedal (CC64) is pressed")
+                            
+                            
+                            
+                            reaper.ImGui_NewLine(ctx)
+                            reaper.ImGui_TextColored(ctx, 0x777777FF, 'Track settings')
+                            
+                            
+                            _, instrumentSettings.addKeyswitchNamesToPianoRoll = reaper.ImGui_Checkbox(ctx, "Add keyswitch names to piano roll keys", instrumentSettings.addKeyswitchNamesToPianoRoll)
+                            setToolTipFunc("Show key switch names on the piano roll keys.\nThis will only show for keyswitches that uses a single keyswitch")
+                            
+                            reaper.ImGui_Indent(ctx)
+                            if instrumentSettings.addKeyswitchNamesToPianoRoll then
+                                _, instrumentSettings.addKeyswitchNamesToPianoRollOnlyUseTitle = reaper.ImGui_Checkbox(ctx, "Only use title", instrumentSettings.addKeyswitchNamesToPianoRollOnlyUseTitle)
+                                setToolTipFunc("For simpler names, only use the Title and not include group on the piano roll keys") 
+                             
+                                _, instrumentSettings.addKeyswitchNamesOverwriteAllNotes = reaper.ImGui_Checkbox(ctx, "Overwrite all piano roll keys", instrumentSettings.addKeyswitchNamesOverwriteAllNotes)
+                                setToolTipFunc("Overwrite all key names on the piano roll")
+                            end
+                            reaper.ImGui_Unindent(ctx)
+                            
+                            --if instrumentSettings.addCCNamesToTrack == nil then instrumentSettings.addCCNamesToTrack = true end 
+                            _, instrumentSettings.addCCNamesToTrack = reaper.ImGui_Checkbox(ctx, "Add CC names to track", instrumentSettings.addCCNamesToTrack)
+                            setToolTipFunc("Show specific names on CC lanes in the piano roll")
+                            
+                            if instrumentSettings.addCCNamesToTrack then
+                                
+                                if not instrumentSettings.ccNamesOnTrack then instrumentSettings.ccNamesOnTrack = {} end
+                                tableFlags = reaper.ImGui_TableFlags_ScrollY() |
+                                                --reaper.ImGui_TableFlags_ScrollX() |
+                                                reaper.ImGui_TableFlags_NoHostExtendX() |
+                                                reaper.ImGui_TableFlags_RowBg() |
+                                                reaper.ImGui_TableFlags_Borders() 
+                                                 --| reaper.ImGui_TableFlags_ScrollY()      
+                                                                
+                                                                --ImGui.TableFlags_BordersOuter |
+                                                                --ImGui.TableFlags_BordersV     |
+                                if reaper.ImGui_BeginTable(ctx, 'table3', 2, tableFlags, 500, 160) then --, tableWidth - 10, windowH - tableY - 40) then -- ,reaper.ImGui_GetTextLineHeightWithSpacing(ctx) * 20) then 
+                                    reaper.ImGui_TableSetupColumn(ctx, "CC", reaper.ImGui_TableColumnFlags_WidthFixed(), 30)
+                                    reaper.ImGui_TableSetupColumn(ctx, "Name", reaper.ImGui_TableColumnFlags_WidthFixed())
+                                    reaper.ImGui_TableHeadersRow(ctx)
+                                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBg(), 0)
+                                
+                                    for n = 0, 127 do
+                                        reaper.ImGui_TableNextRow(ctx)
+                                        
+                                        reaper.ImGui_TableSetColumnIndex(ctx, 0)
+                                        reaper.ImGui_Text(ctx, n)
+                                        reaper.ImGui_TableSetColumnIndex(ctx, 1)
+                                        reaper.ImGui_SetNextItemWidth(ctx, 110)
+                                        ret, stringInput = reaper.ImGui_InputText(ctx, "##ccnaming" .. n,  instrumentSettings.ccNamesOnTrack[n], reaper.ImGui_InputTextFlags_AutoSelectAll()) -- ,reaper.ImGui_InputTextFlags_EnterReturnsTrue())
+                                        if ret then 
+                                            instrumentSettings.ccNamesOnTrack[n] = stringInput
+                                        end
+                                        
+                                    end
+                                    
+                                    reaper.ImGui_PopStyleColor(ctx)
+                                    
+                                  reaper.ImGui_EndTable(ctx)
+                                end
+                                
+                            end
+                            
+                            
+                            
+                            
+                            
+                            reaper.ImGui_NewLine(ctx)
+                            reaper.ImGui_TextColored(ctx, 0x777777FF, 'Script settings')                                
+                            
+                            if instrumentSettings.recognizeArticulationsKeyswitches == nil then instrumentSettings.recognizeArticulationsKeyswitches = true end
+                            
+                            _, instrumentSettings.recognizeArticulationsKeyswitches = reaper.ImGui_Checkbox(ctx, "Recognize articulation triggers", instrumentSettings.recognizeArticulationsKeyswitches)
+                            setToolTipFunc("If you want to the script to update when pressing articulations keyswitches or CC's manually")
+                            
+                            --reaper.ImGui_Indent(ctx)
+                               -- _, instrumentSettings.organizeGroupsInFolders = reaper.ImGui_Checkbox(ctx, "Organize Groups with header in list overview surface", instrumentSettings.organizeGroupsInFolders)
+                               -- setToolTipFunc("Enabling this will use Groups only on the surfaces, and not as notation data.\nYou can use this for organizing, but without making notation data longer")
+                            --reaper.ImGui_Unindent(ctx)
+
+                            _, instrumentSettings.onlyUseGroupsVisually = reaper.ImGui_Checkbox(ctx, "Only use Groups visually and not in note names", instrumentSettings.onlyUseGroupsVisually)
+                            setToolTipFunc("Enabling this will use Groups only on the surfaces, and not as notation data.\nYou can use this for organizing, but without making notation data longer")
+
+                            -- On unless this map says otherwise: most maps are articulations
+                            -- of one instrument, where the length of a note is a fair way to
+                            -- choose between them. A map of mutes or of mic positions is not,
+                            -- and this is where it says so once instead of on every track it
+                            -- is put on.
+                            if instrumentSettings.autoArticulation == nil then instrumentSettings.autoArticulation = true end
+                            _, instrumentSettings.autoArticulation = reaper.ImGui_Checkbox(ctx, "Auto articulation", instrumentSettings.autoArticulation)
+                            setToolTipFunc("Let a note be given the articulation its length calls for:\n" ..
+                                "the short one for a short note, the long one for a long one.\n\n" ..
+                                "The AA column says which articulation is which, and the\n" ..
+                                "surface's own Auto articulation switch has to be on as well.\n" ..
+                                "A single track can overrule both, from that switch's menu.")
+                            
+
+                            if instrumentSettings.usePDC == nil then instrumentSettings.usePDC = true end                             
+                            _, instrumentSettings.usePDC = reaper.ImGui_Checkbox(ctx, "Use PDC", instrumentSettings.usePDC)
+                            setToolTipFunc("Use script PDC timer delay instead of Track's media playback offset.\nThis option is only relevant if you script contains Delay")
+                            
+                            -- "Drop PDC when a note has no articulation" was here. It
+                            -- dropped PDC for a bare note to undo the early arrival PDC had
+                            -- given it, but PDC only drops at the next block, so the note
+                            -- sounded early anyway and REAPER delivered it again at its real
+                            -- position once pdc_delay changed. The marker below answers the
+                            -- same question properly -- it knows what was played and what
+                            -- came off the timeline -- so that is the only answer offered.
+                            -- Left commented, and its slider is written out commented too,
+                            -- so no slider is renumbered.
+                            --[[
+                            -- Two answers to the same question, so only one of them is
+                            -- live at a time: what should happen to a note that carries no
+                            -- articulation. The script treats such a note as played rather
+                            -- than played back and sends it straight out, but PDC has
+                            -- already pulled its arrival earlier, so it lands early.
+                            if instrumentSettings.pdcOffWithoutArticulation == nil then instrumentSettings.pdcOffWithoutArticulation = false end
+                            -- Both of these answer a question that only arises because PDC
+                            -- has moved a note's arrival, so neither means anything with
+                            -- PDC switched off.
+                            local pdcOff = instrumentSettings.usePDC == false
+                            -- Indented, because they belong to the checkbox above and mean
+                            -- nothing without it.
+                            reaper.ImGui_Indent(ctx)
+                            if pdcOff then reaper.ImGui_BeginDisabled(ctx, true) end
+                            local markerOn = instrumentSettings.useLiveMidiMarker == true
+                            if markerOn then reaper.ImGui_BeginDisabled(ctx, true) end
+                            _, instrumentSettings.pdcOffWithoutArticulation = reaper.ImGui_Checkbox(ctx, "Drop PDC when a note has no articulation", instrumentSettings.pdcOffWithoutArticulation)
+                            if markerOn then reaper.ImGui_EndDisabled(ctx) end
+                            setToolTipFunc(markerOn
+                                and "Not needed while the live MIDI marker is used: a note off the timeline is recognised as one and put back by the script instead."
+                                or "A note with no articulation is sent out the moment it arrives, but PDC has already moved that arrival earlier, so the note plays early.\nThis drops PDC while that is the case.\n\nWhere articulated and unarticulated notes are mixed, PDC then changes once per note and always a note late. Use the live MIDI marker instead for those.")
+                            ]]
+                            -- Not indented under Use PDC any more, and not disabled with
+                            -- it: telling a played note from one off the timeline is also
+                            -- what "Stay on last selected articulation" rests on, and that
+                            -- has nothing to do with PDC. A map with PDC off still wants
+                            -- the marker, and could not ask for one.
+                            local markerChanged
+                            markerChanged, instrumentSettings.useLiveMidiMarker = reaper.ImGui_Checkbox(ctx, "Use JSFX on input FX to register MIDI input", instrumentSettings.useLiveMidiMarker)
+                            setToolTipFunc("Adds a small effect to the track's INPUT FX chain that notes what is actually played.\nInput FX never see the track's own items, so the script can tell a live note from one off the timeline instead of guessing.\n\nTwo things rest on knowing which it is:\n\n\226\128\162 A live note goes straight out with no added latency, while a note off the timeline is put back where it was written.\n\226\128\162 \"Stay on last selected articulation\" works either way, and the marker makes it exact. Without it, a note on the timeline that carries no articulation of its own is taken for one you played, so it plays your choice. With the marker it is known for what it is and the recording keeps what it says.\n\nThe effect is added for you when the script is assigned to a track.")
+
+                            if instrumentSettings.usePDC == nil then instrumentSettings.usePDC = true end                             
+                            _, instrumentSettings.triggerArticulationOnEveryNote = reaper.ImGui_Checkbox(ctx, "Trigger articulation on every note", instrumentSettings.triggerArticulationOnEveryNote)
+                            setToolTipFunc("Send out mapped articulation trigger on every note played")
+                            
+                            
+                            -- Which position a generated script's own display starts on.
+                            -- A negative delay is the attack, so a note is only really heard
+                            -- once it reaches the position it was written at. The script
+                            -- carries a slider of its own; this sets where that starts.
+                            reaper.ImGui_NewLine(ctx)
+                            reaper.ImGui_TextColored(ctx, 0x777777FF, "Show articulation on the script's display at")
+                            if instrumentSettings.showArticulationAt == nil then
+                                instrumentSettings.showArticulationAt = default_settings.InstrumentSettings.showArticulationAt
+                            end
+                            local displayPositions = { "Original position", "Play position" }
+                            for i, position in ipairs(displayPositions) do
+                                if reaper.ImGui_RadioButton(ctx, position .. "##showArticulationAt",
+                                        instrumentSettings.showArticulationAt == position) then
+                                    instrumentSettings.showArticulationAt = position
+                                end
+                                setToolTipFunc(position == "Original position"
+                                    and "Where the note is written. A negative delay is the attack, so the note is only really heard once it reaches that position."
+                                    or "The moment the note leaves the script. An articulation asking for less delay than the track carries is held back, so its text would change before the note is heard.")
+                                if i < #displayPositions then reaper.ImGui_SameLine(ctx) end
+                            end
+
+                            -- Hidden for now: the full negative delay is always used. Left
+                            -- here commented so it can come back, and the generator writes
+                            -- its slider out commented too, so no slider is renumbered.
+                            --[[
+                            reaper.ImGui_NewLine(ctx)
+                            reaper.ImGui_TextColored(ctx, 0x777777FF, "Negative delay when start playing too close to note with delay")
+                            if instrumentSettings.onlyDelayPrePlayAmount == nil then instrumentSettings.onlyDelayPrePlayAmount = "Off" end 
+                            local selectionTypes = {"Full negative delay", "Use playstart to note, amount", "Do not delay"}
+                            for i, s in ipairs(selectionTypes) do
+                                if reaper.ImGui_RadioButton(ctx, s, instrumentSettings.onlyDelayPrePlayAmount== s) then
+                                    instrumentSettings.onlyDelayPrePlayAmount = s
+                                end
+                                setToolTipFunc("If your articulation is using Negative Delay, and you play closer to the note than the negative delay, choose what amount should delay.\nThis option is only relevant if you script contains Delay. This also affects rendering if there's no 'pre-roll' before notes with negative delay")
+                                if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end                                
+                            end
+                            ]]
+                            
+                            
+                            reaper.ImGui_NewLine(ctx)
+                            
+                            
+                            
+                            reaper.ImGui_TextColored(ctx, 0x777777FF, 'Realtime / Articulation triggers')
+                            
+                            local alreadyHaveChannel
+                            local alreadyHaveVelocity
+                            if instrumentSettings.realtimeTrigger then 
+                                for i, c in ipairs(instrumentSettings.realtimeTrigger) do
+                                    if c[1] == "Channel" then
+                                        alreadyHaveChannel = true
+                                    elseif c[1] == "Velocity" then
+                                        alreadyHaveVelocity = true
+                                    end
+                                end
+                            end
+                            
+                            buttonsData = {{
+                            name = "Controller", triggerName = "CC realtime", command = "realtime.controller", buttonType = "popup",
+                            tip = "Send a CC switch on realtime / articulation playing"
+                            },{
+                            name = "Note", triggerName = "Note realtime", command = "realtime.note", buttonType = "multi",
+                            tip = "Send a note keyswitch on realtime / articulation playing"
+                            },{
+                            name = "Velocity", command = "realtime.velocity", triggerName = "Velocity realtime", buttonType = "multi",
+                            tip = "Make notes a specific velocity on realtime / articulation playing", disabled = alreadyHaveVelocity,
+                            },{
+                            name = "Channel", command = "realtime.channel", triggerName = "Channel realtime", buttonType = "multi",
+                            tip = "Set global channel on realtime / articulation playing", disabled = alreadyHaveChannel,
+                            }}
+                            
+                            for _, data in ipairs(buttonsData) do
+                                createMappingButton(data) 
+                                tipTable[data.triggerName] = data.tip
+                            end
+                            
+                            if not instrumentSettings.realtimeTrigger then instrumentSettings.realtimeTrigger = {} end
+                            
+                            local rowAmount = #instrumentSettings.realtimeTrigger + 1
+                            
+                            
+                            --if reaper.ImGui_BeginChild(ctx, "tablechild", 400, 30 * rowAmount) then
+                                tableFlags = --reaper.ImGui_TableFlags_ScrollY() |
+                                                --reaper.ImGui_TableFlags_ScrollX() |
+                                                reaper.ImGui_TableFlags_NoHostExtendX() |
+                                                reaper.ImGui_TableFlags_RowBg() |
+                                                reaper.ImGui_TableFlags_Borders()
+                                if reaper.ImGui_BeginTable(ctx, 'table2', 4, tableFlags, 600) then --, tableWidth - 10, windowH - tableY - 40) then -- ,reaper.ImGui_GetTextLineHeightWithSpacing(ctx) * 20) then
+                                    reaper.ImGui_TableSetupScrollFreeze(ctx, 1, 1)
+                                    -- Display headers so we can inspect their interaction with borders.
+                                    -- (Headers are not the main purpose of this section of the demo, so we are not elaborating on them too much. See other sections for details)
+                                
+                                    reaper.ImGui_TableSetupColumn(ctx, "Type", reaper.ImGui_TableColumnFlags_WidthFixed(), 120)
+                                    reaper.ImGui_TableSetupColumn(ctx, "Number", reaper.ImGui_TableColumnFlags_WidthFixed(), 120)
+                                    reaper.ImGui_TableSetupColumn(ctx, "Realtime", reaper.ImGui_TableColumnFlags_WidthFixed(), 120)
+                                    reaper.ImGui_TableSetupColumn(ctx, "Articulation", reaper.ImGui_TableColumnFlags_WidthFixed(), 120)
+                                
+                                    reaper.ImGui_TableHeadersRow(ctx)
+                                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBg(), 0)
+                                
+                                    -- reaper.ImGui_TableHeadersRow(ctx)
+                                    -- Instead of calling TableHeadersRow() we'll submit custom headers ourselves
+                                    --reaper.ImGui_TableNextRow(ctx, reaper.ImGui_TableRowFlags_Headers())
+                                
+                                    --for column = 1, 3 do
+                                    --    reaper.ImGui_TableSetColumnIndex(ctx, column - 1) 
+                                    --end
+                                    for n, t in ipairs(instrumentSettings.realtimeTrigger) do
+                                        reaper.ImGui_TableNextRow(ctx)
+                                        
+                                        reaper.ImGui_TableSetColumnIndex(ctx, 0)
+                                        if reaper.ImGui_Button(ctx, t[1] .. "##realtime" .. n .. ":0") then
+                                            table.remove(instrumentSettings.realtimeTrigger, n)
+                                        end
+                                        
+                                        
+                                        for i = 1, 3 do
+                                            local id = "##realtime" .. n .. ":" .. i
+                                            reaper.ImGui_TableSetColumnIndex(ctx, i)
+                                            reaper.ImGui_SetNextItemWidth(ctx, 112)
+                                            if (t[1] == "Channel" or t[1] == "Velocity") and i == 1 then
+                                            elseif t[1] == "Note" and i == 1 then
+                                            
+                                                if instrumentSettings.realtimeTrigger[n] and instrumentSettings.realtimeTrigger[n][i+1] then
+                                                    title = instrumentSettings.realtimeTrigger[n][i+1]
+                                                else
+                                                    title = ""
+                                                end  
+                                                
+                                                visualTitle = allNoteValuesMap[title] -- Only using sharps
+                                                 
+                                                parenteseTitle = ""
+                                                if not visualTitle then 
+                                                else
+                                                    parenteseTitle = "(" .. visualTitle .. ")"
+                                                end
+                                                
+                                                ret, stringInput = reaper.ImGui_InputText(ctx, "##" .. id, visualTitle, reaper.ImGui_InputTextFlags_AutoSelectAll() | reaper.ImGui_InputTextFlags_CharsUppercase() | reaper.ImGui_InputTextFlags_CallbackEdit(), filterFunction4Characters) -- ,reaper.ImGui_InputTextFlags_EnterReturnsTrue())
+                                                
+                                                --if column == focusedColumn and row == focusedRow then
+                                                    if ret and stringInput then  
+                                                        if stringInput ~= title then 
+                                                            if title and tonumber(stringInput) then
+                                                                local stringSize = reaper.ImGui_CalcTextSize(ctx, stringInput, 0,0)
+                                                                reaper.ImGui_SameLine(ctx, stringSize + 8)
+                                                                reaper.ImGui_TextColored(ctx,colorGrey, parenteseTitle)
+                                                            end
+                                                        
+                                                        end
+                                                    end
+                                                --end
+                                                
+                                                if ret then
+                                                    if tonumber(stringInput) ~= nil and
+                                                        allNoteValuesMap[tonumber(stringInput)] then
+                                                        startNote = tonumber(stringInput)
+                                                    elseif noteNameValues[stringInput] then
+                                                        startNote = tonumber(noteNameValues[stringInput])
+                                                    else
+                                                        startNote = nil
+                                                    end                                                   
+                                                    
+                                                    instrumentSettings.realtimeTrigger[n][i+1] = tonumber(startNote)                                                    
+                                                end
+                                            else
+                                                newInput, inputString = reaper.ImGui_InputText(ctx, id, t[ i + 1], reaper.ImGui_InputTextFlags_AutoSelectAll() | reaper.ImGui_InputTextFlags_CharsDecimal())
+                                                if newInput and (inputString == "" or (tonumber(inputString) >= 0 and (t[1] == "Channel" and tonumber(inputString) <= 16 or tonumber(inputString) <= 127))) then 
+                                                    instrumentSettings.realtimeTrigger[n][i + 1] = tonumber(inputString)
+                                                end
+                                            end
+                                        end
+                                        
+                                    end
+                                    
+                                    reaper.ImGui_PopStyleColor(ctx)
+                                    
+                                  reaper.ImGui_EndTable(ctx)
+                                end
+
+                                reaper.ImGui_NewLine(ctx)
+                                -- What a new articulation script starts with. "Instruments" was
+                                -- never what these are -- an instrument is the plugin the script
+                                -- plays -- and the word made the button look like it belonged to
+                                -- the instrument on the track.
+                                --
+                                -- Saved under the name the Creator reads back. It was written
+                                -- under "instrumentSettings" and read as "InstrumentSettings", so
+                                -- pressing this changed nothing a new script would see. What is
+                                -- saved is these settings only: the Sharing tab's vendor, product,
+                                -- patch and info belong to one script and are kept out of the
+                                -- default, which default_settings.notDefaulted says why.
+                                if reaper.ImGui_Button(ctx, "Save as default for new articulation scripts##scriptsettings") then
+                                    default_settings.saveSettings("InstrumentSettings", instrumentSettings)
+                                end
+                                setToolTipFunc("You can change what a new articulation script starts with, by clicking this button. The Sharing info - vendor, product, patch - is not included")
+                                --if reaper.ImGui_Button(ctx, "Clear realtime triggers") then
+                                --    instrumentSettings.realtimeTrigger = {}
+                                --end
+                            reaper.ImGui_EndChild(ctx)
+                        end
+                        
+                            
+                        reaper.ImGui_EndTabItem(ctx)
+                    else
+                        setToolTipFunc(key_commands.useText("tab.settings", "select tab"))
+                    end  
+
+                    ----------------------------------------------------------------------
+                    ----------------------------------------------------------------------
+                    ----------------------------------------------------------------------
+                    
+                    
+                    
                     -----------------------------------------------------------------
                     -------------------------NEW TAB---------------------------------
                     -----------------------------------------------------------------
@@ -10852,423 +11269,6 @@ end
                         -- another tab, and either of them can leave a tick nothing reads.
                         dynamicLayersTabWasOpen = false
                     end
-
-                    ----------------------------------------------------------------------
-                    ----------------------------------------------------------------------
-                    ----------------------------------------------------------------------
-                    
-                    
-                    
-                    ----------------------------------------------------------------------
-                    -------------------------NEW TAB--------------------------------------
-                    ----------------------------------------------------------------------
-                    
-                    openSettingsTab = key_commands.pressed("tab.settings")
-                    settingsTabFlag = openSettingsTab and reaper.ImGui_TabItemFlags_SetSelected() or nil
-                    if reaper.ImGui_BeginTabItem(ctx, 'Instrument Settings',openSettingsTab, settingsTabFlag) then
-                        setToolTipFunc(key_commands.useText("tab.settings", "select tab"))
-                        scriptShared = false
-
-                        local childSizeW = windowW - 16
-                        if reaper.ImGui_BeginChild(ctx, "instrument settings", childSizeW, windowH - reaper.ImGui_GetCursorPosY(ctx) - (bottomRowSpace() + 8)) then 
-                            local width = 200
-                            
-
-                            reaper.ImGui_TextColored(ctx, 0x777777FF, 'Instrument settings')
-                            
-                            
-                            reaper.ImGui_SetNextItemWidth(ctx, width)
-                            _, instrumentSettings.globalTranspose = reaper.ImGui_SliderInt(ctx, "Global transpose", instrumentSettings.globalTranspose or 0, -48, 48)
-                            setToolTipFunc("Transpose playing notes globally.\nArticulation notes are not affected")
-                            
-
-                            _, instrumentSettings.useFilterInputChannel = reaper.ImGui_Checkbox(ctx, "Use input midi bus and channel filter", instrumentSettings.useFilterInputChannel)
-                            setToolTipFunc("To make the articulation script simpler, you need to activate filter channel in order to use it")
-                            if instrumentSettings.useFilterInputChannel then 
-                                reaper.ImGui_SetNextItemWidth(ctx, width)
-                                _, instrumentSettings.filterInputBus = reaper.ImGui_SliderInt(ctx, "Filter bus to", instrumentSettings.filterInputBus or 0, 0, 16)
-                                setToolTipFunc("Filter to a specific midi bus and let everything else pass through.\nYou might want to leave this as 0, and then set the filter bus when loading the scripts\n0 = off")
-                                
-                                reaper.ImGui_SetNextItemWidth(ctx, width)
-                                _, instrumentSettings.filterInputChannel = reaper.ImGui_SliderInt(ctx, "Filter channel to", instrumentSettings.filterInputChannel or 0, 0, 16)
-                                setToolTipFunc("Filter input channel to a specific midi channel and let everything else pass through.\nYou might want to leave this as 0, and then set the filter channel when loading the scripts\n0 = off")                                
-                            end
-                            
-                            
-                            reaper.ImGui_SetNextItemWidth(ctx, width)
-                            _, instrumentSettings.forceChannel = reaper.ImGui_SliderInt(ctx, "Force channel", instrumentSettings.forceChannel or 0, 0, 16)
-                            setToolTipFunc("Force output to a specific midi channel.\nThis overwrites any channel settings in the mappings page.\n0 = off")
-                            
-                            
-                            reaper.ImGui_NewLine(ctx) 
-                            reaper.ImGui_TextColored(ctx, 0x777777FF, 'Instrument performance')
-                            
-                            if instrumentSettings.sustainPedalForcesLegato == nil then instrumentSettings.sustainPedalForcesLegato = true end 
-                            _, instrumentSettings.sustainPedalForcesLegato = reaper.ImGui_Checkbox(ctx, "Sustain pedal forces legato", instrumentSettings.sustainPedalForcesLegato)
-                            setToolTipFunc("This is useful for instruments like Cinematic Studio Series, that will consider notes with large space a legato line when sustain pedal (CC64) is pressed.\nOnly relevant when using position filter")
-                            
-                            
-                             
-                            if instrumentSettings.maxLegatoSpacingInMiliseconds == nil then instrumentSettings.maxLegatoSpacingInMiliseconds = 1 end
-                            reaper.ImGui_SetNextItemWidth(ctx, width)
-                            _, instrumentSettings.maxLegatoSpacingInMiliseconds = reaper.ImGui_SliderInt(ctx, "Max time to reset legato", instrumentSettings.maxLegatoSpacingInMiliseconds, 1, 2000)
-                            setToolTipFunc("Some instruments register legato even when notes are not connected.\nYou can obtain this behavior by setting this value higher")
-                             
-                            _, instrumentSettings.enableSustainPedalOnRepeatedNotes = reaper.ImGui_Checkbox(ctx, "Enable Sustain pedal on repeated notes", instrumentSettings.enableSustainPedalOnRepeatedNotes)
-                            setToolTipFunc("This is useful for instruments like Cinematic Studio Series, that triggers a repeat sample when sustain pedal (CC64) is pressed")
-                            
-                            
-                            
-                            reaper.ImGui_NewLine(ctx)
-                            reaper.ImGui_TextColored(ctx, 0x777777FF, 'Track settings')
-                            
-                            
-                            _, instrumentSettings.addKeyswitchNamesToPianoRoll = reaper.ImGui_Checkbox(ctx, "Add keyswitch names to piano roll keys", instrumentSettings.addKeyswitchNamesToPianoRoll)
-                            setToolTipFunc("Show key switch names on the piano roll keys.\nThis will only show for keyswitches that uses a single keyswitch")
-                            
-                            reaper.ImGui_Indent(ctx)
-                            if instrumentSettings.addKeyswitchNamesToPianoRoll then
-                                _, instrumentSettings.addKeyswitchNamesToPianoRollOnlyUseTitle = reaper.ImGui_Checkbox(ctx, "Only use title", instrumentSettings.addKeyswitchNamesToPianoRollOnlyUseTitle)
-                                setToolTipFunc("For simpler names, only use the Title and not include group on the piano roll keys") 
-                             
-                                _, instrumentSettings.addKeyswitchNamesOverwriteAllNotes = reaper.ImGui_Checkbox(ctx, "Overwrite all piano roll keys", instrumentSettings.addKeyswitchNamesOverwriteAllNotes)
-                                setToolTipFunc("Overwrite all key names on the piano roll")
-                            end
-                            reaper.ImGui_Unindent(ctx)
-                            
-                            --if instrumentSettings.addCCNamesToTrack == nil then instrumentSettings.addCCNamesToTrack = true end 
-                            _, instrumentSettings.addCCNamesToTrack = reaper.ImGui_Checkbox(ctx, "Add CC names to track", instrumentSettings.addCCNamesToTrack)
-                            setToolTipFunc("Show specific names on CC lanes in the piano roll")
-                            
-                            if instrumentSettings.addCCNamesToTrack then
-                                
-                                if not instrumentSettings.ccNamesOnTrack then instrumentSettings.ccNamesOnTrack = {} end
-                                tableFlags = reaper.ImGui_TableFlags_ScrollY() |
-                                                --reaper.ImGui_TableFlags_ScrollX() |
-                                                reaper.ImGui_TableFlags_NoHostExtendX() |
-                                                reaper.ImGui_TableFlags_RowBg() |
-                                                reaper.ImGui_TableFlags_Borders() 
-                                                 --| reaper.ImGui_TableFlags_ScrollY()      
-                                                                
-                                                                --ImGui.TableFlags_BordersOuter |
-                                                                --ImGui.TableFlags_BordersV     |
-                                if reaper.ImGui_BeginTable(ctx, 'table3', 2, tableFlags, 500, 160) then --, tableWidth - 10, windowH - tableY - 40) then -- ,reaper.ImGui_GetTextLineHeightWithSpacing(ctx) * 20) then 
-                                    reaper.ImGui_TableSetupColumn(ctx, "CC", reaper.ImGui_TableColumnFlags_WidthFixed(), 30)
-                                    reaper.ImGui_TableSetupColumn(ctx, "Name", reaper.ImGui_TableColumnFlags_WidthFixed())
-                                    reaper.ImGui_TableHeadersRow(ctx)
-                                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBg(), 0)
-                                
-                                    for n = 0, 127 do
-                                        reaper.ImGui_TableNextRow(ctx)
-                                        
-                                        reaper.ImGui_TableSetColumnIndex(ctx, 0)
-                                        reaper.ImGui_Text(ctx, n)
-                                        reaper.ImGui_TableSetColumnIndex(ctx, 1)
-                                        reaper.ImGui_SetNextItemWidth(ctx, 110)
-                                        ret, stringInput = reaper.ImGui_InputText(ctx, "##ccnaming" .. n,  instrumentSettings.ccNamesOnTrack[n], reaper.ImGui_InputTextFlags_AutoSelectAll()) -- ,reaper.ImGui_InputTextFlags_EnterReturnsTrue())
-                                        if ret then 
-                                            instrumentSettings.ccNamesOnTrack[n] = stringInput
-                                        end
-                                        
-                                    end
-                                    
-                                    reaper.ImGui_PopStyleColor(ctx)
-                                    
-                                  reaper.ImGui_EndTable(ctx)
-                                end
-                                
-                            end
-                            
-                            
-                            
-                            
-                            
-                            reaper.ImGui_NewLine(ctx)
-                            reaper.ImGui_TextColored(ctx, 0x777777FF, 'Script settings')                                
-                            
-                            if instrumentSettings.recognizeArticulationsKeyswitches == nil then instrumentSettings.recognizeArticulationsKeyswitches = true end
-                            
-                            _, instrumentSettings.recognizeArticulationsKeyswitches = reaper.ImGui_Checkbox(ctx, "Recognize articulation triggers", instrumentSettings.recognizeArticulationsKeyswitches)
-                            setToolTipFunc("If you want to the script to update when pressing articulations keyswitches or CC's manually")
-                            
-                            --reaper.ImGui_Indent(ctx)
-                               -- _, instrumentSettings.organizeGroupsInFolders = reaper.ImGui_Checkbox(ctx, "Organize Groups with header in list overview surface", instrumentSettings.organizeGroupsInFolders)
-                               -- setToolTipFunc("Enabling this will use Groups only on the surfaces, and not as notation data.\nYou can use this for organizing, but without making notation data longer")
-                            --reaper.ImGui_Unindent(ctx)
-
-                            _, instrumentSettings.onlyUseGroupsVisually = reaper.ImGui_Checkbox(ctx, "Only use Groups visually and not in note names", instrumentSettings.onlyUseGroupsVisually)
-                            setToolTipFunc("Enabling this will use Groups only on the surfaces, and not as notation data.\nYou can use this for organizing, but without making notation data longer")
-
-                            -- On unless this map says otherwise: most maps are articulations
-                            -- of one instrument, where the length of a note is a fair way to
-                            -- choose between them. A map of mutes or of mic positions is not,
-                            -- and this is where it says so once instead of on every track it
-                            -- is put on.
-                            if instrumentSettings.autoArticulation == nil then instrumentSettings.autoArticulation = true end
-                            _, instrumentSettings.autoArticulation = reaper.ImGui_Checkbox(ctx, "Auto articulation", instrumentSettings.autoArticulation)
-                            setToolTipFunc("Let a note be given the articulation its length calls for:\n" ..
-                                "the short one for a short note, the long one for a long one.\n\n" ..
-                                "The AA column says which articulation is which, and the\n" ..
-                                "surface's own Auto articulation switch has to be on as well.\n" ..
-                                "A single track can overrule both, from that switch's menu.")
-                            
-
-                            if instrumentSettings.usePDC == nil then instrumentSettings.usePDC = true end                             
-                            _, instrumentSettings.usePDC = reaper.ImGui_Checkbox(ctx, "Use PDC", instrumentSettings.usePDC)
-                            setToolTipFunc("Use script PDC timer delay instead of Track's media playback offset.\nThis option is only relevant if you script contains Delay")
-                            
-                            -- "Drop PDC when a note has no articulation" was here. It
-                            -- dropped PDC for a bare note to undo the early arrival PDC had
-                            -- given it, but PDC only drops at the next block, so the note
-                            -- sounded early anyway and REAPER delivered it again at its real
-                            -- position once pdc_delay changed. The marker below answers the
-                            -- same question properly -- it knows what was played and what
-                            -- came off the timeline -- so that is the only answer offered.
-                            -- Left commented, and its slider is written out commented too,
-                            -- so no slider is renumbered.
-                            --[[
-                            -- Two answers to the same question, so only one of them is
-                            -- live at a time: what should happen to a note that carries no
-                            -- articulation. The script treats such a note as played rather
-                            -- than played back and sends it straight out, but PDC has
-                            -- already pulled its arrival earlier, so it lands early.
-                            if instrumentSettings.pdcOffWithoutArticulation == nil then instrumentSettings.pdcOffWithoutArticulation = false end
-                            -- Both of these answer a question that only arises because PDC
-                            -- has moved a note's arrival, so neither means anything with
-                            -- PDC switched off.
-                            local pdcOff = instrumentSettings.usePDC == false
-                            -- Indented, because they belong to the checkbox above and mean
-                            -- nothing without it.
-                            reaper.ImGui_Indent(ctx)
-                            if pdcOff then reaper.ImGui_BeginDisabled(ctx, true) end
-                            local markerOn = instrumentSettings.useLiveMidiMarker == true
-                            if markerOn then reaper.ImGui_BeginDisabled(ctx, true) end
-                            _, instrumentSettings.pdcOffWithoutArticulation = reaper.ImGui_Checkbox(ctx, "Drop PDC when a note has no articulation", instrumentSettings.pdcOffWithoutArticulation)
-                            if markerOn then reaper.ImGui_EndDisabled(ctx) end
-                            setToolTipFunc(markerOn
-                                and "Not needed while the live MIDI marker is used: a note off the timeline is recognised as one and put back by the script instead."
-                                or "A note with no articulation is sent out the moment it arrives, but PDC has already moved that arrival earlier, so the note plays early.\nThis drops PDC while that is the case.\n\nWhere articulated and unarticulated notes are mixed, PDC then changes once per note and always a note late. Use the live MIDI marker instead for those.")
-                            ]]
-                            -- Not indented under Use PDC any more, and not disabled with
-                            -- it: telling a played note from one off the timeline is also
-                            -- what "Stay on last selected articulation" rests on, and that
-                            -- has nothing to do with PDC. A map with PDC off still wants
-                            -- the marker, and could not ask for one.
-                            local markerChanged
-                            markerChanged, instrumentSettings.useLiveMidiMarker = reaper.ImGui_Checkbox(ctx, "Use JSFX on input FX to register MIDI input", instrumentSettings.useLiveMidiMarker)
-                            setToolTipFunc("Adds a small effect to the track's INPUT FX chain that notes what is actually played.\nInput FX never see the track's own items, so the script can tell a live note from one off the timeline instead of guessing.\n\nTwo things rest on knowing which it is:\n\n\226\128\162 A live note goes straight out with no added latency, while a note off the timeline is put back where it was written.\n\226\128\162 \"Stay on last selected articulation\" works either way, and the marker makes it exact. Without it, a note on the timeline that carries no articulation of its own is taken for one you played, so it plays your choice. With the marker it is known for what it is and the recording keeps what it says.\n\nThe effect is added for you when the script is assigned to a track.")
-
-                            if instrumentSettings.usePDC == nil then instrumentSettings.usePDC = true end                             
-                            _, instrumentSettings.triggerArticulationOnEveryNote = reaper.ImGui_Checkbox(ctx, "Trigger articulation on every note", instrumentSettings.triggerArticulationOnEveryNote)
-                            setToolTipFunc("Send out mapped articulation trigger on every note played")
-                            
-                            
-                            -- Which position a generated script's own display starts on.
-                            -- A negative delay is the attack, so a note is only really heard
-                            -- once it reaches the position it was written at. The script
-                            -- carries a slider of its own; this sets where that starts.
-                            reaper.ImGui_NewLine(ctx)
-                            reaper.ImGui_TextColored(ctx, 0x777777FF, "Show articulation on the script's display at")
-                            if instrumentSettings.showArticulationAt == nil then
-                                instrumentSettings.showArticulationAt = default_settings.InstrumentSettings.showArticulationAt
-                            end
-                            local displayPositions = { "Original position", "Play position" }
-                            for i, position in ipairs(displayPositions) do
-                                if reaper.ImGui_RadioButton(ctx, position .. "##showArticulationAt",
-                                        instrumentSettings.showArticulationAt == position) then
-                                    instrumentSettings.showArticulationAt = position
-                                end
-                                setToolTipFunc(position == "Original position"
-                                    and "Where the note is written. A negative delay is the attack, so the note is only really heard once it reaches that position."
-                                    or "The moment the note leaves the script. An articulation asking for less delay than the track carries is held back, so its text would change before the note is heard.")
-                                if i < #displayPositions then reaper.ImGui_SameLine(ctx) end
-                            end
-
-                            -- Hidden for now: the full negative delay is always used. Left
-                            -- here commented so it can come back, and the generator writes
-                            -- its slider out commented too, so no slider is renumbered.
-                            --[[
-                            reaper.ImGui_NewLine(ctx)
-                            reaper.ImGui_TextColored(ctx, 0x777777FF, "Negative delay when start playing too close to note with delay")
-                            if instrumentSettings.onlyDelayPrePlayAmount == nil then instrumentSettings.onlyDelayPrePlayAmount = "Off" end 
-                            local selectionTypes = {"Full negative delay", "Use playstart to note, amount", "Do not delay"}
-                            for i, s in ipairs(selectionTypes) do
-                                if reaper.ImGui_RadioButton(ctx, s, instrumentSettings.onlyDelayPrePlayAmount== s) then
-                                    instrumentSettings.onlyDelayPrePlayAmount = s
-                                end
-                                setToolTipFunc("If your articulation is using Negative Delay, and you play closer to the note than the negative delay, choose what amount should delay.\nThis option is only relevant if you script contains Delay. This also affects rendering if there's no 'pre-roll' before notes with negative delay")
-                                if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end                                
-                            end
-                            ]]
-                            
-                            
-                            reaper.ImGui_NewLine(ctx)
-                            
-                            
-                            
-                            reaper.ImGui_TextColored(ctx, 0x777777FF, 'Realtime / Articulation triggers')
-                            
-                            local alreadyHaveChannel
-                            local alreadyHaveVelocity
-                            if instrumentSettings.realtimeTrigger then 
-                                for i, c in ipairs(instrumentSettings.realtimeTrigger) do
-                                    if c[1] == "Channel" then
-                                        alreadyHaveChannel = true
-                                    elseif c[1] == "Velocity" then
-                                        alreadyHaveVelocity = true
-                                    end
-                                end
-                            end
-                            
-                            buttonsData = {{
-                            name = "Controller", triggerName = "CC realtime", command = "realtime.controller", buttonType = "popup",
-                            tip = "Send a CC switch on realtime / articulation playing"
-                            },{
-                            name = "Note", triggerName = "Note realtime", command = "realtime.note", buttonType = "multi",
-                            tip = "Send a note keyswitch on realtime / articulation playing"
-                            },{
-                            name = "Velocity", command = "realtime.velocity", triggerName = "Velocity realtime", buttonType = "multi",
-                            tip = "Make notes a specific velocity on realtime / articulation playing", disabled = alreadyHaveVelocity,
-                            },{
-                            name = "Channel", command = "realtime.channel", triggerName = "Channel realtime", buttonType = "multi",
-                            tip = "Set global channel on realtime / articulation playing", disabled = alreadyHaveChannel,
-                            }}
-                            
-                            for _, data in ipairs(buttonsData) do
-                                createMappingButton(data) 
-                                tipTable[data.triggerName] = data.tip
-                            end
-                            
-                            if not instrumentSettings.realtimeTrigger then instrumentSettings.realtimeTrigger = {} end
-                            
-                            local rowAmount = #instrumentSettings.realtimeTrigger + 1
-                            
-                            
-                            --if reaper.ImGui_BeginChild(ctx, "tablechild", 400, 30 * rowAmount) then
-                                tableFlags = --reaper.ImGui_TableFlags_ScrollY() |
-                                                --reaper.ImGui_TableFlags_ScrollX() |
-                                                reaper.ImGui_TableFlags_NoHostExtendX() |
-                                                reaper.ImGui_TableFlags_RowBg() |
-                                                reaper.ImGui_TableFlags_Borders()
-                                if reaper.ImGui_BeginTable(ctx, 'table2', 4, tableFlags, 600) then --, tableWidth - 10, windowH - tableY - 40) then -- ,reaper.ImGui_GetTextLineHeightWithSpacing(ctx) * 20) then
-                                    reaper.ImGui_TableSetupScrollFreeze(ctx, 1, 1)
-                                    -- Display headers so we can inspect their interaction with borders.
-                                    -- (Headers are not the main purpose of this section of the demo, so we are not elaborating on them too much. See other sections for details)
-                                
-                                    reaper.ImGui_TableSetupColumn(ctx, "Type", reaper.ImGui_TableColumnFlags_WidthFixed(), 120)
-                                    reaper.ImGui_TableSetupColumn(ctx, "Number", reaper.ImGui_TableColumnFlags_WidthFixed(), 120)
-                                    reaper.ImGui_TableSetupColumn(ctx, "Realtime", reaper.ImGui_TableColumnFlags_WidthFixed(), 120)
-                                    reaper.ImGui_TableSetupColumn(ctx, "Articulation", reaper.ImGui_TableColumnFlags_WidthFixed(), 120)
-                                
-                                    reaper.ImGui_TableHeadersRow(ctx)
-                                    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_FrameBg(), 0)
-                                
-                                    -- reaper.ImGui_TableHeadersRow(ctx)
-                                    -- Instead of calling TableHeadersRow() we'll submit custom headers ourselves
-                                    --reaper.ImGui_TableNextRow(ctx, reaper.ImGui_TableRowFlags_Headers())
-                                
-                                    --for column = 1, 3 do
-                                    --    reaper.ImGui_TableSetColumnIndex(ctx, column - 1) 
-                                    --end
-                                    for n, t in ipairs(instrumentSettings.realtimeTrigger) do
-                                        reaper.ImGui_TableNextRow(ctx)
-                                        
-                                        reaper.ImGui_TableSetColumnIndex(ctx, 0)
-                                        if reaper.ImGui_Button(ctx, t[1] .. "##realtime" .. n .. ":0") then
-                                            table.remove(instrumentSettings.realtimeTrigger, n)
-                                        end
-                                        
-                                        
-                                        for i = 1, 3 do
-                                            local id = "##realtime" .. n .. ":" .. i
-                                            reaper.ImGui_TableSetColumnIndex(ctx, i)
-                                            reaper.ImGui_SetNextItemWidth(ctx, 112)
-                                            if (t[1] == "Channel" or t[1] == "Velocity") and i == 1 then
-                                            elseif t[1] == "Note" and i == 1 then
-                                            
-                                                if instrumentSettings.realtimeTrigger[n] and instrumentSettings.realtimeTrigger[n][i+1] then
-                                                    title = instrumentSettings.realtimeTrigger[n][i+1]
-                                                else
-                                                    title = ""
-                                                end  
-                                                
-                                                visualTitle = allNoteValuesMap[title] -- Only using sharps
-                                                 
-                                                parenteseTitle = ""
-                                                if not visualTitle then 
-                                                else
-                                                    parenteseTitle = "(" .. visualTitle .. ")"
-                                                end
-                                                
-                                                ret, stringInput = reaper.ImGui_InputText(ctx, "##" .. id, visualTitle, reaper.ImGui_InputTextFlags_AutoSelectAll() | reaper.ImGui_InputTextFlags_CharsUppercase() | reaper.ImGui_InputTextFlags_CallbackEdit(), filterFunction4Characters) -- ,reaper.ImGui_InputTextFlags_EnterReturnsTrue())
-                                                
-                                                --if column == focusedColumn and row == focusedRow then
-                                                    if ret and stringInput then  
-                                                        if stringInput ~= title then 
-                                                            if title and tonumber(stringInput) then
-                                                                local stringSize = reaper.ImGui_CalcTextSize(ctx, stringInput, 0,0)
-                                                                reaper.ImGui_SameLine(ctx, stringSize + 8)
-                                                                reaper.ImGui_TextColored(ctx,colorGrey, parenteseTitle)
-                                                            end
-                                                        
-                                                        end
-                                                    end
-                                                --end
-                                                
-                                                if ret then
-                                                    if tonumber(stringInput) ~= nil and
-                                                        allNoteValuesMap[tonumber(stringInput)] then
-                                                        startNote = tonumber(stringInput)
-                                                    elseif noteNameValues[stringInput] then
-                                                        startNote = tonumber(noteNameValues[stringInput])
-                                                    else
-                                                        startNote = nil
-                                                    end                                                   
-                                                    
-                                                    instrumentSettings.realtimeTrigger[n][i+1] = tonumber(startNote)                                                    
-                                                end
-                                            else
-                                                newInput, inputString = reaper.ImGui_InputText(ctx, id, t[ i + 1], reaper.ImGui_InputTextFlags_AutoSelectAll() | reaper.ImGui_InputTextFlags_CharsDecimal())
-                                                if newInput and (inputString == "" or (tonumber(inputString) >= 0 and (t[1] == "Channel" and tonumber(inputString) <= 16 or tonumber(inputString) <= 127))) then 
-                                                    instrumentSettings.realtimeTrigger[n][i + 1] = tonumber(inputString)
-                                                end
-                                            end
-                                        end
-                                        
-                                    end
-                                    
-                                    reaper.ImGui_PopStyleColor(ctx)
-                                    
-                                  reaper.ImGui_EndTable(ctx)
-                                end
-
-                                reaper.ImGui_NewLine(ctx)
-                                -- What a new articulation script starts with. "Instruments" was
-                                -- never what these are -- an instrument is the plugin the script
-                                -- plays -- and the word made the button look like it belonged to
-                                -- the instrument on the track.
-                                --
-                                -- Saved under the name the Creator reads back. It was written
-                                -- under "instrumentSettings" and read as "InstrumentSettings", so
-                                -- pressing this changed nothing a new script would see. What is
-                                -- saved is these settings only: the Sharing tab's vendor, product,
-                                -- patch and info belong to one script and are kept out of the
-                                -- default, which default_settings.notDefaulted says why.
-                                if reaper.ImGui_Button(ctx, "Save as default for new articulation scripts##scriptsettings") then
-                                    default_settings.saveSettings("InstrumentSettings", instrumentSettings)
-                                end
-                                setToolTipFunc("You can change what a new articulation script starts with, by clicking this button. The Sharing info - vendor, product, patch - is not included")
-                                --if reaper.ImGui_Button(ctx, "Clear realtime triggers") then
-                                --    instrumentSettings.realtimeTrigger = {}
-                                --end
-                            reaper.ImGui_EndChild(ctx)
-                        end
-                        
-                            
-                        reaper.ImGui_EndTabItem(ctx)
-                    else
-                        setToolTipFunc(key_commands.useText("tab.settings", "select tab"))
-                    end  
                     
                     
                     

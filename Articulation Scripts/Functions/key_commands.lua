@@ -146,11 +146,14 @@ local SECTIONS = {
     { name = "Window", scope = "global", commands = {
         { id = "window.close",      label = "Close the Creator",              keys = { "cmd+W" } },
         { id = "window.autoResize", label = "Auto resize the window to the table", keys = { "cmd+shift+R" } },
+        -- The tabs, numbered in the order they sit. Notation is a development tab nobody
+        -- else has, so it comes after the rest rather than pushing Sharing's number along
+        -- for a tab that is not there.
         { id = "tab.mappings",      label = "Mappings tab",                   keys = { "cmd+alt+1" } },
-        { id = "tab.settings",      label = "Settings tab",                   keys = { "cmd+alt+2" } },
-        { id = "tab.notation",      label = "Notation tab",                   keys = { "cmd+alt+3" } },
+        { id = "tab.settings",      label = "Instrument settings tab",        keys = { "cmd+alt+2" } },
+        { id = "tab.dynamicLayers", label = "Dynamic layers tab",             keys = { "cmd+alt+3" } },
         { id = "tab.sharing",       label = "Sharing tab",                    keys = { "cmd+alt+4" } },
-        { id = "tab.dynamicLayers", label = "Dynamic layers tab",             keys = { "cmd+alt+5" } },
+        { id = "tab.notation",      label = "Notation tab",                   keys = { "cmd+alt+5" } },
     } },
     { name = "Map", scope = "global", commands = {
         { id = "map.rename",            label = "Rename the map",             keys = { "cmd+R" } },
@@ -604,9 +607,11 @@ function M.frame(ctx, only)
     frameState.typed = typed
 end
 
--- Whether a command may answer this frame at all.
+-- Whether a command may answer this frame at all. Not while the window is recording a key
+-- or listening for one: the key is the window's then, and finding out what cmd+w does must
+-- not close the Creator.
 local function answering(id)
-    if M.recording or frameState.typed then return false end
+    if M.recording or M.listening or frameState.typed then return false end
     return not frameState.only or inScope(M.command(id), frameState.only)
 end
 
@@ -684,7 +689,10 @@ function M.allKeys()
 end
 
 function M.startRecording(id)
-    if M.command(id) then M.recording = { id = id } end
+    if M.command(id) then
+        M.listening = nil
+        M.recording = { id = id }
+    end
 end
 
 function M.cancelRecording()
@@ -708,6 +716,84 @@ function M.updateRecording(ctx)
             return
         end
     end
+end
+
+--------------------------------------------------------------------------------
+-- Listening for a key
+--------------------------------------------------------------------------------
+
+-- Which command a key is, found by pressing it: what REAPER's action list does with Find
+-- shortcut. Recording the other way round -- the key is looked up rather than given to a
+-- command, and every command that has it is lit up in the window. It goes on listening,
+-- key after key, until escape or the button stops it, so a keyboard can be gone through
+-- without a click between keys.
+--
+-- No command answers while it listens (see answering): finding out what cmd+w does must
+-- not close the Creator.
+M.listening = nil
+
+function M.startListening()
+    M.recording = nil
+    M.listening = {}
+end
+
+function M.stopListening()
+    M.listening = nil
+end
+
+-- Every command that has the key, in the order the window lists them, whatever their
+-- scope: a key can be the window's in one place and a dialog's in another, and both are
+-- what it does.
+function M.commandsWith(chord)
+    local found = {}
+    if not chord or not chord.k then return found end
+    for _, section in ipairs(M.sections()) do
+        for _, command in ipairs(section.commands) do
+            for _, c in ipairs(M.get(command.id)) do
+                -- Once a command, however many times it has the key: an imported file
+                -- can give it the same key twice.
+                if sameChord(c, chord) then
+                    found[#found + 1] = command
+                    break
+                end
+            end
+        end
+    end
+    return found
+end
+
+-- Every frame while listening: the key that went down, with whatever is held at that moment,
+-- and every command that has it. Escape stops it.
+function M.updateListening(ctx)
+    local listen = M.listening
+    if not listen then return end
+    if reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_Escape(), false) then
+        M.listening = nil
+        return
+    end
+    local pressed
+    for _, key in ipairs(M.allKeys()) do
+        if reaper.ImGui_IsKeyPressed(ctx, key.value, false) then
+            pressed = { m = modsNow(ctx), k = key.name }
+            break
+        end
+    end
+    if pressed then listen.chord = pressed end
+    -- Looked up every frame rather than once, so a key taken off a command, or given to
+    -- one, while it listens is shown as it is now.
+    listen.found = M.commandsWith(listen.chord)
+    -- Brought into view on the frame it is found, and then left wherever the list is
+    -- scrolled to.
+    if pressed then listen.scroll = #listen.found > 0 end
+end
+
+-- Whether a command is one the last key listened for belongs to.
+function M.found(id)
+    local listen = M.listening
+    for _, command in ipairs(listen and listen.found or {}) do
+        if command.id == id then return true end
+    end
+    return false
 end
 
 --------------------------------------------------------------------------------
@@ -828,6 +914,9 @@ end
 
 M.CONFLICT_COLOR = 0xE05050FF
 M.DIM_COLOR = 0x777777FF
+-- What listening found: the row of each command the key is, and what is said above the list.
+M.FOUND_COLOR = 0x6FA8FFFF
+M.FOUND_ROW_COLOR = 0x3D6FD666
 
 -- One command's keys: each a button that takes it off, then + to record another.
 local function keyButtons(ctx, command, tip)
@@ -860,6 +949,43 @@ local function keyButtons(ctx, command, tip)
     end
 end
 
+-- The bar above the list: the button that listens, and what the last key turned out to be.
+local function listenBar(ctx, tip)
+    local listen = M.listening
+    if not listen then
+        if reaper.ImGui_Button(ctx, "Listen##keyCommandsListen") then M.startListening() end
+        if tip then
+            tip("Press a key to find the command it is, the way REAPER's action list finds a " ..
+                "shortcut.\nNo command answers while it listens. Escape stops it.")
+        end
+        return
+    end
+    -- A button of its own rather than Listen relabelled, so that a key pressed to be found
+    -- -- space, enter -- has no button under the keyboard's focus to press.
+    if reaper.ImGui_Button(ctx, "Stop listening##keyCommandsStopListening") then
+        M.stopListening()
+        return
+    end
+    if tip then tip("Escape stops it as well.") end
+    reaper.ImGui_SameLine(ctx)
+    if not listen.chord then
+        local blink = (reaper.time_precise() * 2) % 2 < 1
+        reaper.ImGui_TextColored(ctx, blink and 0xFFFFFFFF or M.DIM_COLOR,
+            "Press a key to find its command...")
+    elseif #listen.found == 0 then
+        reaper.ImGui_TextColored(ctx, M.DIM_COLOR, M.chordText(listen.chord) .. " is no command's key")
+    else
+        local names = {}
+        for _, command in ipairs(listen.found) do names[#names + 1] = command.label end
+        reaper.ImGui_TextColored(ctx, M.FOUND_COLOR,
+            M.chordText(listen.chord) .. ": " .. table.concat(names, ", "))
+    end
+end
+
+-- How tall the buttons under the list were when last drawn, for the list to stop above them.
+-- Guessed at two rows of buttons until they have been drawn once.
+local footerHeight
+
 -- The window. Returns whether it is still open.
 --
 --   opts.tip       the Creator's tooltip function
@@ -869,6 +995,7 @@ function M.drawWindow(ctx, opts)
     opts = opts or {}
     local tip = opts.tip
     M.updateRecording(ctx)
+    M.updateListening(ctx)
     reaper.ImGui_SetNextWindowSize(ctx, 640, 720, reaper.ImGui_Cond_FirstUseEver())
     local visible, open = reaper.ImGui_Begin(ctx, "Key commands##creatorKeyCommands", true)
     if visible then
@@ -876,26 +1003,46 @@ function M.drawWindow(ctx, opts)
         reaper.ImGui_TextDisabled(ctx, "Click a key to take it off, + to give a command another. " ..
             "A key another command has moves to the new one.")
         reaper.ImGui_TextDisabled(ctx, "The first key of a command is the one written beside its button.")
+        listenBar(ctx, tip)
 
-        for _, section in ipairs(M.sections()) do
-            if #section.commands > 0 then
-                reaper.ImGui_SeparatorText(ctx, section.name)
-                if reaper.ImGui_BeginTable(ctx, "keyCommands" .. section.name, 2) then
-                    reaper.ImGui_TableSetupColumn(ctx, "Command", reaper.ImGui_TableColumnFlags_WidthFixed(), 260)
-                    reaper.ImGui_TableSetupColumn(ctx, "Keys")
-                    for _, command in ipairs(section.commands) do
-                        reaper.ImGui_TableNextRow(ctx)
-                        reaper.ImGui_TableNextColumn(ctx)
-                        reaper.ImGui_AlignTextToFramePadding(ctx)
-                        reaper.ImGui_Text(ctx, command.label)
-                        reaper.ImGui_TableNextColumn(ctx)
-                        keyButtons(ctx, command, tip)
+        -- The list scrolls between the bar above it and the buttons below, so what a key was
+        -- found to be, and the way to stop listening, stay in sight while the list goes to
+        -- the command.
+        local below = footerHeight or reaper.ImGui_GetFrameHeightWithSpacing(ctx) * 2
+        if reaper.ImGui_BeginChild(ctx, "##keyCommandsList", 0, -below) then
+            for _, section in ipairs(M.sections()) do
+                if #section.commands > 0 then
+                    reaper.ImGui_SeparatorText(ctx, section.name)
+                    if reaper.ImGui_BeginTable(ctx, "keyCommands" .. section.name, 2) then
+                        reaper.ImGui_TableSetupColumn(ctx, "Command", reaper.ImGui_TableColumnFlags_WidthFixed(), 260)
+                        reaper.ImGui_TableSetupColumn(ctx, "Keys")
+                        for _, command in ipairs(section.commands) do
+                            reaper.ImGui_TableNextRow(ctx)
+                            if M.found(command.id) then
+                                -- Marked the way REAPER's list marks what it found, and the
+                                -- first of them brought to the middle of the list.
+                                reaper.ImGui_TableSetBgColor(ctx, reaper.ImGui_TableBgTarget_RowBg1(),
+                                    M.FOUND_ROW_COLOR)
+                                local listen = M.listening
+                                if listen.scroll then
+                                    reaper.ImGui_SetScrollHereY(ctx, 0.5)
+                                    listen.scroll = false
+                                end
+                            end
+                            reaper.ImGui_TableNextColumn(ctx)
+                            reaper.ImGui_AlignTextToFramePadding(ctx)
+                            reaper.ImGui_Text(ctx, command.label)
+                            reaper.ImGui_TableNextColumn(ctx)
+                            keyButtons(ctx, command, tip)
+                        end
+                        reaper.ImGui_EndTable(ctx)
                     end
-                    reaper.ImGui_EndTable(ctx)
                 end
             end
+            reaper.ImGui_EndChild(ctx)
         end
 
+        local footerTop = reaper.ImGui_GetCursorPosY(ctx)
         reaper.ImGui_Separator(ctx)
         if reaper.ImGui_Button(ctx, "Reset all to defaults##keyCommandsReset") then
             M.cancelRecording()
@@ -910,10 +1057,14 @@ function M.drawWindow(ctx, opts)
         if reaper.ImGui_Button(ctx, "Import...##keyCommandsImport") then importFromFile() end
         if tip then tip("Reads the keys back from an exported file. Every command it names gets its keys from it.") end
         if windowSaid then reaper.ImGui_TextDisabled(ctx, windowSaid) end
+        footerHeight = reaper.ImGui_GetCursorPosY(ctx) - footerTop
         if opts.font then reaper.ImGui_PopFont(ctx) end
         reaper.ImGui_End(ctx)
     end
-    if not open then M.cancelRecording() end
+    if not open then
+        M.cancelRecording()
+        M.stopListening()
+    end
     return open
 end
 
