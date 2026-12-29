@@ -1319,6 +1319,9 @@ local function loop()
             if not reaper.ImGui_ValidatePtr(keepTypedSearch, 'ImGui_Function*') then
                 keepTypedSearch = reaper.ImGui_CreateFunctionFromEEL(
                     "InputTextCallback_ClearSelection();")
+                -- Left unattached it would be destroyed after the first frame without
+                -- typing, and made again at the next key.
+                reaper.ImGui_Attach(ctx, keepTypedSearch)
             end
             searchCallback = keepTypedSearch
         end

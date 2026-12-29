@@ -4805,6 +4805,12 @@ local function loop()
                     );
                 ]])
                 reaper.ImGui_Function_SetValue_String(filterFunction3Characters, '#allowed', reaper.ImGui_InputTextFlags_CallbackEdit())
+                -- Kept for as long as the window is. A function left unattached is destroyed
+                -- after any frame no cell used it -- no map open, the rows that use it
+                -- scrolled away, every velocity cell taking a toggle -- and this made a new
+                -- one every such frame, until ReaImGui stopped the script with "excessive
+                -- creation of short-lived resources". The same goes for each one below.
+                reaper.ImGui_Attach(ctx, filterFunction3Characters)
             end
 
             -- The same cell, on a layer that holds a single articulation.
@@ -4846,6 +4852,7 @@ local function loop()
                     );
                 ]])
                 reaper.ImGui_Function_SetValue_String(filterFunction3CharactersOrToggle, '#allowed', reaper.ImGui_InputTextFlags_CallbackEdit())
+                reaper.ImGui_Attach(ctx, filterFunction3CharactersOrToggle)
             end
 
             -- NOW WE ARE ABLE TO LOOK THROUGH AND ENSURE IT's only one character. It would be great to be able to match it to a string specifically
@@ -4982,6 +4989,7 @@ len > 0 ? (
 );
                 ]])
                 reaper.ImGui_Function_SetValue_String(filterFunction4Characters, '#allowed', reaper.ImGui_InputTextFlags_CallbackEdit())
+                reaper.ImGui_Attach(ctx, filterFunction4Characters)
             end
         end
         
@@ -5819,6 +5827,7 @@ len > 0 ? (
                                     
                                 ]])
                                 reaper.ImGui_Function_SetValue_String(filterFunctionSingleCharacter, '#allowed', reaper.ImGui_InputTextFlags_CallbackEdit())
+                                reaper.ImGui_Attach(ctx, filterFunctionSingleCharacter)
                             end
                             
                             
@@ -8136,6 +8145,7 @@ end
                                     if not reaper.ImGui_ValidatePtr(iconKeepTyped, "ImGui_Function*") then
                                         iconKeepTyped = reaper.ImGui_CreateFunctionFromEEL(
                                             "InputTextCallback_ClearSelection();")
+                                        reaper.ImGui_Attach(ctx, iconKeepTyped)
                                     end
                                     searchCallback = iconKeepTyped
                                 end
@@ -8972,6 +8982,7 @@ end
                                     if not reaper.ImGui_ValidatePtr(iconKeepTyped, "ImGui_Function*") then
                                         iconKeepTyped = reaper.ImGui_CreateFunctionFromEEL(
                                             "InputTextCallback_ClearSelection();")
+                                        reaper.ImGui_Attach(ctx, iconKeepTyped)
                                     end
                                     searchCallback = iconKeepTyped
                                 end
