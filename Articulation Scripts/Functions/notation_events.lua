@@ -190,11 +190,18 @@ end
 
 -- Converting between the score's notation and this package's own articulation text.
 --
--- Loaded through pcall because notation_convert and the grid it reads are not shipped yet:
--- where they are missing the submenu is simply the one entry it always had, rather than a
--- script that will not start. The same way export.lua asks for the grid.
+-- Loaded through pcall, so a package missing notation_convert or the grid it reads goes
+-- without the Notation submenu rather than with a script that will not start. The same way
+-- export.lua asks for the grid.
 local okConvert, notation_convert = pcall(require, "notation_convert")
 if not okConvert then notation_convert = nil end
+
+-- Articulation text to notation and back go by the Notation grid, which is filled in on the
+-- Creator's Notation tab, and the Creator shows that tab only on a development machine.
+-- Anywhere else there is no tab to fill the grid in, so the two are offered only where the
+-- tab is. A development machine is told the way the Creator tells it: by where the scripts
+-- are.
+local onDevMachine = (debug.getinfo(1, "S").source or ""):match("jesperankarfeldt") ~= nil
 
 -- Asked for a layer's name. The server has this as a global too, but a module that stands
 -- on a global stops working the moment anything else loads it.
@@ -372,40 +379,42 @@ local function notationConverting(midi_editor)
     -- closes its popup by default, so without the flag the answer was written to a menu
     -- that had already gone -- the person saw a menu shut and nothing else, whether it
     -- had converted fifty notes or found nothing to work on.
-    if reaper.ImGui_Selectable(ctx, "Articulation text to notation", false,
-            reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
-        convert("toNotation")
-    end
-    setToolTipFunc("Reads each note's articulation name and marks the score with whatever\n" ..
-        "the Notation grid says would ask for it -- a staccato, a marcato, a pizz.\n" ..
-        "on the staff.\n\n" ..
-        "The name comes off as it is read, the same way the markings do going the\n" ..
-        "other way. A note that says marcato and is also named Long / Marcato says\n" ..
-        "it twice.\n\n" ..
-        "Every note it touches comes out with a staff and a stem, read or not --\n" ..
-        "what REAPER engraves itself, and what a MusicXML export carries on every\n" ..
-        "note. A note holding only those has said nothing, which is the Default row.\n\n" ..
-        "Legato passages get their slurs: a marking of its own is written even\n" ..
-        "where the Default row already says the same thing.\n\n" ..
-        "Selected notes where there are any, every note in the take where there\n" ..
-        "are none. Selected items first, then the open editor's take, then the\n" ..
-        "take being focused -- an item opened inline needs no editor.")
+    if onDevMachine then
+        if reaper.ImGui_Selectable(ctx, "Articulation text to notation", false,
+                reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
+            convert("toNotation")
+        end
+        setToolTipFunc("Reads each note's articulation name and marks the score with whatever\n" ..
+            "the Notation grid says would ask for it -- a staccato, a marcato, a pizz.\n" ..
+            "on the staff.\n\n" ..
+            "The name comes off as it is read, the same way the markings do going the\n" ..
+            "other way. A note that says marcato and is also named Long / Marcato says\n" ..
+            "it twice.\n\n" ..
+            "Every note it touches comes out with a staff and a stem, read or not --\n" ..
+            "what REAPER engraves itself, and what a MusicXML export carries on every\n" ..
+            "note. A note holding only those has said nothing, which is the Default row.\n\n" ..
+            "Legato passages get their slurs: a marking of its own is written even\n" ..
+            "where the Default row already says the same thing.\n\n" ..
+            "Selected notes where there are any, every note in the take where there\n" ..
+            "are none. Selected items first, then the open editor's take, then the\n" ..
+            "take being focused -- an item opened inline needs no editor.")
 
-    if reaper.ImGui_Selectable(ctx, "Notation to articulation text", false,
-            reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
-        convert("toText")
+        if reaper.ImGui_Selectable(ctx, "Notation to articulation text", false,
+                reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
+            convert("toText")
+        end
+        setToolTipFunc("Reads the markings on each note -- and whatever staff state is standing\n" ..
+            "over it -- and writes the articulation name the Notation grid resolves\n" ..
+            "them to, exactly as the generated script would.\n\n" ..
+            "A layer no marking names keeps what its slider is on, which is what\n" ..
+            "makes the grid additive.\n\n" ..
+            "The markings come off as they are read: what they said is in the name\n" ..
+            "now, and a note carrying both says it twice.\n\n" ..
+            "The engraving comes off with them -- staff, stem, beam, notehead, voice.\n" ..
+            "The generated script reads these events as articulation text, so a stem\n" ..
+            "sitting in one is read as something the score said. This is the direction\n" ..
+            "that ends at the sampler; the other one writes the part.")
     end
-    setToolTipFunc("Reads the markings on each note -- and whatever staff state is standing\n" ..
-        "over it -- and writes the articulation name the Notation grid resolves\n" ..
-        "them to, exactly as the generated script would.\n\n" ..
-        "A layer no marking names keeps what its slider is on, which is what\n" ..
-        "makes the grid additive.\n\n" ..
-        "The markings come off as they are read: what they said is in the name\n" ..
-        "now, and a note carrying both says it twice.\n\n" ..
-        "The engraving comes off with them -- staff, stem, beam, notehead, voice.\n" ..
-        "The generated script reads these events as articulation text, so a stem\n" ..
-        "sitting in one is read as something the score said. This is the direction\n" ..
-        "that ends at the sampler; the other one writes the part.")
 
     if reaper.ImGui_Selectable(ctx, "Strip all articulation text", false,
             reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
