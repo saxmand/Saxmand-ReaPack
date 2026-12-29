@@ -2961,6 +2961,10 @@ local DELAY_BANDS = { 0xCC88FFAA, 0x88FFCCAA, 0xFFDD66AA, 0xFF7799AA, 0x77AAFFAA
 local DELAY_SENT, DELAY_PASSED = 0x777777FF, 0xEEEEEEFF
 local DELAY_ANSWER, DELAY_RAW, DELAY_WRONG = 0x66FF66FF, 0xCC88FF88, 0xFF6666FF
 local DELAY_PLAYHEAD = 0xFFDD33FF
+-- The accent ReaFXtive marks a place to drag with: the graph's foot, and the list the keys walk.
+local DELAY_ACCENT = 0x50AAFFFF
+-- How short the graph can be dragged, and how tall it starts out.
+local DELAY_GRAPH_LEAST, DELAY_GRAPH_START = 80, 260
 -- The line across the graph's middle: above it a click plays, below it a click sets the point.
 local DELAY_HALF = 0xFFFFFF30
 
@@ -3040,27 +3044,87 @@ end
 -- One curve, a point a pixel at most. A run can be twelve thousand buckets long and ten
 -- pitch bands wide, and a line a bucket would be that many calls every frame the window is
 -- up, for no more than the width can show. Each point is the loudest bucket under it, so a
--- sound narrower than a pixel still shows. `top` is drawn at `fill` of the height.
-local function drawDelayCurve(draw, curve, x, y, width, height, longest, top, fill, colour)
+-- sound narrower than a pixel still shows. `top` is drawn at `fill` of the height. `skip`
+-- buckets at the start are before the graph's left edge, and are not drawn.
+local function drawDelayCurve(draw, curve, x, y, width, height, longest, top, fill, colour, skip)
+    skip = math.max(0, math.floor(skip or 0))
     local count = #curve
     local step = math.max(1, longest / math.max(1, math.floor(width)))
     local lastX, lastY
     local column = 0
     while true do
-        local from = math.floor(column * step) + 1
+        local from = skip + math.floor(column * step) + 1
         if from > count then break end
-        local to = math.min(count, math.floor((column + 1) * step))
+        local to = math.min(count, skip + math.floor((column + 1) * step))
         local most = 0
         for b = from, to do
             local value = curve[b] or 0
             if value > most then most = value end
         end
-        local px = x + width * ((from - 1) / longest)
+        local px = x + width * ((from - 1 - skip) / longest)
         local py = y + height - height * fill * math.min(1, most / top)
         if lastX then reaper.ImGui_DrawList_AddLine(draw, lastX, lastY, px, py, colour) end
         lastX, lastY = px, py
         column = column + 1
     end
+end
+
+-- Where a run's graph starts, in milliseconds from the start of its recording: where its first
+-- measured note reached the instrument, which is what every answer is timed from. What was
+-- before it -- the silence before an attack, a repeat's first strike, a phrase's first note --
+-- is left off, and a time on the graph is a time after the note.
+local function delayRunOrigin(rec)
+    local last = rec and rec.passes and rec.passes[#rec.passes]
+    if not last then return 0 end
+    local marks = delay_measure.marksOf(last)
+    local mark = marks[(rec.measured and rec.measured[1]) or 1]
+    if not (mark and mark >= 0) then return 0 end
+    return mark * delayRunMs(rec)
+end
+
+-- Which row a group's notes are sent by, by its kind: the group's own where it has a row of its
+-- own, and otherwise the kind of the row that takes them -- a repeat, where first notes and
+-- repeats share a row, goes with the first notes. Then whose answers that row is sent with, as
+-- lanesFor says it: that kind's, or where a lane's kind has none, the first notes'. A row
+-- measured as it is laid out is sent with its own kind's, answered or not.
+local function delaySentBy(group)
+    local entry = delayMeasureLanes and delayMeasureLanes[group.row]
+    local rec = group.records[1]
+    local position = entry and entry.original.Position or (rec and rec.position) or ""
+    local kind = delay_measure.ownRow(entry and entry.split, position, group.kind) and group.kind
+        or delay_measure.kindsFor(position)[1]
+    if not entry then return kind, kind end
+    local answered = #delay_measure.answersByVelocity(delayMeasureRecords, group.row, kind) > 0
+    return kind, answered and kind or delay_measure.kind.first
+end
+
+-- The delay a run of a group is sent with: the one set by hand for the row it is sent by, or
+-- what that row's runs answered -- its band of velocities, where it is split on velocity, or
+-- else all of them. With whether it was set by hand, the lane's key as lanesFor names it, the
+-- velocities the lane takes, and the kind whose answers it is -- `from`, as lanesFor has it,
+-- which a delay set by hand for it is kept under.
+local function delayLaneDelayFor(group, rec)
+    local entry = delayMeasureLanes and delayMeasureLanes[group.row]
+    local kind, from = delaySentBy(group)
+    local key, band = "all", nil
+    if entry then
+        key, band = delay_measure.laneOf(entry.split, entry.original.Position, kind,
+            entry.low, entry.high, rec and rec.velocity)
+    end
+    local hand = delayByHandOf(group.row, from, key)
+    if hand then return hand, true, key, band, from end
+    local answers = delay_measure.answersByVelocity(delayMeasureRecords, group.row, from)
+    if band and key ~= "all" then
+        return delay_measure.bandDelay(answers, band), false, key, band, from
+    end
+    if from == group.kind then return (delayGroupAverage(group)), false, key, band, from end
+    return delay_measure.allOf(answers), false, key, band, from
+end
+
+-- Where a run is cut by the delay it is sent with, in seconds from the start of its recording:
+-- the delay after where its note reached the instrument.
+local function delayRunCut(group, rec)
+    return (delayRunOrigin(rec) + ((delayLaneDelayFor(group, rec)) or 0)) / 1000
 end
 
 -- Which of a run's answers a moment on its graph belongs to: the note measured whose stretch
@@ -3084,29 +3148,54 @@ local function delayAnswerAt(rec, bucket)
     return found
 end
 
--- An articulation's runs on one time line, the first note going out at the left edge, and
--- on one scale, so a softer run shows softer. Run `chosen` is the one picked: drawn over the
--- others and brightest, with its notes, its pitches, and the average after each of its
--- notes. What is playing, if it is one of these runs, is a line moving along them:
+-- Where the note playing at `at` milliseconds into a run's recording reached the instrument,
+-- in milliseconds: the last of the notes it measured to have reached it by then, or its first
+-- before any has. What a time on the graph is said from.
+local function delayNoteBefore(rec, at)
+    local last = rec and rec.passes and rec.passes[#rec.passes]
+    if not last then return 0 end
+    local marks, ms, best = delay_measure.marksOf(last), delayRunMs(rec), nil
+    for _, note in ipairs(rec.measured or { 1 }) do
+        local mark = marks[note]
+        if mark and mark >= 0 and mark * ms <= at and (not best or mark * ms > best) then best = mark * ms end
+    end
+    return best or delayRunOrigin(rec)
+end
+
+-- What the modifier that sets the delay itself on the graph is called where this runs.
+local function delayCommandKeyName()
+    local os = reaper.GetOS and tostring(reaper.GetOS()) or ""
+    return (os:match("^OSX") or os:match("^macOS")) and "cmd" or "ctrl"
+end
+
+-- An articulation's runs on one time line, each from where its first measured note reached the
+-- instrument -- the left edge, so a time on the graph is a time after the note -- and on one
+-- scale, so a softer run shows softer. Run `chosen` is the one picked: drawn over the others
+-- and brightest, with its notes, its pitches, and after each of its notes the delay its lane
+-- is sent with. What is playing, if it is one of these runs, is a line moving along them:
 -- `playingPath` and `playingAt` as delay_measure.clipPlaying says them.
 --
 -- A click in the top half plays the picked run from there. One in the bottom half puts the
 -- picked run's point there by hand, for the note whose stretch it is in, and the group's
--- average and the delays the measurement wrote follow; a right-click there takes it away.
+-- average and the delays the measurement wrote follow; a right-click there takes it away. With
+-- cmd held -- ctrl on Windows -- the bottom half sets the delay itself, the line every run of
+-- the lane is cut at, in place of the average; a right-click gives it back to the average.
 local function drawDelayGroupGraph(group, chosen, width, height, playingPath, playingAt)
     local draw = reaper.ImGui_GetWindowDrawList(ctx)
     local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
     local clicked = reaper.ImGui_InvisibleButton(ctx, "##delayRecordGraph", width, height)
     local rightClicked = reaper.ImGui_IsItemClicked(ctx, reaper.ImGui_MouseButton_Right())
     local hovered = reaper.ImGui_IsItemHovered(ctx)
+    local byCommand = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Mod_Ctrl()) == true
     reaper.ImGui_DrawList_AddRectFilled(draw, x, y, x + width, y + height, DELAY_BACK)
     reaper.ImGui_DrawList_AddRect(draw, x, y, x + width, y + height, DELAY_EDGE)
 
-    -- One time line for them all, in milliseconds, and one scale.
-    local span, loudest = 0, 0
-    for _, rec in ipairs(group.records) do
+    -- One time line for them all, in milliseconds from each run's own note, and one scale.
+    local origins, span, loudest = {}, 0, 0
+    for r, rec in ipairs(group.records) do
+        origins[r] = delayRunOrigin(rec)
         for _, pass in ipairs(rec.passes or {}) do
-            span = math.max(span, #(pass.curve or {}) * delayRunMs(rec))
+            span = math.max(span, #(pass.curve or {}) * delayRunMs(rec) - origins[r])
             loudest = math.max(loudest, pass.peak or 0)
         end
     end
@@ -3122,28 +3211,46 @@ local function drawDelayGroupGraph(group, chosen, width, height, playingPath, pl
     local middle = y + height * 0.5
     local pickedLast = picked and picked.passes and picked.passes[#picked.passes]
     local pickedMs = picked and delayRunMs(picked) or 1
+    local origin = origins[chosen] or 0
 
-    -- Where the mouse is, in milliseconds from the first note going out, and which half.
+    -- Where the mouse is, in milliseconds from the picked run's note and from the start of its
+    -- recording, and which half.
     local mx, my = reaper.ImGui_GetMousePos(ctx)
     local t = math.max(0, (mx - x) / width * span)
+    local at = t + origin
     local onTop = my < middle
-    local playingPass, playingRec
-    for _, rec in ipairs(group.records) do
+    local playingPass, playingRec, playingRun
+    for r, rec in ipairs(group.records) do
         for _, pass in ipairs(rec.passes or {}) do
-            if playingPath and pass.clip == playingPath then playingPass, playingRec = pass, rec end
+            if playingPath and pass.clip == playingPath then playingPass, playingRec, playingRun = pass, rec, r end
         end
     end
+    -- The delay the picked run's lane is sent with: set by hand, or the average -- another
+    -- kind's, where its notes go to that kind's row.
+    local laneMs, laneByHand, laneKey, _, laneFrom = delayLaneDelayFor(group, picked)
+
     if clicked and onTop and pickedLast then
         -- The picked run from where the click landed: the pass of it that is playing -- a
         -- repeat's note alone -- or else the last, whose notes are the ones marked. A clip
-        -- starts with the first note, as the curves do.
+        -- starts with the first note, before the graph does.
         local pass = (playingRec == picked and playingPass) or pickedLast
-        delay_measure.playClip(pass.clip, t / 1000)
+        delayMeasurePlayback = nil
+        delay_measure.playClip(pass.clip, at / 1000)
     elseif (clicked or rightClicked) and not onTop and pickedLast then
-        local a = delayAnswerAt(picked, t / pickedMs)
-        if a then
-            delay_measure.setAnswer(picked, a.note, clicked and (t - a.mark * pickedMs) or nil)
-            rereadDelayMeasurement(true)
+        if byCommand then
+            -- The delay itself, from the note playing where it was clicked: for the row the
+            -- picked run's notes are sent by, which is the delay they are heard with.
+            local kinds = delayMeasureByHand[group.row] or {}
+            delayMeasureByHand[group.row] = kinds
+            kinds[laneFrom] = kinds[laneFrom] or {}
+            kinds[laneFrom][laneKey] = clicked and math.max(0, at - delayNoteBefore(picked, at)) or nil
+            rereadDelayMeasurement(true, { row = group.row, kind = laneFrom, key = laneKey })
+        else
+            local a = delayAnswerAt(picked, at / pickedMs)
+            if a then
+                delay_measure.setAnswer(picked, a.note, clicked and (at - a.mark * pickedMs) or nil)
+                rereadDelayMeasurement(true)
+            end
         end
     end
 
@@ -3155,12 +3262,12 @@ local function drawDelayGroupGraph(group, chosen, width, height, playingPath, pl
             onTop and middle or (y + height), 0xFFFFFF08)
     end
 
-    -- A line every hundred milliseconds, a stronger one every second; and one across the
-    -- middle, where playing gives way to setting the point.
-    for at = 0, span, 100 do
-        local gx = across(at)
+    -- A line every hundred milliseconds after the note, a stronger one every second; and one
+    -- across the middle, where playing gives way to setting the point.
+    for line = 0, span, 100 do
+        local gx = across(line)
         reaper.ImGui_DrawList_AddLine(draw, gx, y, gx, y + height,
-            (at % 1000 == 0) and DELAY_EDGE or DELAY_GRID)
+            (line % 1000 == 0) and DELAY_EDGE or DELAY_GRID)
     end
     reaper.ImGui_DrawList_AddLine(draw, x, middle, x + width, middle, DELAY_HALF)
 
@@ -3175,12 +3282,18 @@ local function drawDelayGroupGraph(group, chosen, width, height, playingPath, pl
     end
     if pitches < 2 then pitchColour = {} end
 
+    -- A curve that starts `start` milliseconds into the picked run's recording, from its note.
+    local function fromNote(curve, start, top, fill, colour)
+        local onGraph = start - origin
+        drawDelayCurve(draw, curve, across(math.max(0, onGraph)), y, width, height, span / pickedMs,
+            top, fill, colour, onGraph < 0 and (-onGraph / pickedMs) or 0)
+    end
+
     -- A phrase's moves as they were read: each note's harmonics over the stretch its move was
     -- read in, the two of a move on one scale, since what is read is the sound moving from
     -- one to the other. Where there was no sound to read them in, its pitch bands, each on
     -- its own scale: what is compared is when each comes up and dies away.
     if pickedLast then
-        local longest = span / pickedMs
         local heardAny = false
         for j, heard in pairs(pickedLast.partials or {}) do
             local before, here = pickedLast.notes and pickedLast.notes[j - 1], pickedLast.notes and pickedLast.notes[j]
@@ -3190,11 +3303,9 @@ local function drawDelayGroupGraph(group, chosen, width, height, playingPath, pl
             end
             if most > 0 and before and here then
                 heardAny = true
-                local from = across((heard.first or 0) * pickedMs)
-                drawDelayCurve(draw, heard.from or {}, from, y, width, height, longest, most, 0.9,
-                    pitchColour[before.pitch] or DELAY_SENT)
-                drawDelayCurve(draw, heard.to or {}, from, y, width, height, longest, most, 0.9,
-                    pitchColour[here.pitch] or DELAY_PASSED)
+                local start = (heard.first or 0) * pickedMs
+                fromNote(heard.from or {}, start, most, 0.9, pitchColour[before.pitch] or DELAY_SENT)
+                fromNote(heard.to or {}, start, most, 0.9, pitchColour[here.pitch] or DELAY_PASSED)
             end
         end
         if not heardAny then
@@ -3202,8 +3313,7 @@ local function drawDelayGroupGraph(group, chosen, width, height, playingPath, pl
                 local most = 0
                 for n = 1, #band do if (band[n] or 0) > most then most = band[n] end end
                 if most > 0 then
-                    drawDelayCurve(draw, band, x, y, width, height, longest, most, 0.9,
-                        DELAY_BANDS[(b - 1) % #DELAY_BANDS + 1])
+                    fromNote(band, 0, most, 0.9, DELAY_BANDS[(b - 1) % #DELAY_BANDS + 1])
                 end
             end
         end
@@ -3214,11 +3324,12 @@ local function drawDelayGroupGraph(group, chosen, width, height, playingPath, pl
     local function levels(r, rec, bright)
         local colour = delayRunColour(r)
         local passes = rec.passes or {}
+        local recMs = delayRunMs(rec)
         for which, pass in ipairs(passes) do
             local alpha = bright and 0xFF or 0x70
             if which < #passes then alpha = bright and 0x90 or 0x40 end
-            drawDelayCurve(draw, pass.curve or {}, x, y, width, height, span / delayRunMs(rec),
-                loudest, 1, delayFaded(colour, alpha))
+            drawDelayCurve(draw, pass.curve or {}, x, y, width, height, span / recMs,
+                loudest, 1, delayFaded(colour, alpha), origins[r] / recMs)
         end
     end
     for r, rec in ipairs(group.records) do
@@ -3227,21 +3338,22 @@ local function drawDelayGroupGraph(group, chosen, width, height, playingPath, pl
     if picked then levels(chosen, picked, true) end
 
     -- The picked run's notes: grey where each went into the articulation script, white where
-    -- it came out to the instrument, which is where its answer is timed from.
+    -- it came out to the instrument, which is where its answer is timed from. The ones before
+    -- the graph starts are not on it.
     for i, note in ipairs(pickedLast and pickedLast.notes or {}) do
         local sent = pickedLast.sentAt and pickedLast.sentAt[i]
         local passed = pickedLast.passedAt and pickedLast.passedAt[i]
-        if sent and sent >= 0 then
-            local sx = across(sent * pickedMs)
+        if sent and sent >= 0 and sent * pickedMs >= origin then
+            local sx = across(sent * pickedMs - origin)
             reaper.ImGui_DrawList_AddLine(draw, sx, y, sx, y + height, DELAY_SENT)
         end
-        if passed and passed >= 0 then
-            local px = across(passed * pickedMs)
+        if passed and passed >= 0 and passed * pickedMs >= origin then
+            local px = across(passed * pickedMs - origin)
             reaper.ImGui_DrawList_AddLine(draw, px, y, px, y + height, DELAY_PASSED)
         end
         local mark = (passed and passed >= 0) and passed or sent
-        if mark and mark >= 0 and note.pitch then
-            reaper.ImGui_DrawList_AddText(draw, across(mark * pickedMs) + 3, y + 2,
+        if mark and mark >= 0 and mark * pickedMs >= origin and note.pitch then
+            reaper.ImGui_DrawList_AddText(draw, across(mark * pickedMs - origin) + 3, y + 2,
                 pitchColour[note.pitch] or DELAY_PASSED, delay_measure.noteName(note.pitch))
         end
     end
@@ -3255,11 +3367,11 @@ local function drawDelayGroupGraph(group, chosen, width, height, playingPath, pl
         local recMs = delayRunMs(rec)
         for _, a in ipairs(rec.answers or {}) do
             if a.ms and a.mark then
-                local ax = across(a.mark * recMs + a.ms)
+                local ax = across(a.mark * recMs + a.ms - origins[r])
                 if bright then
                     local raw = (a.byHand and a.read) or ((a.lag and a.lag > 0) and (a.ms + a.lag)) or nil
                     if raw then
-                        local rx = across(a.mark * recMs + raw)
+                        local rx = across(a.mark * recMs + raw - origins[r])
                         reaper.ImGui_DrawList_AddLine(draw, rx, y, rx, y + height,
                             a.byHand and delayFaded(colour, 0x60) or DELAY_RAW)
                     end
@@ -3277,45 +3389,51 @@ local function drawDelayGroupGraph(group, chosen, width, height, playingPath, pl
     end
     if picked then answers(chosen, picked, true) end
 
-    -- The average of every run's answer, green -- what the Delay column is given -- after each
-    -- note the picked run measured, to be seen against what each run read there.
-    local average = delayGroupAverage(group)
+    -- The delay the picked run's lane is sent with, green -- what the Delay column is given,
+    -- where every run of the lane is cut -- after each note the picked run measured, to be seen
+    -- against what each run read there.
     local labelled = false
-    for _, a in ipairs(average and picked and picked.answers or {}) do
-        if a.mark then
-            local gx = across(a.mark * pickedMs + average)
-            reaper.ImGui_DrawList_AddLine(draw, gx, y, gx, y + height, delayFaded(DELAY_ANSWER, 0xAA))
-            if not labelled then
-                reaper.ImGui_DrawList_AddText(draw, gx + 3, y + height - 34, DELAY_ANSWER,
-                    string.format("average %.0f ms", average))
-                labelled = true
-            end
+    local function laneLine(gx)
+        reaper.ImGui_DrawList_AddLine(draw, gx, y, gx, y + height, delayFaded(DELAY_ANSWER, 0xAA))
+        if not labelled then
+            reaper.ImGui_DrawList_AddText(draw, gx + 3, y + height - 34, DELAY_ANSWER,
+                string.format(laneByHand and "set by hand %.0f ms"
+                    or (laneFrom == group.kind and "average %.0f ms" or "sent with %.0f ms"), laneMs))
+            labelled = true
         end
     end
+    for _, a in ipairs(laneMs and picked and picked.answers or {}) do
+        if a.mark then laneLine(across(a.mark * pickedMs + laneMs - origin)) end
+    end
+    if laneMs and not labelled then laneLine(across(laneMs)) end
 
-    -- Where what is playing has got to, on the same time line: a second in is a second
-    -- after the first note went out.
+    -- Where what is playing has got to, on the same time line: from the note of the run it is.
     if playingPass and playingAt then
-        local px = across(playingAt * 1000)
+        local since = playingAt * 1000 - (origins[playingRun] or 0)
+        local px = across(since)
         reaper.ImGui_DrawList_AddLine(draw, px, y, px, y + height, DELAY_PLAYHEAD, 2)
-        reaper.ImGui_DrawList_AddText(draw, px + 4, y + 20, DELAY_PLAYHEAD,
-            string.format("%.0f ms", playingAt * 1000))
+        reaper.ImGui_DrawList_AddText(draw, px + 4, y + 20, DELAY_PLAYHEAD, string.format("%.0f ms", since))
     end
 
-    -- Where the mouse is, and what a click there would do.
+    -- Where the mouse is, how long after the note playing there, and what a click would do.
     if hovered then
         reaper.ImGui_DrawList_AddLine(draw, mx, y, mx, y + height, 0xFFFFFF44)
+        local command = delayCommandKeyName()
         local hint
         if not pickedLast then
             hint = nil
         elseif onTop then
             hint = "click: play from here"
+        elseif byCommand then
+            hint = "click: set the delay here" .. (laneByHand and ", right-click: back to the average" or "")
         else
-            local a = delayAnswerAt(picked, t / pickedMs)
-            hint = a and ("click: put the point here" .. (a.byHand and ", right-click: take it away" or ""))
+            local a = delayAnswerAt(picked, at / pickedMs)
+            hint = (a and ("click: put the point here" .. (a.byHand and ", right-click: take it away" or "")
+                .. ", ") or "") .. command .. "-click: set the delay"
         end
         local top = (onTop and y or middle) + 4
-        reaper.ImGui_DrawList_AddText(draw, mx + 4, top, 0xFFFFFFBB, string.format("%.0f ms", t))
+        local since = pickedLast and (at - delayNoteBefore(picked, at)) or t
+        reaper.ImGui_DrawList_AddText(draw, mx + 4, top, 0xFFFFFFBB, string.format("%.0f ms", since))
         if hint then reaper.ImGui_DrawList_AddText(draw, mx + 4, top + 16, 0xFFFFFF99, hint) end
     end
 
@@ -3349,6 +3467,8 @@ local function drawDelayRunPlayers(rec, r, playingPath, canPlay)
         reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_ButtonActive(), delayFaded(colour, strength + 0x60))
         if reaper.ImGui_Button(ctx, (isPlaying and "Stop" or label) .. id) then
             delayMeasureRun = r
+            -- A run played by hand ends whatever the keys had playing.
+            delayMeasurePlayback = nil
             if isPlaying then delay_measure.stopClip() else delay_measure.playClip(pass.clip, 0) end
         end
         reaper.ImGui_PopStyleColor(ctx, 3)
@@ -3370,12 +3490,14 @@ end
 
 -- The runs as numbers, under the graph: a row a note, each run's first row with its buttons
 -- and its name in its colour, which picks it. Per note, when it went in and came out, what
--- velocity it was sent at against what the row sends, what was read, and how.
-local function drawDelayGroupTable(group, playingPath)
+-- velocity it was sent at against what the row sends, what was read, and how. `height` tall,
+-- scrolling within it with its headings held, so the graph above stays where it is.
+local function drawDelayGroupTable(group, playingPath, height)
     local canPlay = delay_measure.canPlay()
     local flags = reaper.ImGui_TableFlags_Borders() | reaper.ImGui_TableFlags_RowBg()
-        | reaper.ImGui_TableFlags_SizingFixedFit()
-    if not reaper.ImGui_BeginTable(ctx, "delayRecordNotes", 8, flags) then return end
+        | reaper.ImGui_TableFlags_SizingFixedFit() | reaper.ImGui_TableFlags_ScrollY()
+    if not reaper.ImGui_BeginTable(ctx, "delayRecordNotes", 8, flags, 0, height) then return end
+    reaper.ImGui_TableSetupScrollFreeze(ctx, 0, 1)
     reaper.ImGui_TableSetupColumn(ctx, "Listen")
     reaper.ImGui_TableSetupColumn(ctx, "Run")
     reaper.ImGui_TableSetupColumn(ctx, "Note")
@@ -3401,6 +3523,12 @@ local function drawDelayGroupTable(group, playingPath)
                 reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), colour)
                 if reaper.ImGui_Selectable(ctx, delayRunLabel(rec) .. "##delayRun" .. r, r == delayMeasureRun) then
                     delayMeasureRun = r
+                    delayMeasureSide = "runs"
+                end
+                -- Walked to with the keys: brought into view.
+                if r == delayMeasureRun and delayMeasureScrollTo == "runs" then
+                    reaper.ImGui_SetScrollHereY(ctx, 0.5)
+                    delayMeasureScrollTo = nil
                 end
                 reaper.ImGui_PopStyleColor(ctx)
                 setToolTipFunc("Pick this run: it is drawn brightest, and the graph's\n" ..
@@ -3459,62 +3587,6 @@ local function drawDelayGroupTable(group, playingPath)
     reaper.ImGui_EndTable(ctx)
 end
 
--- Every curve of the run as text, for pasting somewhere it can be looked at closely.
-local function delayRecordAsText(rec)
-    local out = { string.format("%s  %s  velocity %s  speed %s", tostring(rec.title), tostring(rec.kind),
-        tostring(rec.velocity), tostring(rec.speed)) }
-    local function row(curve)
-        local pieces = {}
-        for n = 1, #(curve or {}) do pieces[n] = string.format("%.5f", curve[n] or 0) end
-        return table.concat(pieces, " ")
-    end
-    for which, pass in ipairs(rec.passes or {}) do
-        out[#out + 1] = string.format("pass %d  ms=%s  peak=%.5f  floor=%.5f  srate=%s  q=%s", which,
-            tostring(pass.ms), pass.peak or 0, pass.floor or 0, tostring(pass.srate), tostring(pass.q))
-        for i, note in ipairs(pass.notes or {}) do
-            out[#out + 1] = string.format("note %d  pitch %s  velocity %s  on %s  off %s  sentAt %s  passedAt %s  velocityOut %s",
-                i, tostring(note.pitch), tostring(note.velocity), tostring(note.on), tostring(note.off),
-                tostring(pass.sentAt and pass.sentAt[i]), tostring(pass.passedAt and pass.passedAt[i]),
-                tostring(pass.passedVelocity and pass.passedVelocity[i]))
-        end
-        out[#out + 1] = "level\n" .. row(pass.curve)
-        for b, band in ipairs(pass.bands or {}) do
-            out[#out + 1] = "band " .. b .. "\n" .. row(band)
-        end
-        -- Each move as it was heard at the notes' harmonics, from the bucket its stretch starts.
-        local moves = {}
-        for j in pairs(pass.partials or {}) do moves[#moves + 1] = j end
-        table.sort(moves)
-        local function hertz(list)
-            local pieces = {}
-            for k, f in ipairs(list or {}) do pieces[k] = string.format("%.1f", f) end
-            return table.concat(pieces, ",")
-        end
-        for _, j in ipairs(moves) do
-            local heard = pass.partials[j]
-            out[#out + 1] = string.format("harmonics of note %d  from bucket %s  shared %s", j,
-                tostring(heard.first), tostring(heard.shared))
-            out[#out + 1] = "the note before, at " .. hertz(heard.fromFreqs) .. " Hz\n" .. row(heard.from)
-            out[#out + 1] = "the note, at " .. hertz(heard.toFreqs) .. " Hz\n" .. row(heard.to)
-        end
-    end
-    for _, a in ipairs(rec.answers or {}) do
-        out[#out + 1] = string.format("answer note %s  ms %s  lag %s  how %s  read %s  why %s",
-            tostring(a.note), tostring(a.ms), tostring(a.lag), tostring(a.how), tostring(a.read),
-            tostring(a.why or a.readWhy))
-    end
-    return table.concat(out, "\n")
-end
-
--- Every run of an articulation, one after the other.
-local function delayGroupAsText(group)
-    local out = {}
-    for r, rec in ipairs(group.records) do
-        out[#out + 1] = string.format("run %d  %s\n%s", r, delayRunLabel(rec), delayRecordAsText(rec))
-    end
-    return table.concat(out, "\n\n")
-end
-
 -- What the last measurement left in the Delay column, row by row: the row's own table, its
 -- title, and every text the measurement has left in its Delay -- the answer, or whatever was
 -- there when the row could not be read, and each answer a later reading gave it. A later
@@ -3538,35 +3610,301 @@ function delayMeasureLeft(info)
              left = { [delayMeasureText(info.Delay)] = true } }
 end
 
+-- Where a row is in the table now, found by its table: lanes put in above it move it down.
+function delayRowIndexOf(info)
+    if not info then return nil end
+    for i, one in ipairs(tableInfo or {}) do
+        if one == info then return i end
+    end
+    return nil
+end
+
+-- Where a row the measurement left is now, and the row: its very table, wherever lanes have
+-- moved it; or, once an undo has put back copies, the row at the place it was measured at,
+-- if that still has its title. A row with no title has only the table to go by.
+function delayMeasureRowOf(was, row)
+    if not was then return nil end
+    local at = delayRowIndexOf(was.info)
+    if at then return at, tableInfo[at] end
+    local info = tableInfo and tableInfo[row]
+    if info and was.title ~= nil and was.title ~= "" and info.Title == was.title then return row, info end
+    return nil
+end
+
+-- One undo step for changes that may or may not come: the table as it was is kept the first
+-- time something is about to change, and the table as it is once they are all made.
+function delayUndoStep()
+    local step = { begun = false }
+    function step.change()
+        if not step.begun then
+            undo_redo.commit({tableInfo, mapping})
+            step.begun = true
+        end
+    end
+    function step.finish()
+        if step.begun then undo_redo.commit({tableInfo, mapping}) end
+    end
+    return step
+end
+
+-- Lanes made of what was measured: an articulation standing alone, measured as more than one
+-- kind or at more than one velocity, given a lane for each delay that differs from the rest
+-- by more than the threshold -- see delay_measure's "Lanes from what was measured". By the row
+-- the records measured it as. Each entry has:
+--   info, title       the articulation's own row, its table, and its title
+--   original          its Position and velocity filter before any lane was made
+--   low, high         the velocities it took
+--   byPosition, byVelocity   whether it may be split either way
+--   split             what was chosen: own kinds and velocity splits, see autoSplit
+--   lanes, keyOf      the lanes made, in order, and what each takes as "Position|low-high"
+--   left, shape       per row table: the delays written into it, and its Position and
+--                     velocity filter as they were set, to tell a row changed by hand
+--   rows              the rows the split made, as lanesFor said them
+--   lost              why it cannot be changed from here any more, once it cannot
+-- For this measurement only.
+delayMeasureLanes = {}
+
+-- The delays set by hand on the recordings window's graph, cmd- or ctrl-clicked: for each row
+-- measured, each kind, and each lane of it -- { [row] = { [kind] = { [key] = ms } } }, a key as
+-- lanesFor names it. They stand over what the answers say, at any sensitivity.
+delayMeasureByHand = {}
+
+-- What each kind of a measured row answered, velocity by velocity.
+function delayLaneAnswers(row)
+    local out = {}
+    if not (delay_measure and delayMeasureRecords) then return out end
+    for _, kind in pairs(delay_measure.kind) do
+        local list = delay_measure.answersByVelocity(delayMeasureRecords, row, kind)
+        if #list > 0 then out[kind] = list end
+    end
+    return out
+end
+
+-- A key of a row that a lane carries: a column of a lane's own (see features.usesLanes), or
+-- the type or second number of one.
+local function delayLaneKey(key)
+    if type(key) ~= "string" or key == "isLane" then return false end
+    if features.usesLanes(key) then return true end
+    local base = key:match("^(.-)Type$") or key:match("^(.-)2$")
+    return base ~= nil and base ~= "" and features.usesLanes(base)
+end
+
+-- A lane made from the articulation's own row: everything a lane has of its own copied, so a
+-- note it takes is sent the way the row would send it -- its keyswitches above all.
+local function delayNewLane(info)
+    local lane = { isLane = true }
+    for key, value in pairs(info) do
+        if type(value) ~= "table" and delayLaneKey(key) then lane[key] = value end
+    end
+    return lane
+end
+
+-- A row's Position and velocity filter, as one text to compare: what a split set them to.
+local function delayLaneShape(info)
+    return table.concat({ tostring(info.Position or ""), tostring(info.FilterVelocity or ""),
+        tostring(info.FilterVelocityType or ""), tostring(info.FilterVelocity2 or "") }, "|")
+end
+
+-- A split put into the table: the articulation's own row given the first row the split makes,
+-- and a lane under it for each of the rest -- the lanes there already kept where the split
+-- still makes them, so what was typed into one stays.
+--
+-- `fresh` the first time, as the measurement is taken in: every delay is written, as the
+-- measurement writes into every row it measured. After that a row's delay moves only while it
+-- says what was written into it. `step` is the undo step it goes into: see delayUndoStep.
+-- `claim`, a key as lanesFor names one with the kind it is of -- "legato/all" -- has that
+-- row's delay written whatever it says: a delay set by hand on the graph is meant.
+--
+-- False, and why, where the table is not as the split left it: the row is not its table any
+-- more -- an undo puts back copies -- or its lanes, its Position or its velocity filter have
+-- been changed by hand. A split is never put over what somebody laid out.
+function applyDelayLanes(entry, fresh, step, claim)
+    local at = delayRowIndexOf(entry.info)
+    if not at then
+        entry.lost = "The articulation is not the row it was when it was measured -- an undo puts " ..
+            "back copies. Measure it again to change its lanes here."
+        return false, entry.lost
+    end
+    local main = entry.info
+    local count = 0
+    while tableInfo[at + count + 1] and tableInfo[at + count + 1].isLane do count = count + 1 end
+    local changedByHand = count ~= #entry.lanes
+    for i = 1, count do
+        if tableInfo[at + i] ~= entry.lanes[i] then changedByHand = true end
+    end
+    if not fresh then
+        for _, info in ipairs({ main, table.unpack(entry.lanes) }) do
+            if entry.shape[info] and entry.shape[info] ~= delayLaneShape(info) then changedByHand = true end
+        end
+    end
+    if changedByHand then
+        entry.lost = "Its lanes, its Position or its velocity filter have been changed by hand since " ..
+            "they were made. Measure it again to change its lanes here."
+        return false, entry.lost
+    end
+    entry.lost = nil
+
+    local rows = delay_measure.lanesFor(entry.split, delayLaneAnswers(entry.row),
+        entry.original.Position, entry.low, entry.high, delayMeasureByHand[entry.row])
+
+    local function set(info, key, value)
+        if info[key] ~= value then
+            step.change()
+            info[key] = value
+        end
+    end
+    -- The velocities a row takes: the filter the articulation had, where they are all it took,
+    -- and Within the band where they are not.
+    local function band(info, row)
+        if row.low == entry.low and row.high == entry.high then
+            set(info, "FilterVelocity", entry.original.FilterVelocity)
+            set(info, "FilterVelocityType", entry.original.FilterVelocityType)
+            set(info, "FilterVelocity2", entry.original.FilterVelocity2)
+        else
+            set(info, "FilterVelocity", row.low)
+            set(info, "FilterVelocityType", "Within")
+            set(info, "FilterVelocity2", row.high)
+        end
+    end
+    local function delay(info, row, made)
+        local left = entry.left[info]
+        local mine = fresh or made or (claim and claim == row.from .. "/" .. row.key)
+            or (left and left[delayMeasureText(info.Delay)])
+        if mine and row.ms then set(info, "Delay", tostring(math.floor(row.ms + 0.5))) end
+        if mine then
+            entry.left[info] = left or {}
+            entry.left[info][delayMeasureText(info.Delay)] = true
+        end
+    end
+    local function position(row)
+        return row.position ~= "" and row.position or entry.original.Position
+    end
+
+    set(main, "Position", position(rows[1]))
+    band(main, rows[1])
+    delay(main, rows[1], false)
+
+    -- The lanes, the ones there already kept by what they take.
+    local keep = {}
+    for _, lane in ipairs(entry.lanes) do keep[entry.keyOf[lane]] = lane end
+    local lanes, keyOf = {}, {}
+    for i = 2, #rows do
+        local row = rows[i]
+        local key = tostring(row.position) .. "|" .. row.low .. "-" .. row.high
+        local lane = keep[key]
+        keep[key] = nil
+        local made = lane == nil
+        if made then lane = delayNewLane(main) end
+        set(lane, "Position", position(row))
+        band(lane, row)
+        delay(lane, row, made)
+        lanes[#lanes + 1] = lane
+        keyOf[lane] = key
+    end
+
+    local same = #lanes == #entry.lanes
+    for i = 1, #lanes do
+        if lanes[i] ~= entry.lanes[i] then same = false end
+    end
+    if not same then
+        step.change()
+        for _ = 1, #entry.lanes do table.remove(tableInfo, at + 1) end
+        for i, lane in ipairs(lanes) do table.insert(tableInfo, at + i, lane) end
+    end
+
+    -- The columns the rows now need, where the map did not have them.
+    local needsPosition, needsVelocity = false, false
+    for _, row in ipairs(rows) do
+        if row.position ~= "" then needsPosition = true end
+        if row.low ~= entry.low or row.high ~= entry.high then needsVelocity = true end
+    end
+    if needsPosition and not features.columnOn(mapping, "Position") then
+        step.change()
+        mapping.Position = true
+    end
+    if needsVelocity and not features.columnOn(mapping, "FilterVelocity") then
+        step.change()
+        mapping.FilterVelocity = true
+    end
+
+    entry.lanes, entry.keyOf, entry.rows = lanes, keyOf, rows
+    entry.shape = { [main] = delayLaneShape(main) }
+    for _, lane in ipairs(lanes) do entry.shape[lane] = delayLaneShape(lane) end
+    return true
+end
+
+-- A row measured that can be given lanes, taken in: what it was, and the split the answers
+-- call for, put into the table. See applyDelayLanes. Nothing for a row whose velocities are not
+-- one stretch to split -- a Fixed filter, or Outside -- unless it can be split by Position.
+function makeDelayLanes(row, byPosition, byVelocity, step)
+    local info = tableInfo[row]
+    if not (info and delay_measure) then return nil end
+    local low, high = delay_measure.velocityRange(info)
+    if not low then
+        if not byPosition then return nil end
+        low, high, byVelocity = 1, 127, false
+    end
+    local entry = {
+        row = row, info = info, title = info.Title,
+        original = { Position = info.Position, FilterVelocity = info.FilterVelocity,
+                     FilterVelocityType = info.FilterVelocityType, FilterVelocity2 = info.FilterVelocity2 },
+        low = low, high = high, byPosition = byPosition == true, byVelocity = byVelocity == true,
+        lanes = {}, keyOf = {}, left = {}, shape = {},
+    }
+    local threshold = delay_measure.settings(appSettings.delayMeasure).laneThreshold
+    entry.split = delay_measure.autoSplit(delayLaneAnswers(row), threshold, entry.byPosition, entry.byVelocity)
+    applyDelayLanes(entry, true, step)
+    delayMeasureLanes[row] = entry
+    return entry
+end
+
+-- A split changed in the recordings window, put into the table as an undo step of its own.
+function changeDelayLanes(entry)
+    local step = delayUndoStep()
+    local ok, why = applyDelayLanes(entry, false, step)
+    step.finish()
+    return ok, why
+end
+
+-- The delay set by hand for a kind of a measured row, at one lane of it.
+function delayByHandOf(row, kind, key)
+    local kinds = delayMeasureByHand[row]
+    local keys = kinds and kinds[kind]
+    return keys and tonumber(keys[key or "all"]) or nil
+end
+
 -- The last measurement read again at the settings as they are now. Nothing is played: the
 -- curves are kept, which is what makes moving the sensitivity worth doing after the fact.
 -- With `write`, the delays the measurement left and nobody has changed since are moved to
--- the new answers, as one undo step.
-function rereadDelayMeasurement(write)
+-- the new answers, as one undo step -- a lane's as well, and a delay set by hand instead of
+-- what was read. `claim` is a delay set by hand just now, { row, kind, key }: written whatever
+-- the row says, as it was meant.
+function rereadDelayMeasurement(write, claim)
     if not (delay_measure and delayMeasureRecords and #delayMeasureRecords > 0) then return end
     local answers = delay_measure.reanswer(delayMeasureRecords, appSettings.delayMeasure)
     delayMeasureAnswers = answers
     if not write then return end
-    local wrote = false
+    local step = delayUndoStep()
     for _, one in ipairs(answers) do
-        local was = one.ms and one.primary and delayMeasureWrote[one.row]
-        local info = was and tableInfo[one.row]
-        -- The same row: the very table, or the copy of it an undo put back, which still has
-        -- its title. A row with no title has only the table to go by.
-        local same = info and (info == was.info
-            or (was.title ~= nil and was.title ~= "" and info.Title == was.title))
-        if same and was.left[delayMeasureText(info.Delay)] then
-            local value = tostring(math.floor(one.ms + 0.5))
+        local was = one.primary and not delayMeasureLanes[one.row] and delayMeasureWrote[one.row]
+        local _, info = delayMeasureRowOf(was, one.row)
+        local ms = delayByHandOf(one.row, one.kind) or one.ms
+        local claimed = claim and claim.row == one.row and claim.kind == one.kind
+        if was and info and ms and (claimed or was.left[delayMeasureText(info.Delay)]) then
+            local value = tostring(math.floor(ms + 0.5))
             if value ~= delayMeasureText(info.Delay) then
-                if not wrote then undo_redo.commit({tableInfo, mapping}) end
+                step.change()
                 info.Delay = value
-                wrote = true
             end
             was.info = info
             was.left[value] = true
         end
     end
-    if wrote then undo_redo.commit({tableInfo, mapping}) end
+    for row, entry in pairs(delayMeasureLanes) do
+        local claimed = claim and claim.row == row and (claim.kind .. "/" .. (claim.key or "all")) or nil
+        applyDelayLanes(entry, false, step, claimed)
+    end
+    step.finish()
 end
 
 -- How sensitive the delay measurement's reading is: in the Delay heading's Sensitivity submenu
@@ -3624,6 +3962,16 @@ function delaySensitivityControls(id)
     return moved or settled
 end
 
+-- The four back to their defaults, and the last measurement read again at them: the Delay
+-- heading's Sensitivity submenu and the recordings window both have the button.
+function resetDelaySensitivity()
+    if not delay_measure then return end
+    appSettings.delayMeasure = appSettings.delayMeasure or {}
+    delay_measure.resetSensitivity(appSettings.delayMeasure)
+    saveAppSettings()
+    rereadDelayMeasurement(true)
+end
+
 -- Called off as the window closes: the track is handed back there and then, there being no
 -- next frame to wait for the notes in. See delay_measure.cancel. What the recordings
 -- sounded like goes too: the clips are in the temporary folder, and nothing but this window
@@ -3634,7 +3982,316 @@ function stopDelayMeasurement()
     delay_measure.clearClips()
 end
 
+-- The playing the window's keys start: a group's runs one after another -- every one of them,
+-- or the one picked -- each from the start of its recording or from where its delay cuts it.
+-- nil when nothing they started is playing.
+--   group     which group, in the window's list
+--   list      the runs, in the order they play, and `at` the one playing
+--   fromCut   from where each run's delay cuts it
+--   whole     every run of the group, rather than the one picked
+--   path      the clip playing, so it is known when it has played out
+delayMeasurePlayback = nil
+
+-- Plays the run the playing has got to, or the next after it that has something to play.
+local function startDelayPlayback(groups)
+    local playback = delayMeasurePlayback
+    while playback do
+        local group = groups[playback.group]
+        local r = playback.list[playback.at]
+        local rec = group and r and group.records[r]
+        if not rec then
+            delayMeasurePlayback = nil
+            return
+        end
+        local last = rec.passes and rec.passes[#rec.passes]
+        -- The run playing is the one picked, so the graph and the table follow it.
+        delayMeasureRun = r
+        local from = playback.fromCut and delayRunCut(group, rec) or 0
+        if last and last.clip and delay_measure.playClip(last.clip, from) then
+            playback.path = last.clip
+            return
+        end
+        playback.at = playback.at + 1
+    end
+end
+
+-- A frame of it: the next run once the one playing has played out. Anything else set playing
+-- -- a run's button, a click on the graph -- is what is wanted now, and ends it.
+local function stepDelayPlayback(groups, playingPath)
+    local playback = delayMeasurePlayback
+    if not (playback and playback.path) or playingPath == playback.path then return end
+    if playingPath ~= nil then
+        delayMeasurePlayback = nil
+        return
+    end
+    playback.at, playback.path = playback.at + 1, nil
+    startDelayPlayback(groups)
+end
+
+-- What space and C do: start the playing asked for, or stop it where it is what is playing.
+-- `whole` plays every run of group `g`, and otherwise the run picked.
+local function toggleDelayPlayback(groups, g, whole, fromCut)
+    local was = delayMeasurePlayback
+    local same = was ~= nil and was.group == g and was.whole == whole and was.fromCut == fromCut
+        and (whole or was.list[1] == delayMeasureRun)
+    delay_measure.stopClip()
+    delayMeasurePlayback = nil
+    local group = groups[g]
+    if same or not group then return end
+    local list = {}
+    if whole then
+        for r = 1, #group.records do list[r] = r end
+    else
+        list[1] = delayMeasureRun or 1
+    end
+    delayMeasurePlayback = { group = g, list = list, at = 1, fromCut = fromCut, whole = whole }
+    startDelayPlayback(groups)
+end
+
+-- Which list the keys walk: the articulations on the left, or the runs of the one picked.
+delayMeasureSide = "list"
+
+-- The keys, while the window has them -- and nothing in it is being typed into or dragged, and
+-- no modifier is held. Left and right go between the two lists, and up and down walk the one
+-- that has them. On the left, space plays every run of the articulation one after another, and
+-- C plays each from where its delay cuts it, each again stopping it; enter goes over to the
+-- runs, as right does. On the right, space plays the run picked, and C plays it from its cut.
+local function delayWindowKeys(groups)
+    if (tonumber(reaper.ImGui_GetKeyMods(ctx)) or 0) ~= 0 then return end
+    local function pressed(key, again) return reaper.ImGui_IsKeyPressed(ctx, key, again) == true end
+    if pressed(reaper.ImGui_Key_LeftArrow(), false) then delayMeasureSide = "list" end
+    if pressed(reaper.ImGui_Key_RightArrow(), false) then delayMeasureSide = "runs" end
+    local step = (pressed(reaper.ImGui_Key_DownArrow(), true) and 1 or 0)
+        - (pressed(reaper.ImGui_Key_UpArrow(), true) and 1 or 0)
+    if delayMeasureSide == "runs" then
+        local group = groups[delayMeasurePick]
+        local count = group and #group.records or 0
+        if step ~= 0 and count > 0 then
+            delayMeasureRun = math.max(1, math.min(count, (delayMeasureRun or 1) + step))
+            delayMeasureScrollTo = "runs"
+        end
+        if pressed(reaper.ImGui_Key_Space(), false) then toggleDelayPlayback(groups, delayMeasurePick, false, false) end
+        if pressed(reaper.ImGui_Key_C(), false) then toggleDelayPlayback(groups, delayMeasurePick, false, true) end
+    else
+        if step ~= 0 and #groups > 0 then
+            local g = math.max(1, math.min(#groups, (delayMeasurePick or 1) + step))
+            if g ~= delayMeasurePick then
+                -- Another articulation: what was playing is not on the graph any more.
+                delay_measure.stopClip()
+                delayMeasurePlayback = nil
+                delayMeasureRun = 1
+                delayMeasurePick = g
+            end
+            delayMeasureScrollTo = "list"
+        end
+        if pressed(reaper.ImGui_Key_Space(), false) then toggleDelayPlayback(groups, delayMeasurePick, true, false) end
+        if pressed(reaper.ImGui_Key_C(), false) then toggleDelayPlayback(groups, delayMeasurePick, true, true) end
+        if pressed(reaper.ImGui_Key_Enter(), false) or pressed(reaper.ImGui_Key_KeypadEnter(), false) then
+            delayMeasureSide = "runs"
+        end
+    end
+end
+
+-- A divider that folds what is under it away, as the Creator's own do: white while it shows,
+-- grey and saying so while it is folded, and a click on it either way. Whether it shows now.
+local function delayFoldLine(name, open)
+    reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), open and colorWhite or colorGrey)
+    reaper.ImGui_SeparatorText(ctx, name .. (open and "" or " [ click to unfold]"))
+    if reaper.ImGui_IsItemClicked(ctx) then open = not open end
+    reaper.ImGui_PopStyleColor(ctx)
+    return open
+end
+
+-- The graph's foot, which drags it taller or shorter: a blue line along it and the cursor for
+-- it while the mouse is on it or it is dragged, the way ReaFXtive's edges are. No taller than
+-- `most`, which leaves the table some room. Kept with the other settings once let go.
+local function delayGraphFoot(x, y, width, height, most)
+    local grip = math.max(4, math.ceil(appSettings.fontSize / 100 * 6))
+    reaper.ImGui_SetCursorScreenPos(ctx, x, y + height)
+    reaper.ImGui_InvisibleButton(ctx, "##delayGraphFoot", width, grip)
+    local hovered, active = reaper.ImGui_IsItemHovered(ctx), reaper.ImGui_IsItemActive(ctx)
+    if active then
+        local _, dy = reaper.ImGui_GetMouseDragDelta(ctx, nil, nil, reaper.ImGui_MouseButton_Left(), 0)
+        if dy and dy ~= 0 then
+            appSettings.delayGraphHeight = math.max(DELAY_GRAPH_LEAST, math.min(most, height + dy))
+            reaper.ImGui_ResetMouseDragDelta(ctx, reaper.ImGui_MouseButton_Left())
+        end
+    end
+    if reaper.ImGui_IsItemDeactivated(ctx) then saveAppSettings() end
+    if hovered or active then
+        reaper.ImGui_SetMouseCursor(ctx, reaper.ImGui_MouseCursor_ResizeNS())
+        reaper.ImGui_DrawList_AddLine(reaper.ImGui_GetWindowDrawList(ctx), x, y + height + 1,
+            x + width, y + height + 1, DELAY_ACCENT, 2)
+    end
+    setToolTipFunc("Drag to make the graph taller or shorter.")
+end
+
+-- What each kind is called where its lanes are changed.
+local DELAY_KIND_NAMES = { first = "First notes", legato = "Legato", ["repeat"] = "Repeats" }
+-- And whose delay a run sent with another kind's is heard with.
+local DELAY_KIND_OWNERS = { first = "the first notes'", legato = "the legato's", ["repeat"] = "the repeats'" }
+
+-- The lanes of the picked articulation, and the buttons that change them. Only for one that
+-- was given lanes -- standing alone, filtering on nothing but its velocities: a legato lane and
+-- a repeat lane, each where it was measured; and each kind with a row of its own split on
+-- velocity where it was measured at more than one, at points that can be moved, added and
+-- taken away. Under them, the rows it all makes, each with the delay it is sent with. Each
+-- change goes into the table there and then, an undo step of its own.
+local function drawDelayLanes(group)
+    local entry = delayMeasureLanes[group.row]
+    if not entry then
+        if group.records[1] and group.records[1].forcesFirst then
+            reaper.ImGui_TextDisabled(ctx, "Lanes: none made here. A First row with no lanes makes every " ..
+                "note the first of a phrase, and lanes under it would undo that.")
+        else
+            reaper.ImGui_TextDisabled(ctx, "Lanes: none made here. This articulation has lanes or filters " ..
+                "of its own, and is measured as it is laid out.")
+        end
+        return
+    end
+    reaper.ImGui_SeparatorText(ctx, "Lanes")
+    if entry.lost then
+        reaper.ImGui_PushTextWrapPos(ctx, 0)
+        reaper.ImGui_TextColored(ctx, DELAY_WRONG, entry.lost)
+        reaper.ImGui_PopTextWrapPos(ctx)
+        return
+    end
+    local kind, split, position = delay_measure.kind, entry.split, entry.original.Position
+    local answers = delayLaneAnswers(group.row)
+    local threshold = delay_measure.settings(appSettings.delayMeasure).laneThreshold
+    local changed = false
+
+    if entry.byPosition then
+        local repeatOwn = split.own[kind.repeated] == true
+        reaper.ImGui_BeginDisabled(ctx, answers[kind.legato] == nil or repeatOwn)
+        local retLegato, legatoOn = reaper.ImGui_Checkbox(ctx, "Legato lane##delayLaneLegato",
+            split.own[kind.legato] == true or repeatOwn)
+        if retLegato then
+            split.own[kind.legato] = legatoOn or nil
+            changed = true
+        end
+        reaper.ImGui_EndDisabled(ctx)
+        setToolTipFunc(answers[kind.legato] == nil
+            and "Measure first+legato to give the legato a lane of its own."
+            or "Legato notes in a lane of their own, sent with the legato's\n" ..
+               "delay. The articulation's own row takes the first notes, and\n" ..
+               "the repeats where they have no lane of their own.")
+        reaper.ImGui_SameLine(ctx)
+        reaper.ImGui_BeginDisabled(ctx, answers[kind.repeated] == nil)
+        local retRepeat, repeatOn = reaper.ImGui_Checkbox(ctx, "Repeat lane##delayLaneRepeat", repeatOwn)
+        if retRepeat then
+            split.own[kind.repeated] = repeatOn or nil
+            -- No Position takes first notes and legato ones together, so with the repeats
+            -- taken out, the legato notes need a lane too.
+            if repeatOn then split.own[kind.legato] = true end
+            changed = true
+        end
+        reaper.ImGui_EndDisabled(ctx)
+        setToolTipFunc(answers[kind.repeated] == nil
+            and "Measure first+repeat+legato to give the repeats a lane of their own."
+            or "A note struck again on the same pitch in a lane of its own,\n" ..
+               "sent with the repeat's delay. It takes the legato notes into\n" ..
+               "a lane of their own as well.")
+    end
+
+    if entry.byVelocity then
+        for _, k in ipairs({ kind.first, kind.legato, kind.repeated }) do
+            local list = answers[k]
+            if list and delay_measure.ownRow(split, position, k) then
+                local name = DELAY_KIND_NAMES[k] or k
+                if #list < 2 then
+                    reaper.ImGui_TextDisabled(ctx, name .. ": measured at one velocity. More velocities " ..
+                        "in the settings can split it.")
+                else
+                    local points = split.points[k]
+                    local on = points ~= nil and #points > 0
+                    local retSplit, splitOn = reaper.ImGui_Checkbox(ctx, name .. ": split on velocity##delaySplit" .. k, on)
+                    if retSplit then
+                        if splitOn then
+                            local auto = delay_measure.splitPoints(list, threshold)
+                            split.points[k] = #auto > 0 and auto or delay_measure.firstSplit(list)
+                        else
+                            split.points[k] = nil
+                        end
+                        changed = true
+                    end
+                    setToolTipFunc("A lane for each band of velocities, each sent with the delay\n" ..
+                        "its velocities answered. A split is the softest velocity of\n" ..
+                        "the band above it.")
+                    if on then
+                        for i, point in ipairs(points) do
+                            reaper.ImGui_SameLine(ctx)
+                            reaper.ImGui_SetNextItemWidth(ctx, math.ceil(appSettings.fontSize / 100 * 110))
+                            local moved, value = reaper.ImGui_SliderInt(ctx, "##delaySplitAt" .. k .. i, point,
+                                entry.low + 1, entry.high, "at %d")
+                            if moved then points[i] = value end
+                            -- Into the table once let go, not at every step of the drag.
+                            if reaper.ImGui_IsItemDeactivatedAfterEdit(ctx) then changed = true end
+                            setToolTipFunc("Where the split is: the softest velocity of the band above it.")
+                            reaper.ImGui_SameLine(ctx)
+                            if reaper.ImGui_SmallButton(ctx, "x##delaySplitRemove" .. k .. i) then
+                                table.remove(points, i)
+                                if #points == 0 then split.points[k] = nil end
+                                changed = true
+                                break
+                            end
+                            setToolTipFunc("Take this split away.")
+                        end
+                        -- Another split, in the middle of the widest band, while one can be.
+                        local widest
+                        for _, band in ipairs(delay_measure.bandsFor(points, entry.low, entry.high)) do
+                            if band.high > band.low and (not widest or band.high - band.low > widest.high - widest.low) then
+                                widest = band
+                            end
+                        end
+                        if widest then
+                            reaper.ImGui_SameLine(ctx)
+                            if reaper.ImGui_SmallButton(ctx, "+##delaySplitAdd" .. k) then
+                                points[#points + 1] = (widest.low + widest.high) // 2 + 1
+                                changed = true
+                            end
+                            setToolTipFunc("Another split, in the middle of the widest band.")
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if changed then
+        -- Each kind's splits in order, once each.
+        for k, points in pairs(split.points) do
+            table.sort(points)
+            local kept = {}
+            for _, point in ipairs(points) do
+                if point > entry.low and point <= entry.high and point ~= kept[#kept] then kept[#kept + 1] = point end
+            end
+            split.points[k] = #kept > 0 and kept or nil
+        end
+        changeDelayLanes(entry)
+        if entry.lost then return end
+    end
+
+    -- What it all makes, in the order the script tries the rows.
+    local rows = delay_measure.lanesFor(split, answers, position, entry.low, entry.high,
+        delayMeasureByHand[group.row])
+    local parts = {}
+    for _, row in ipairs(rows) do
+        parts[#parts + 1] = delay_measure.laneName(row, entry.low, entry.high) .. ": " ..
+            (row.ms and string.format("%.0f ms", row.ms) or "no answer") .. (row.byHand and " by hand" or "")
+    end
+    reaper.ImGui_TextDisabled(ctx, (#rows > 1 and "Rows:  " or "One row:  ") .. table.concat(parts, "   "))
+    setToolTipFunc(string.format("The articulation's own row first, then its lanes, as the script\n" ..
+        "tries them. Made where two delays differ by more than %d ms,\n" ..
+        "which the settings change.", threshold))
+end
+
+-- Whether the window has the keys: read by the Creator's own window, a frame behind, so the
+-- arrows, enter and escape pressed here do not also walk the table.
+delayWindowHasKeys = false
+
 function drawDelayMeasureWindow()
+    delayWindowHasKeys = false
     if not (delayMeasureWindowOpen and delay_measure and delayMeasureRecords) then return end
     reaper.ImGui_SetNextWindowSize(ctx, 960, 640, reaper.ImGui_Cond_FirstUseEver())
     local visible, open = reaper.ImGui_Begin(ctx, "Delay measurement##delayMeasureRecordings", true)
@@ -3642,19 +4299,39 @@ function drawDelayMeasureWindow()
         local groups = delayRecordGroups(delayMeasureRecords)
         delayMeasurePick = math.max(1, math.min(delayMeasurePick or 1, math.max(#groups, 1)))
 
+        local hasKeys = reaper.ImGui_IsWindowFocused(ctx, reaper.ImGui_FocusedFlags_RootAndChildWindows()) == true
+            and not reaper.ImGui_IsAnyItemActive(ctx)
+        delayWindowHasKeys = hasKeys
+        if hasKeys then delayWindowKeys(groups) end
+        stepDelayPlayback(groups, (delay_measure.clipPlaying()))
+        local playingPath, playingAt = delay_measure.clipPlaying()
+
         if delayMeasureSaid then reaper.ImGui_TextDisabled(ctx, tostring(delayMeasureSaid)) end
 
         -- The sensitivity, here where its effect can be seen: moving it moves the answers
-        -- drawn below, and once let go, the delays the measurement left in the table.
-        reaper.ImGui_SeparatorText(ctx, "Sensitivity")
-        delaySensitivityControls("Window")
-        reaper.ImGui_TextDisabled(ctx, "Moving these reads the recordings again. The delays " ..
-            "this measurement wrote follow, unless they have been changed since.")
+        -- drawn below, and once let go, the delays the measurement left in the table. Folded
+        -- away until it is wanted.
+        delaySensitivityOpen = delayFoldLine("Sensitivity", delaySensitivityOpen == true)
+        if delaySensitivityOpen then
+            delaySensitivityControls("Window")
+            if reaper.ImGui_Button(ctx, "Reset sensitivity##delayWindowResetSensitivity") then
+                resetDelaySensitivity()
+            end
+            setToolTipFunc("The four back to their defaults, and the recordings read\n" ..
+                "again at them.")
+            reaper.ImGui_SameLine(ctx)
+            reaper.ImGui_TextDisabled(ctx, "Moving these reads the recordings again. The delays " ..
+                "this measurement wrote follow, unless they have been changed since.")
+        end
         reaper.ImGui_Separator(ctx)
 
-        -- Which articulation, on the left; every run it was measured in, on the right.
+        -- Which articulation, on the left; every run it was measured in, on the right. The list
+        -- the keys walk is edged in the accent: the colour held around the whole child, popped
+        -- after its end, as the converter edges the table that has the keys.
         local listWidth = math.ceil(appSettings.fontSize / 100 * 260)
         local _, availableHeight = reaper.ImGui_GetContentRegionAvail(ctx)
+        local listHasKeys = hasKeys and delayMeasureSide ~= "runs"
+        if listHasKeys then reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Border(), DELAY_ACCENT) end
         if reaper.ImGui_BeginChild(ctx, "delayRecordList", listWidth, availableHeight,
             reaper.ImGui_ChildFlags_Borders()) then
             for g, group in ipairs(groups) do
@@ -3666,25 +4343,36 @@ function drawDelayMeasureWindow()
                     -- more, and its first run is the one picked.
                     if g ~= delayMeasurePick then
                         delay_measure.stopClip()
+                        delayMeasurePlayback = nil
                         delayMeasureRun = 1
                     end
                     delayMeasurePick = g
+                    delayMeasureSide = "list"
                 end
                 if not said then reaper.ImGui_PopStyleColor(ctx) end
+                if g == delayMeasurePick and delayMeasureScrollTo == "list" then
+                    reaper.ImGui_SetScrollHereY(ctx, 0.5)
+                    delayMeasureScrollTo = nil
+                end
             end
             reaper.ImGui_EndChild(ctx)
         end
+        if listHasKeys then reaper.ImGui_PopStyleColor(ctx) end
 
+        -- The right side does not scroll: the table at its foot does, and the graph stays put.
         reaper.ImGui_SameLine(ctx)
-        if reaper.ImGui_BeginChild(ctx, "delayRecordView", 0, availableHeight) then
+        if reaper.ImGui_BeginChild(ctx, "delayRecordView", 0, availableHeight, 0,
+            reaper.ImGui_WindowFlags_NoScrollbar() | reaper.ImGui_WindowFlags_NoScrollWithMouse()) then
             local group = groups[delayMeasurePick]
             if group then
                 delayMeasureRun = math.max(1, math.min(delayMeasureRun or 1, #group.records))
                 local picked = group.records[delayMeasureRun]
 
-                -- What the articulation answered, all its runs together: what the column is
-                -- given. Then the run picked, in its colour.
+                -- What the articulation answered, all its runs together; and what the picked
+                -- run's lane is sent with, where that was set by hand. Then the run picked, in
+                -- its colour.
                 local average, count, low, high = delayGroupAverage(group)
+                local laneMs, laneByHand, _, _, laneFrom = delayLaneDelayFor(group, picked)
                 local bits = { tostring(group.title), tostring(group.kind) }
                 if average then
                     bits[#bits + 1] = string.format("average %.0f ms of %d", average, count)
@@ -3692,37 +4380,53 @@ function drawDelayMeasureWindow()
                 else
                     bits[#bits + 1] = "no answer"
                 end
+                if laneMs and laneFrom ~= group.kind then
+                    -- Its notes go to another kind's row, and are heard with that delay.
+                    bits[#bits + 1] = string.format("sent with %s delay, %.0f ms%s",
+                        DELAY_KIND_OWNERS[laneFrom] or tostring(laneFrom), laneMs, laneByHand and " by hand" or "")
+                elseif laneByHand then
+                    bits[#bits + 1] = string.format("set by hand %.0f ms", laneMs)
+                end
                 reaper.ImGui_Text(ctx, table.concat(bits, "   "))
                 local runBits = { "Run " .. delayMeasureRun .. ": " .. delayRunLabel(picked) }
                 if picked.speed then runBits[#runBits + 1] = picked.speed .. " ms since the note before, to the script" end
                 if picked.expect then runBits[#runBits + 1] = "the row sends velocity " .. picked.expect end
                 reaper.ImGui_TextColored(ctx, delayRunColour(delayMeasureRun), table.concat(runBits, "   "))
 
-                -- The runs on one graph, and where what is playing has got to.
-                local playingPath, playingAt = delay_measure.clipPlaying()
-                local width = reaper.ImGui_GetContentRegionAvail(ctx)
-                drawDelayGroupGraph(group, delayMeasureRun, math.max(200, width), 260, playingPath, playingAt)
+                drawDelayLanes(group)
+
+                -- The runs on one graph, as tall as it was dragged to, and where what is
+                -- playing has got to.
+                local width, room = reaper.ImGui_GetContentRegionAvail(ctx)
+                width = math.max(200, width or 200)
+                local line = reaper.ImGui_GetTextLineHeightWithSpacing(ctx) or 17
+                -- Under the graph: its foot, three lines of what it shows, and a table of four.
+                local most = math.max(DELAY_GRAPH_LEAST, (room or 0) - line * 8)
+                local graphHeight = math.max(DELAY_GRAPH_LEAST,
+                    math.min(most, tonumber(appSettings.delayGraphHeight) or DELAY_GRAPH_START))
+                local gx, gy = reaper.ImGui_GetCursorScreenPos(ctx)
+                drawDelayGroupGraph(group, delayMeasureRun, width, graphHeight, playingPath, playingAt)
+                delayGraphFoot(gx, gy, width, graphHeight, most)
                 reaper.ImGui_TextDisabled(ctx, "colours: each run, the picked one brightest   faint: a repeat's " ..
                     "note alone   grey: into the script   white: to the instrument   pitch colours: each note's " ..
-                    "harmonics   green: the average   yellow: playing")
+                    "harmonics   green: the delay it is sent with   yellow: playing")
                 reaper.ImGui_TextDisabled(ctx, "Click the top half to play the picked run from there; the bottom " ..
-                    "half to put its point there by hand, and right-click to take it away again.")
+                    "half to put its point there by hand, right-click to take it away; " .. delayCommandKeyName() ..
+                    "-click the bottom half to set the delay itself. Keys: arrows, space, C, enter.")
                 if not delay_measure.canPlay() then
                     reaper.ImGui_TextDisabled(ctx, "Listening back needs the SWS extension.")
                 end
 
-                drawDelayGroupTable(group, playingPath)
-
-                if reaper.ImGui_Button(ctx, "Copy the numbers##delayRecordCopy") then
-                    local text = delayGroupAsText(group)
-                    if reaper.CF_SetClipboard then
-                        reaper.CF_SetClipboard(text)
-                    else
-                        reaper.ImGui_SetClipboardText(ctx, text)
-                    end
+                -- The runs, in the rest of the height, scrolling on their own. Edged in the
+                -- accent while the keys walk them.
+                local _, rest = reaper.ImGui_GetContentRegionAvail(ctx)
+                rest = math.max(line * 4, rest or 0)
+                local tx, ty = reaper.ImGui_GetCursorScreenPos(ctx)
+                drawDelayGroupTable(group, playingPath, rest)
+                if hasKeys and delayMeasureSide == "runs" then
+                    reaper.ImGui_DrawList_AddRect(reaper.ImGui_GetWindowDrawList(ctx), tx, ty, tx + width,
+                        ty + rest, DELAY_ACCENT)
                 end
-                setToolTipFunc("Every curve of every run of this articulation as text, to\n" ..
-                    "paste somewhere it can be looked at closely.")
             end
             reaper.ImGui_EndChild(ctx)
         end
@@ -3730,7 +4434,9 @@ function drawDelayMeasureWindow()
     end
     if not open then
         delayMeasureWindowOpen = false
+        delayWindowHasKeys = false
         -- Nothing plays on behind a window that is gone.
+        delayMeasurePlayback = nil
         delay_measure.stopClip()
     end
 end
@@ -3762,7 +4468,7 @@ local function drawDelayMeasureNotice()
     reaper.ImGui_PopTextWrapPos(ctx)
     local done = false
     if notice.records then
-        if reaper.ImGui_Button(ctx, "Show the recordings") then
+        if reaper.ImGui_Button(ctx, "Show recordings and adjust capture") then
             delayMeasureWindowOpen = true
             done = true
         end
@@ -3999,31 +4705,51 @@ local function loop()
     elseif delay_measure then
         local answers, said, records, trouble = delay_measure.take()
         if answers then
-            local wrote = false
+            local step = delayUndoStep()
             delayMeasureWrote = {}
+            delayMeasureLanes = {}
+            delayMeasureByHand = {}
+            delayMeasureRecords = records
+            -- The rows that can be given lanes: an articulation standing alone, filtering on
+            -- nothing but its velocities. Their delays are the lanes' -- see makeDelayLanes.
+            local laneRows = {}
+            for _, rec in ipairs(records or {}) do
+                local info = tableInfo[rec.row]
+                if (rec.lanesByPosition or rec.lanesByVelocity) and info and not info.isLane
+                   and not laneRows[rec.row] then
+                    laneRows[rec.row] = { byPosition = rec.lanesByPosition, byVelocity = rec.lanesByVelocity }
+                end
+            end
             for _, one in ipairs(answers) do
                 -- A row's Delay is one number, and it is the one for the kind its Position
                 -- names first: a legato row's transition, a first note's attack, a repeated
                 -- row's repeat. Anything else measured for it is in the recordings rather
                 -- than written.
-                if one.ms and one.primary and tableInfo[one.row] then
-                    if not wrote then undo_redo.commit({tableInfo, mapping}) end
+                local own = one.primary and tableInfo[one.row] and not laneRows[one.row]
+                if own and one.ms then
+                    step.change()
                     tableInfo[one.row].Delay = tostring(math.floor(one.ms + 0.5))
-                    wrote = true
                 end
                 -- What each row measured was left saying, answered or not: a row that could
                 -- not be read at this sensitivity may be at another, and is filled in then
                 -- if nobody has given it a delay in the meantime.
-                if one.primary and tableInfo[one.row] then
+                if own then
                     delayMeasureWrote[one.row] = delayMeasureLeft(tableInfo[one.row])
                 end
             end
-            if wrote then undo_redo.commit({tableInfo, mapping}) end
+            -- From the bottom up: a lane put in moves the rows under it, which are done by then.
+            local laneOrder = {}
+            for row in pairs(laneRows) do laneOrder[#laneOrder + 1] = row end
+            table.sort(laneOrder, function(a, b) return a > b end)
+            for _, row in ipairs(laneOrder) do
+                makeDelayLanes(row, laneRows[row].byPosition, laneRows[row].byVelocity, step)
+            end
+            step.finish()
             delayMeasureSaid = said
             delayMeasureAnswers = answers
-            delayMeasureRecords = records
             delayMeasurePick = 1
             delayMeasureRun = 1
+            delayMeasurePlayback = nil
             -- Something that went wrong is put in front of whoever started it: an articulation
             -- that could not be selected, a probe that never answered, a row not read. Not a
             -- run stopped by hand, which says nothing they do not know.
@@ -4031,13 +4757,10 @@ local function loop()
                 delayMeasureNotice = { text = tostring(said or "Something went wrong."),
                                        records = records ~= nil and #records > 0 }
             end
-            -- What was heard is put up when debug mode asks for it, and always after
-            -- measuring what the track is set to, which is only done to be looked at.
-            if delayMeasureShowAfter
-                or (appSettings.delayMeasure and appSettings.delayMeasure.debug) then
+            -- What was heard is put up when debug mode asks for it.
+            if appSettings.delayMeasure and appSettings.delayMeasure.debug then
                 delayMeasureWindowOpen = true
             end
-            delayMeasureShowAfter = nil
         end
     end
 
@@ -4189,9 +4912,13 @@ local function loop()
         cmd = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Mod_Ctrl())
         alt = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Mod_Alt())
         shift = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Mod_Shift())
-        enterDown = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_Enter())
-        enter = reaper.ImGui_IsKeyReleased(ctx, reaper.ImGui_Key_Enter())
-        escape = reaper.ImGui_IsKeyReleased(ctx, reaper.ImGui_Key_Escape())
+        -- The delay measurement's window has keys of its own while it has the focus -- the
+        -- arrows walk its lists and enter goes between them -- and the table must not answer
+        -- them as well. A frame behind, as it is drawn after this window.
+        local keysAreTheDelayWindows = delayWindowHasKeys == true
+        enterDown = not keysAreTheDelayWindows and reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_Enter())
+        enter = not keysAreTheDelayWindows and reaper.ImGui_IsKeyReleased(ctx, reaper.ImGui_Key_Enter())
+        escape = not keysAreTheDelayWindows and reaper.ImGui_IsKeyReleased(ctx, reaper.ImGui_Key_Escape())
         mouseDown = reaper.ImGui_IsMouseClicked(ctx, 0, false)
         mouseRelease = reaper.ImGui_IsMouseReleased(ctx, 0) 
         isMouseDoubleClickImgui = reaper.ImGui_IsMouseDoubleClicked( ctx,0 )
@@ -4200,6 +4927,7 @@ local function loop()
         -- the focus out of the icon picker and off down the rows behind it.
         local aPopupIsUp = reaper.ImGui_IsPopupOpen(ctx, "",
             reaper.ImGui_PopupFlags_AnyPopupId() | reaper.ImGui_PopupFlags_AnyPopupLevel())
+            or keysAreTheDelayWindows
 
         -- The icon picker takes the keyboard for itself while it is up: it reads plain
         -- letters straight into its search box and has shortcuts of its own, and the
@@ -4225,7 +4953,7 @@ local function loop()
 
         leftArrow = not aPopupIsUp and reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_LeftArrow())
         rightArrow = not aPopupIsUp and reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_RightArrow())
-        tab = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_Tab())
+        tab = not keysAreTheDelayWindows and reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_Tab())
         mouse_pos_x, mouse_pos_y = reaper.ImGui_GetMousePos(ctx)
         
         draw_list = reaper.ImGui_GetWindowDrawList(ctx)
@@ -4994,7 +5722,7 @@ len > 0 ? (
         end
         
         local legatoSelection = {"First", "Legato", "Repeated", "First+Repeated", "Any"}
-        local legatoInfo = {"Trigger on the first note of a phrase.\nOn a row with no lanes, every note is made the first of one.\nThis is only useful for monophonic material.", "Trigger on notes connected to the first note, eg the legato note after.", "Trigger if a note is repeated by being connected to the previous note", "Trigger if a note is the first note or repeated by being connected to the previous note", "Trigger anytime. This might be useful when using layers"}
+        local legatoInfo = {"Trigger on the first note of a phrase.\nOn a row with no lanes, every note is made the first of one.\nThis is only useful for monophonic material.","Trigger on notes connected to the first note, eg the legato note after.", "Trigger if a note is repeated by being connected to the previous note", "Trigger if a note is the first note or repeated by being connected to the previous note", "Trigger anytime. This might be useful when using layers"}
         local legatoKeys = {"F", "L", "R", "X", "A"}
 
         local liveArticulationSelection = {"Live"}
@@ -8036,23 +8764,22 @@ end
                                 return rows
                             end
 
-                            local function startDelayMeasurement(rows, mode, kind)
+                            -- `asked` is which kinds the Delay heading's entry measures -- see
+                            -- delay_measure.kindsToMeasure; nil measures what each row's
+                            -- Position names.
+                            -- Each articulation selected through the script in turn, played, and
+                            -- its answer written into its row.
+                            local function startDelayMeasurement(rows, asked)
                                 if not delay_measure then return end
-                                -- Nothing is selected and nothing is written in plain mode: it
-                                -- measures whatever the track is set to and hands back what it
-                                -- heard, which is the thing being looked at -- so the
-                                -- recordings are put up when it is done, debug mode or not.
-                                local jobs = mode == "plain"
-                                    and delay_measure.plainJobs(kind, appSettings.delayMeasure) or nil
                                 local started, why = delay_measure.begin({
                                     track = reaper.GetSelectedTrack(0, 0),
-                                    rows = rows, jobs = jobs, mode = mode,
+                                    rows = rows, mode = "switch",
                                     mapName = mapName,
                                     settings = appSettings.delayMeasure,
+                                    kinds = asked,
                                 })
                                 delayMeasureSaid = started and "Measuring..." or why
                                 delayMeasureAnswers = nil
-                                delayMeasureShowAfter = (started and mode == "plain") or nil
                                 -- Not begun: said where it will be seen, the menu it was asked
                                 -- from closing as it is.
                                 if not started then
@@ -8174,8 +8901,10 @@ end
                                 end
                                 reaper.ImGui_InvisibleButton(ctx, "##instrumentFocusSink", 1, 1)
 
+                                -- Picking writes the instrument's range into From and To, to be
+                                -- changed there; the custom range keeps the one showing.
                                 local function choose(one)
-                                    store.instrument = one.name
+                                    delay_measure.pickInstrument(store, one.name)
                                     saveAppSettings()
                                     reaper.ImGui_CloseCurrentPopup(ctx)
                                 end
@@ -8201,8 +8930,10 @@ end
                                             reaper.ImGui_TextDisabled(ctx, name(store.rangeLow or 60) ..
                                                 " - " .. name(store.rangeHigh or 72))
                                         else
+                                            -- The range picking it starts out with.
+                                            local from, to = delay_measure.instrumentRange(one)
                                             reaper.ImGui_TextDisabled(ctx, string.format("%-10s  %s - %s",
-                                                one.family, name(one.low), name(one.high)))
+                                                one.family, name(from), name(to)))
                                         end
                                     end
                                     reaper.ImGui_EndChild(ctx)
@@ -8220,6 +8951,13 @@ end
                                 reaper.ImGui_EndPopup(ctx)
                             end
 
+                            -- What the Delay heading offers. How it is measured first, in a
+                            -- submenu named for the instrument and the range it is set to: the
+                            -- thing most worth checking before anything is measured. Then what to
+                            -- measure -- the selected articulations or all of them, as their
+                            -- first note, with legato, or with repeats and legato as well. Then
+                            -- the last measurement: how it went, its recordings, and how
+                            -- sensitive its reading is. Last, emptying the column.
                             function delayColumnMenu()
                                 if not reaper.ImGui_BeginPopup(ctx, "delayColumnMenu") then return end
                                 delayInstrumentPickerUp = false
@@ -8227,64 +8965,58 @@ end
                                 if delay_measure then
                                     local busy = delay_measure.running()
                                     local chosenRows = delaySelectedRows()
+                                    local kind = delay_measure.kind
 
-                                    -- How it is measured, first: the instrument decides which
-                                    -- notes are played, and is the thing most worth checking
-                                    -- before anything is.
                                     delayMeasureSettingsMenu()
+
+                                    reaper.ImGui_SeparatorText(ctx, "Measure delay on")
+                                    local measures = {
+                                        { label = "first note", kinds = { kind.first },
+                                          tip = "Its attack: the first note of a phrase. A row that takes\n" ..
+                                                "only legato or repeated notes is left out." },
+                                        { label = "first+legato", kinds = { kind.first, kind.legato },
+                                          tip = "Its attack, and a legato phrase, each note moving on\n" ..
+                                                "from the one before. A row that takes only repeated\n" ..
+                                                "notes is left out." },
+                                        { label = "first+repeat+legato",
+                                          kinds = { kind.first, kind.repeated, kind.legato },
+                                          tip = "Its attack, a legato phrase, and a note struck again on\n" ..
+                                                "the same pitch." },
+                                    }
+                                    local lanesTip = "A row with a Position filter is measured as what it takes.\n" ..
+                                        "An articulation with no lanes of its own, filtering on\n" ..
+                                        "nothing but velocity, is given lanes where its delays differ\n" ..
+                                        "by more than the settings' threshold: one for its legato,\n" ..
+                                        "its repeats, a band of velocities. Show recordings and\n" ..
+                                        "adjust capture changes them."
+                                    local function measureItem(onlySelected, which)
+                                        local label = (onlySelected and "Selected articulations " or "All articulations ")
+                                            .. which.label
+                                        reaper.ImGui_BeginDisabled(ctx, busy or (onlySelected and #chosenRows == 0))
+                                        if reaper.ImGui_Selectable(ctx, label) then
+                                            startDelayMeasurement(delayRowsToMeasure(onlySelected), which.kinds)
+                                            reaper.ImGui_CloseCurrentPopup(ctx)
+                                        end
+                                        reaper.ImGui_EndDisabled(ctx)
+                                        if onlySelected then
+                                            setToolTipFunc("Plays each articulation picked out and times what comes\n" ..
+                                                "out of the track, writing the answer into this column.\n\n" ..
+                                                which.tip .. "\n\n" .. lanesTip .. "\n\n" ..
+                                                "The transport has to be stopped: the articulation script\n" ..
+                                                "times the notes by the edit cursor, which is moved for it\n" ..
+                                                "and put back afterwards.")
+                                        else
+                                            setToolTipFunc("The same, for every articulation and lane in the map.\n\n" ..
+                                                which.tip .. "\n\n" ..
+                                                "The articulation script goes on the track if it is not there\n" ..
+                                                "already, and comes off again afterwards along with the probes.")
+                                        end
+                                    end
+                                    for _, which in ipairs(measures) do measureItem(true, which) end
+                                    for _, which in ipairs(measures) do measureItem(false, which) end
+
                                     reaper.ImGui_Separator(ctx)
-
-                                    reaper.ImGui_BeginDisabled(ctx, busy or #chosenRows == 0)
-                                    if reaper.ImGui_Selectable(ctx, "Measure delay on selected articulations") then
-                                        startDelayMeasurement(delayRowsToMeasure(true), "switch")
-                                        reaper.ImGui_CloseCurrentPopup(ctx)
-                                    end
-                                    reaper.ImGui_EndDisabled(ctx)
-                                    setToolTipFunc("Plays each articulation picked out and times what comes\n" ..
-                                        "out of the track, writing the answer into this column.\n\n" ..
-                                        "What is measured follows the Position filter: an attack where\n" ..
-                                        "it falls on the first note, a transition where it is legato,\n" ..
-                                        "a repeat where it is repeated. A legato is one phrase, each\n" ..
-                                        "note moving on from the one before.\n\n" ..
-                                        "An articulation's lanes are measured with it, each played\n" ..
-                                        "notes that only it takes.\n\n" ..
-                                        "The transport has to be stopped: the articulation script\n" ..
-                                        "times the notes by the edit cursor, which is moved for it\n" ..
-                                        "and put back afterwards.")
-
-                                    reaper.ImGui_BeginDisabled(ctx, busy)
-                                    if reaper.ImGui_Selectable(ctx, "Measure delay on all articulations") then
-                                        startDelayMeasurement(delayRowsToMeasure(false), "switch")
-                                        reaper.ImGui_CloseCurrentPopup(ctx)
-                                    end
-                                    reaper.ImGui_EndDisabled(ctx)
-                                    setToolTipFunc("The same, for every articulation and lane in the map.\n\n" ..
-                                        "The articulation script goes on the track if it is not there\n" ..
-                                        "already, and comes off again afterwards along with the probes.")
-
-                                    reaper.ImGui_Separator(ctx)
-
-                                    -- The two that measure nothing in particular: no
-                                    -- keyswitch is sent and nothing is written. They play
-                                    -- through whatever the track is set to and put up what
-                                    -- they heard, which is for looking at rather than for
-                                    -- filing in a column.
-                                    reaper.ImGui_BeginDisabled(ctx, busy)
-                                    if reaper.ImGui_Selectable(ctx, "Measure what is selected: first note") then
-                                        startDelayMeasurement(nil, "plain", "first")
-                                        reaper.ImGui_CloseCurrentPopup(ctx)
-                                    end
-                                    if reaper.ImGui_Selectable(ctx, "Measure what is selected: legato") then
-                                        startDelayMeasurement(nil, "plain", "legato")
-                                        reaper.ImGui_CloseCurrentPopup(ctx)
-                                    end
-                                    reaper.ImGui_EndDisabled(ctx)
-                                    setToolTipFunc("Measures the track as it stands, without selecting\n" ..
-                                        "anything: no keyswitch is sent and nothing is written.\n" ..
-                                        "What it heard is put up to be looked at.")
-
                                     if busy then
-                                        reaper.ImGui_Separator(ctx)
                                         local state = delay_measure.state() or {}
                                         reaper.ImGui_TextDisabled(ctx, string.format("Measuring %d of %d%s",
                                             state.at or 0, state.of or 0,
@@ -8294,20 +9026,41 @@ end
                                             reaper.ImGui_CloseCurrentPopup(ctx)
                                         end
                                     elseif delayMeasureSaid then
-                                        reaper.ImGui_Separator(ctx)
                                         reaper.ImGui_TextDisabled(ctx, tostring(delayMeasureSaid))
                                     end
 
                                     -- What the last measurement heard, whenever it is wanted
-                                    -- after the fact.
+                                    -- after the fact, and where its lanes and delays are changed.
                                     if not busy and delayMeasureRecords and #delayMeasureRecords > 0 then
-                                        if reaper.ImGui_Selectable(ctx, "Show the recordings") then
+                                        if reaper.ImGui_Selectable(ctx, "Show recordings and adjust capture") then
                                             delayMeasureWindowOpen = true
                                             reaper.ImGui_CloseCurrentPopup(ctx)
                                         end
-                                        setToolTipFunc("What the last measurement played and heard, drawn:\n" ..
-                                            "the sound, the pitch of each note, where each note reached\n" ..
-                                            "the instrument, and where the answer was read.")
+                                        setToolTipFunc("What the last measurement played and heard, drawn: the\n" ..
+                                            "sound, the pitch of each note, where each note reached the\n" ..
+                                            "instrument, and where the answer was read. Where the delays\n" ..
+                                            "and the lanes made of them are changed by hand.")
+                                    end
+
+                                    -- How sensitive the reading is, in a submenu of its own: it is
+                                    -- how what was recorded is read, so it is under the recordings.
+                                    if reaper.ImGui_BeginMenu(ctx, "Sensitivity##delayMeasureSensitivity") then
+                                        -- Drawn by the recordings window too, where moving them
+                                        -- shows what they do. See delaySensitivityControls. With a
+                                        -- background behind each slider, which a menu does not
+                                        -- paint by itself.
+                                        if pushPopupFieldColors then pushPopupFieldColors() end
+                                        delaySensitivityControls("Menu")
+                                        if popPopupFieldColors then popPopupFieldColors() end
+
+                                        reaper.ImGui_Separator(ctx)
+                                        if reaper.ImGui_Selectable(ctx, "Reset sensitivity##delayMeasureResetSensitivity",
+                                            false, reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
+                                            resetDelaySensitivity()
+                                        end
+                                        setToolTipFunc("The four back to their defaults.")
+
+                                        reaper.ImGui_EndMenu(ctx)
                                     end
                                 end
 
@@ -8318,23 +9071,32 @@ end
                                 reaper.ImGui_EndPopup(ctx)
                             end
 
-                            -- How the measuring goes: on which instrument -- which is where on
-                            -- the keyboard the notes go -- and whether what it heard is put up
-                            -- afterwards. Then how sensitive the reading is, in a submenu of its
-                            -- own; whether the advanced settings are used, and those in theirs:
-                            -- how many pitches and velocities, and the numbers that decide how
-                            -- the notes are played and how long they are listened to. Last, how
-                            -- much that comes to for each articulation.
+                            -- How the measuring goes, in a submenu named for the instrument and the
+                            -- range the notes are spread over, in sections: the instrument and its
+                            -- range; how many pitches an attack or a repeat is played at and how
+                            -- many transitions a legato phrase has; the velocities of each; the
+                            -- timings; how far apart two delays have to be to be given lanes; and
+                            -- whether it is rendered and put up afterwards. Then the reset, and how
+                            -- much it all comes to for each articulation.
                             function delayMeasureSettingsMenu()
                                 if not delay_measure then return end
                                 appSettings.delayMeasure = appSettings.delayMeasure or {}
-                                local set = delay_measure.settings(appSettings.delayMeasure)
                                 local store = appSettings.delayMeasure
-                                local changed = false
+                                local set = delay_measure.settings(store)
                                 local name = delay_measure.noteName
-
-                                -- The instrument, which is where on the keyboard the notes go.
                                 local low, high, chosen = delay_measure.rangeFor(set)
+                                if not reaper.ImGui_BeginMenu(ctx, "Settings: " .. chosen .. ", " .. name(low) ..
+                                    " - " .. name(high) .. "##delayMeasureSettings") then
+                                    return
+                                end
+                                local changed = false
+                                local function whole(value, least, most)
+                                    return math.max(least, math.min(most, math.floor(tonumber(value) or least)))
+                                end
+
+                                -- The instrument, which is where on the keyboard the notes go, and
+                                -- the range, which can be changed whichever is picked.
+                                reaper.ImGui_SeparatorText(ctx, "Instrument")
                                 if reaper.ImGui_Button(ctx, chosen .. "##delayInstrument") then
                                     reaper.ImGui_OpenPopup(ctx, "delayInstrumentPicker")
                                 end
@@ -8342,36 +9104,146 @@ end
                                     "keyboard to play: the notes are spread over its range, so a\n" ..
                                     "library that speaks later at the bottom than at the top is\n" ..
                                     "heard doing so. Or a range of your own.")
-                                reaper.ImGui_SameLine(ctx)
-                                reaper.ImGui_TextDisabled(ctx, name(low) .. " - " .. name(high))
                                 delayInstrumentPicker()
 
-                                if chosen == delay_measure.custom then
-                                    reaper.ImGui_PushItemWidth(ctx, math.ceil(appSettings.fontSize / 100 * 55))
-                                    if pushPopupFieldColors then pushPopupFieldColors() end
-                                    local retLow, lowText = reaper.ImGui_InputText(ctx, "From##delayRangeLow",
-                                        name(set.rangeLow))
-                                    local lowNumber = retLow and delay_measure.noteNumber(lowText)
-                                    if lowNumber then store.rangeLow = lowNumber; changed = true end
-                                    reaper.ImGui_SameLine(ctx)
-                                    local retHigh, highText = reaper.ImGui_InputText(ctx, "To##delayRangeHigh",
-                                        name(set.rangeHigh))
-                                    local highNumber = retHigh and delay_measure.noteNumber(highText)
-                                    if highNumber then store.rangeHigh = highNumber; changed = true end
-                                    if popPopupFieldColors then popPopupFieldColors() end
-                                    reaper.ImGui_PopItemWidth(ctx)
-                                    setToolTipFunc("A note name -- C3 is middle C -- or a note number.")
+                                reaper.ImGui_PushItemWidth(ctx, math.ceil(appSettings.fontSize / 100 * 55))
+                                if pushPopupFieldColors then pushPopupFieldColors() end
+                                local retLow, lowText = reaper.ImGui_InputText(ctx, "From##delayRangeLow", name(low))
+                                local lowNumber = retLow and delay_measure.noteNumber(lowText)
+                                if lowNumber then
+                                    delay_measure.setRange(store, lowNumber, nil)
+                                    changed = true
+                                end
+                                reaper.ImGui_SameLine(ctx)
+                                local retHigh, highText = reaper.ImGui_InputText(ctx, "To##delayRangeHigh", name(high))
+                                local highNumber = retHigh and delay_measure.noteNumber(highText)
+                                if highNumber then
+                                    delay_measure.setRange(store, nil, highNumber)
+                                    changed = true
+                                end
+                                if popPopupFieldColors then popPopupFieldColors() end
+                                reaper.ImGui_PopItemWidth(ctx)
+                                setToolTipFunc("A note name -- C3 is middle C -- or a note number. Picking\n" ..
+                                    "an instrument writes its range in, to be changed here. A string\n" ..
+                                    "or wind instrument's starts a fifth below its last note: a\n" ..
+                                    "library often stops short of it, and a note with nothing under\n" ..
+                                    "it times nothing.")
+
+                                reaper.ImGui_PushItemWidth(ctx, math.ceil(appSettings.fontSize / 100 * 90))
+                                if pushPopupFieldColors then pushPopupFieldColors() end
+
+                                reaper.ImGui_SeparatorText(ctx, "Pitches")
+                                local retNotes, notes = reaper.ImGui_InputInt(ctx, "Attacks and repeats##delayNotes", set.notes)
+                                if retNotes then
+                                    store.notes = whole(notes, 1, 16)
+                                    changed = true
+                                end
+                                setToolTipFunc("How many pitches an attack or a repeat is measured at,\n" ..
+                                    "spread over the range.")
+                                local retLegato, legatoNotes = reaper.ImGui_InputInt(ctx,
+                                    "Legato transitions##delayLegatoNotes", set.legatoNotes)
+                                if retLegato then
+                                    store.legatoNotes = whole(legatoNotes, 1, 16)
+                                    changed = true
+                                end
+                                setToolTipFunc("How many transitions a legato phrase has: each note after\n" ..
+                                    "the first is one, moving on from the note before.")
+
+                                reaper.ImGui_SeparatorText(ctx, "Velocities")
+                                local retMany, many = reaper.ImGui_InputInt(ctx, "Attacks and repeats##delayVelocities",
+                                    set.velocities)
+                                if retMany then
+                                    store.velocities = whole(many, 1, 16)
+                                    store.checkVelocity = nil
+                                    changed = true
+                                end
+                                setToolTipFunc("How many velocities an attack or a repeat is played at, from\n" ..
+                                    "the softest to the loudest. A soft attack on a sampled\n" ..
+                                    "instrument is often later than a hard one, and measured at\n" ..
+                                    "more than one, an articulation can be given a lane for each\n" ..
+                                    "band. It multiplies the number of runs.\n\n" ..
+                                    "A row that filters on velocity is played at velocities its\n" ..
+                                    "filter takes.")
+                                local retLegatoMany, legatoMany = reaper.ImGui_InputInt(ctx,
+                                    "Legato##delayLegatoVelocities", set.legatoVelocities)
+                                if retLegatoMany then
+                                    store.legatoVelocities = whole(legatoMany, 1, 16)
+                                    changed = true
+                                end
+                                setToolTipFunc("How many velocities a legato phrase is played at, over the\n" ..
+                                    "same softest and loudest.")
+                                -- The softest and the loudest where either is played at more than
+                                -- one, and the one velocity where either is played at one.
+                                if set.velocities > 1 or set.legatoVelocities > 1 then
+                                    local retLo, lowest = reaper.ImGui_InputInt(ctx, "Softest", set.velocityLow)
+                                    if retLo then
+                                        store.velocityLow = whole(lowest, 1, 127)
+                                        changed = true
+                                    end
+                                    local retHi, highest = reaper.ImGui_InputInt(ctx, "Loudest", set.velocityHigh)
+                                    if retHi then
+                                        store.velocityHigh = whole(highest, 1, 127)
+                                        changed = true
+                                    end
+                                end
+                                if set.velocities == 1 or set.legatoVelocities == 1 then
+                                    local retOne, only = reaper.ImGui_InputInt(ctx, "Velocity", set.velocity)
+                                    if retOne then
+                                        store.velocity = whole(only, 1, 127)
+                                        changed = true
+                                    end
+                                    setToolTipFunc("The velocity what is played at one velocity is played at.")
                                 end
 
-                                local retDebug, debugOn = popupCheckbox("Debug mode", set.debug)
-                                if retDebug then store.debug = debugOn; changed = true end
-                                setToolTipFunc("Put up what was recorded once measuring is done: the\n" ..
-                                    "sound, the pitch of each note, where each note reached the\n" ..
-                                    "instrument and where the answer was read -- for when a\n" ..
-                                    "number looks wrong.")
+                                reaper.ImGui_SeparatorText(ctx, "Timing")
+                                local retGap, gap = reaper.ImGui_InputInt(ctx, "Time between notes (ms)", set.gap)
+                                if retGap then
+                                    store.gap = whole(gap, 100, 4000)
+                                    changed = true
+                                end
+                                setToolTipFunc("How far apart the notes of a legato phrase are, and how\n" ..
+                                    "long before a repeat: long enough for a slow transition to\n" ..
+                                    "be over before the next note comes. A row with a speed\n" ..
+                                    "filter is still given the time it needs -- the articulation\n" ..
+                                    "script is told it by way of the edit cursor.")
+                                local retSettle, settle = reaper.ImGui_InputInt(ctx, "Settle (ms)", set.settle)
+                                if retSettle then
+                                    store.settle = whole(settle, 0, 4000)
+                                    changed = true
+                                end
+                                setToolTipFunc("How long the instrument is left alone after an articulation\n" ..
+                                    "is selected, before the note is played. A sampler loading a\n" ..
+                                    "new set of samples needs this.")
+                                local retWindow, window = reaper.ImGui_InputInt(ctx, "Listen after the last note (ms)",
+                                    set.window)
+                                if retWindow then
+                                    store.window = whole(window, 100, 8000)
+                                    changed = true
+                                end
 
+                                reaper.ImGui_SeparatorText(ctx, "Lanes")
+                                local retThreshold, threshold = reaper.ImGui_InputInt(ctx,
+                                    "Split when delays differ by (ms)##delayLaneThreshold", set.laneThreshold)
+                                if retThreshold then
+                                    store.laneThreshold = whole(threshold, 1, 500)
+                                    changed = true
+                                end
+                                setToolTipFunc("An articulation with no lanes of its own, filtering on\n" ..
+                                    "nothing but velocity, is given a lane for its legato, its\n" ..
+                                    "repeats or a band of its velocities where their delay differs\n" ..
+                                    "from the rest by more than this. A legato lane only where the\n" ..
+                                    "legato was measured, a repeat lane only where the repeats\n" ..
+                                    "were. Show recordings and adjust capture changes them.")
+
+                                if popPopupFieldColors then popPopupFieldColors() end
+                                reaper.ImGui_PopItemWidth(ctx)
+
+                                reaper.ImGui_SeparatorText(ctx, "Measuring")
                                 local retOffline, offlineOn = popupCheckbox("Offline", set.offline)
-                                if retOffline then store.offline = offlineOn; changed = true end
+                                if retOffline then
+                                    store.offline = offlineOn
+                                    changed = true
+                                end
                                 setToolTipFunc("Render the notes rather than play them. Each articulation's\n" ..
                                     "notes go on a MIDI item on the track, which is rendered to a\n" ..
                                     "file in the temporary folder and read back, and the item and\n" ..
@@ -8380,147 +9252,40 @@ end
                                     "The articulation script hears the notes as far apart as they\n" ..
                                     "really are. A row that is only reached by a note played a\n" ..
                                     "precise time after another is said to need measuring live.")
-
-                                -- How sensitive the reading is, in a submenu of its own: it is how
-                                -- what was recorded is read, not what is played, so it is used
-                                -- whether or not the advanced settings are.
-                                if reaper.ImGui_BeginMenu(ctx, "Sensitivity##delayMeasureSensitivity") then
-                                    -- Drawn by the recordings window too, where moving them
-                                    -- shows what they do. See delaySensitivityControls. With a
-                                    -- background behind each slider, which a menu does not paint
-                                    -- by itself.
-                                    if pushPopupFieldColors then pushPopupFieldColors() end
-                                    delaySensitivityControls("Menu")
-                                    if popPopupFieldColors then popPopupFieldColors() end
-
-                                    reaper.ImGui_Separator(ctx)
-                                    if reaper.ImGui_Selectable(ctx, "Reset sensitivity##delayMeasureResetSensitivity",
-                                        false, reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
-                                        delay_measure.resetSensitivity(store)
-                                        changed = true
-                                        -- The last measurement read again at the defaults.
-                                        rereadDelayMeasurement(true)
-                                    end
-                                    setToolTipFunc("The four back to their defaults.")
-
-                                    reaper.ImGui_EndMenu(ctx)
-                                end
-
-                                -- Whether the advanced settings are used: on unless switched off.
-                                -- Off, their submenu is greyed, and what is set in it is kept for
-                                -- when they are on again.
-                                local useAdvanced = set.useAdvanced
-                                local retAdvanced, advancedOn = popupCheckbox("Use advanced settings", useAdvanced)
-                                if retAdvanced then
-                                    store.useAdvanced = advancedOn
-                                    useAdvanced = advancedOn
+                                local retDebug, debugOn = popupCheckbox("Debug mode", set.debug)
+                                if retDebug then
+                                    store.debug = debugOn
                                     changed = true
                                 end
-                                setToolTipFunc("Off, each articulation is measured at one pitch and one\n" ..
-                                    "velocity, and a legato over one interval, with the notes\n" ..
-                                    "played as the defaults play them. What is set under\n" ..
-                                    "Advanced settings is kept for when this is on again.")
+                                setToolTipFunc("Put up what was recorded once measuring is done: the\n" ..
+                                    "sound, the pitch of each note, where each note reached the\n" ..
+                                    "instrument and where the answer was read -- for when a\n" ..
+                                    "number looks wrong.")
 
-                                -- A submenu rather than a switch that unfolds the menu: what is
-                                -- changed most -- the instrument -- is what the menu opens on.
-                                if reaper.ImGui_BeginMenu(ctx, "Advanced settings##delayMeasureAdvanced", useAdvanced) then
-                                    reaper.ImGui_SeparatorText(ctx, "Notes")
-                                    reaper.ImGui_PushItemWidth(ctx, 90)
-                                    if pushPopupFieldColors then pushPopupFieldColors() end
-
-                                    local ret, notes = reaper.ImGui_InputInt(ctx, "Pitches", set.notes)
-                                    if ret then
-                                        store.notes = math.max(1, math.min(16, notes)); changed = true
-                                    end
-                                    setToolTipFunc("How many pitches each articulation is measured at, spread\n" ..
-                                        "over the range. For a legato it is how many transitions its\n" ..
-                                        "phrase has: each note after the first is one, moving on from\n" ..
-                                        "the note before. The answer kept is the middle of what came\n" ..
-                                        "back.")
-
-                                    local retN, many = reaper.ImGui_InputInt(ctx, "Velocities", set.velocities)
-                                    if retN then
-                                        store.velocities = math.max(1, math.min(16, many))
-                                        store.checkVelocity = nil
-                                        changed = true
-                                    end
-                                    setToolTipFunc("How many velocities, from the softest to the loudest. A\n" ..
-                                        "soft attack on a sampled instrument is often later than a\n" ..
-                                        "hard one. It multiplies the number of runs.\n\n" ..
-                                        "A row that filters on velocity is played at velocities its\n" ..
-                                        "filter takes.")
-
-                                    if set.velocities > 1 then
-                                        local retLo, lowest = reaper.ImGui_InputInt(ctx, "Softest", set.velocityLow)
-                                        if retLo then
-                                            store.velocityLow = math.max(1, math.min(127, lowest)); changed = true
-                                        end
-                                        local retHi, highest = reaper.ImGui_InputInt(ctx, "Loudest", set.velocityHigh)
-                                        if retHi then
-                                            store.velocityHigh = math.max(1, math.min(127, highest)); changed = true
-                                        end
-                                    else
-                                        local retOne, only = reaper.ImGui_InputInt(ctx, "Velocity", set.velocity)
-                                        if retOne then
-                                            store.velocity = math.max(1, math.min(127, only)); changed = true
-                                        end
-                                    end
-
-                                    local retGap, gap = reaper.ImGui_InputInt(ctx, "Time between notes (ms)", set.gap)
-                                    if retGap then
-                                        store.gap = math.max(100, math.min(4000, gap)); changed = true
-                                    end
-                                    setToolTipFunc("How far apart the notes of a legato phrase are, and how\n" ..
-                                        "long before a repeat: long enough for a slow transition to\n" ..
-                                        "be over before the next note comes. A row with a speed\n" ..
-                                        "filter is still given the time it needs -- the articulation\n" ..
-                                        "script is told it by way of the edit cursor.")
-
-                                    local retSettle, settle = reaper.ImGui_InputInt(ctx, "Settle (ms)", set.settle)
-                                    if retSettle then
-                                        store.settle = math.max(0, math.min(4000, settle)); changed = true
-                                    end
-                                    setToolTipFunc("How long the instrument is left alone after an articulation\n" ..
-                                        "is selected, before the note is played. A sampler loading a\n" ..
-                                        "new set of samples needs this.")
-
-                                    local retWin, window = reaper.ImGui_InputInt(ctx, "Listen after the last note (ms)",
-                                        set.window)
-                                    if retWin then
-                                        store.window = math.max(100, math.min(8000, window)); changed = true
-                                    end
-
-                                    if popPopupFieldColors then popPopupFieldColors() end
-                                    reaper.ImGui_PopItemWidth(ctx)
-
-                                    reaper.ImGui_Separator(ctx)
-                                    -- What is in this submenu, back as it was. The instrument,
-                                    -- its range and debug mode are not in here, and stay.
-                                    if reaper.ImGui_Selectable(ctx, "Reset advanced settings##delayMeasureReset",
-                                        false, reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
-                                        delay_measure.resetAdvanced(store)
-                                        changed = true
-                                    end
-                                    setToolTipFunc("The pitches and velocities and the timings back to\n" ..
-                                        "their defaults. The instrument, its range, debug mode and\n" ..
-                                        "the sensitivity stay as they are.")
-
-                                    reaper.ImGui_EndMenu(ctx)
+                                reaper.ImGui_Separator(ctx)
+                                if reaper.ImGui_Selectable(ctx, "Reset settings##delayMeasureReset",
+                                    false, reaper.ImGui_SelectableFlags_NoAutoClosePopups()) then
+                                    delay_measure.resetSettings(store)
+                                    changed = true
                                 end
+                                setToolTipFunc("The pitches, the velocities, the timings and the lanes'\n" ..
+                                    "threshold back to their defaults. The instrument, its range,\n" ..
+                                    "offline, debug mode and the sensitivity stay as they are.")
 
-                                -- How much each articulation is checked at, as it stands: what
-                                -- the advanced settings say, or one of each with them off.
-                                local pitches, velocities, intervals = delay_measure.checks(store)
-                                local function many(n, one, more) return n .. " " .. (n == 1 and one or more) end
-                                reaper.ImGui_TextDisabled(ctx, "Checks " .. many(pitches, "pitch", "pitches") .. ", " ..
-                                    many(velocities, "velocity", "velocities") .. ", " ..
-                                    many(intervals, "interval", "intervals"))
-                                setToolTipFunc("For each articulation, at each velocity: an attack or a\n" ..
-                                    "repeat is played at each pitch, and a legato is one phrase\n" ..
-                                    "moving through that many intervals. A row's filters can make\n" ..
-                                    "it fewer.")
+                                -- How much each articulation is checked at, as it stands.
+                                local pitches, velocities, transitions, legatoVelocities = delay_measure.checks(store)
+                                local function count(n, one, more) return n .. " " .. (n == 1 and one or more) end
+                                reaper.ImGui_TextDisabled(ctx, "Checks " .. count(pitches, "pitch", "pitches") ..
+                                    " at " .. count(velocities, "velocity", "velocities") .. "; legato " ..
+                                    count(transitions, "transition", "transitions") .. " at " ..
+                                    count(legatoVelocities, "velocity", "velocities"))
+                                setToolTipFunc("For each articulation: an attack or a repeat is played at\n" ..
+                                    "each pitch and velocity, and a legato is a phrase moving\n" ..
+                                    "through that many transitions at each of its velocities. A\n" ..
+                                    "row's filters can make it fewer.")
 
                                 if changed then saveAppSettings() end
+                                reaper.ImGui_EndMenu(ctx)
                             end
 
                             -- What the AA heading offers: filling the column in, the lengths
