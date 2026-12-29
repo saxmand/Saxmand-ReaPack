@@ -392,6 +392,16 @@ function export.importJsonString(jsonString)
 
                 --#tableInfo = #tableInfo -- luaTable.tableInfo.Title and #luaTable.tableInfo.Title or 0
                 instrumentSettings = luaTable.instrumentSettings and luaTable.instrumentSettings or {}
+                -- Before the defaults are filled in. A map saved without "Recognize
+                -- articulation triggers" written on had no slider for it, so it gets one
+                -- after all the others rather than in the middle, where it would renumber
+                -- every slider after it in the projects using the map. Filled in as on from
+                -- the defaults, it would read as having had one. The generator settles the
+                -- rest the first time the map is saved: see settleRecognizeSliderPlace.
+                if instrumentSettings.recognizeSliderAtEnd == nil
+                    and instrumentSettings.recognizeArticulationsKeyswitches ~= true then
+                    instrumentSettings.recognizeSliderAtEnd = true
+                end
                 for k, v in pairs(default_settings.InstrumentSettings) do
                     if instrumentSettings[k] == nil then 
                         instrumentSettings[k] = v

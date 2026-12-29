@@ -120,10 +120,15 @@ export.list = {
       } } },
       -- "Even Divided" is the same thing the CC column has: with several articulations
       -- selected it spreads the values evenly across them, which is how a velocity-
-      -- switched library is set up. It sits last because it is the only one of the six
+      -- switched library is set up. It sits last because it is the only one of the five
       -- that is about a group of articulations rather than about one.
+      --
+      -- No Outside, which the filters have. A filter's Outside is a range a note has to be
+      -- out of; a velocity has to be set to something, and "outside 40 to 90" does not say
+      -- what. The script moved every note under the top of the range up to it. A row saved
+      -- with it keeps it, sends no velocity, and has its cell ringed: see offersModifier.
       selection = { kind = "velocity",
-        modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside", "Even Divided" },
+        modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Even Divided" },
         default = "Fixed" },
       spacer = false,
     },
@@ -189,7 +194,8 @@ export.list = {
           { "forcePitch1 = -1;" },
           { "forcePitch2 = -1;", after = 1 },
       } } },
-      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within", "Outside" }, default = "Fixed" },
+      -- No Outside, for the reason Velocity has none.
+      selection = { kind = "velocity", modifiers = { "Fixed", "Minimum", "Maximum", "Within" }, default = "Fixed" },
       spacer = false,
     },
     { key = "Transpose", group = "note", order = 430, width = { sample = "Traspose   X" },
@@ -703,6 +709,22 @@ function export.defaultModifiers()
         end
     end
     return defaults
+end
+
+-- Whether a column offers a type, as its options list it.
+--
+-- A row keeps the type it was saved with, so a type a column has since dropped -- Outside,
+-- from Velocity and Pitch -- is still on the rows that had it. The Creator rings those
+-- cells, and the script leaves them out. A column with no list offers whatever it is
+-- given: it has nothing to have dropped.
+function export.offersModifier(columnName, name)
+    local entry = export.find(columnName)
+    local modifiers = entry and entry.selection and entry.selection.modifiers
+    if not modifiers then return true end
+    for _, offered in ipairs(modifiers) do
+        if offered == name then return true end
+    end
+    return false
 end
 
 -- Whether a spacer button follows the column's options in the popup.

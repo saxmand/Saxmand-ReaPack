@@ -7100,12 +7100,25 @@ len > 0 ? (
                                         end
                                     end
                             
-                                elseif kind == "velocity" then
-                                    modifyVelocity(id, columnName, row, column, editor.min, editor.max, size)
-                            
-                                elseif kind == "pitchRange" then
-                                    modifyPitchRange(id, columnName, row, column, editor.min, editor.max, size)
-                            
+                                elseif kind == "velocity" or kind == "pitchRange" then
+                                    local startX, startY = reaper.ImGui_GetCursorScreenPos(ctx)
+                                    if kind == "velocity" then
+                                        modifyVelocity(id, columnName, row, column, editor.min, editor.max, size)
+                                    else
+                                        modifyPitchRange(id, columnName, row, column, editor.min, editor.max, size)
+                                    end
+                                    -- A type the column no longer offers, still on a row saved
+                                    -- with it: Outside, on Velocity or Pitch. The script leaves
+                                    -- the cell out, so it is ringed, round both of its fields.
+                                    local saved = tableInfo[row] and tableInfo[row][columnName .. "Type"]
+                                    if saved and saved ~= "" and not features.offersModifier(columnName, saved) then
+                                        local _, y2 = reaper.ImGui_GetItemRectMax(ctx)
+                                        reaper.ImGui_DrawList_AddRect(draw_list, startX, startY, startX + size, y2, colorRed, nil, nil, 2)
+                                        setToolTipFunc(saved .. " is not a type " .. columnName .. " has any more, so the\n" ..
+                                            "script leaves this cell out. Choose another under\n" ..
+                                            "\"Options for " .. columnName .. "\".")
+                                    end
+
                                 elseif kind == "notes" then
                                     modifyNotes(id, columnName, row, column, modify)
                                     -- A lane borrows the row above it, so it has no note of its
@@ -10293,9 +10306,14 @@ end
                             markerChanged, instrumentSettings.useLiveMidiMarker = reaper.ImGui_Checkbox(ctx, "Use JSFX on input FX to register MIDI input", instrumentSettings.useLiveMidiMarker)
                             setToolTipFunc("Adds a small effect to the track's INPUT FX chain that notes what is actually played.\nInput FX never see the track's own items, so the script can tell a live note from one off the timeline instead of guessing.\n\nTwo things rest on knowing which it is:\n\n\226\128\162 A live note goes straight out with no added latency, while a note off the timeline is put back where it was written.\n\226\128\162 \"Stay on last selected articulation\" works either way, and the marker makes it exact. Without it, a note on the timeline that carries no articulation of its own is taken for one you played, so it plays your choice. With the marker it is known for what it is and the recording keeps what it says.\n\nThe effect is added for you when the script is assigned to a track.")
 
-                            if instrumentSettings.usePDC == nil then instrumentSettings.usePDC = true end                             
+                            if instrumentSettings.usePDC == nil then instrumentSettings.usePDC = true end
+                            -- On unless the map says otherwise, as the generator reads it: a
+                            -- map saved before the default changed, with nothing written,
+                            -- is shown -- and sent -- on.
+                            if instrumentSettings.triggerArticulationOnEveryNote == nil then instrumentSettings.triggerArticulationOnEveryNote = true end
                             _, instrumentSettings.triggerArticulationOnEveryNote = reaper.ImGui_Checkbox(ctx, "Trigger articulation on every note", instrumentSettings.triggerArticulationOnEveryNote)
-                            setToolTipFunc("Send out mapped articulation trigger on every note played")
+                            setToolTipFunc("Send the articulation's switches with every note, not only when the\n" ..
+                                "articulation changes. A held keyswitch is held for every note either way.")
                             
                             
                             -- Which position a generated script's own display starts on.
@@ -10464,8 +10482,17 @@ end
                                                 end
                                             else
                                                 newInput, inputString = reaper.ImGui_InputText(ctx, id, t[ i + 1], reaper.ImGui_InputTextFlags_AutoSelectAll() | reaper.ImGui_InputTextFlags_CharsDecimal())
-                                                if newInput and (inputString == "" or (tonumber(inputString) >= 0 and (t[1] == "Channel" and tonumber(inputString) <= 16 or tonumber(inputString) <= 127))) then 
-                                                    instrumentSettings.realtimeTrigger[n][i + 1] = tonumber(inputString)
+                                                -- Taken only as a whole number in range, and as it is typed.
+                                                -- CharsDecimal lets "-", "." and the like through, which are no
+                                                -- number at all while they are typed: compared as one, the
+                                                -- Creator stopped with an error. A channel goes to 16, where
+                                                -- everything else goes to 127 -- 0 is none, as the script reads it.
+                                                local typed = newInput and tonumber(inputString)
+                                                local most = t[1] == "Channel" and 16 or 127
+                                                if newInput and inputString == "" then
+                                                    instrumentSettings.realtimeTrigger[n][i + 1] = nil
+                                                elseif typed and typed == math.floor(typed) and typed >= 0 and typed <= most then
+                                                    instrumentSettings.realtimeTrigger[n][i + 1] = math.tointeger(typed) or typed
                                                 end
                                             end
                                         end
@@ -11913,10 +11940,26 @@ end
                     end 
                 end
 
+                -- What the number fields need to be entered. CharsDecimal lets "-", "." and
+                -- "*" through, which are no number, and a count or a CC is a whole one --
+                -- "1.5" would add a column called CC1.5.
+                local typedNumber = popup ~= "Name" and tonumber(inputString or "")
+                local wantsWhole = popup == "Art" or popup == "CC" or popup == "CC realtime"
+                local notANumberYet = popup ~= "Name" and (not typedNumber
+                    or (wantsWhole and typedNumber ~= math.floor(typedNumber)))
+
                 if newInput and inputString == "" then
                     popup = false
+                elseif newInput and notANumberYet then
+                    -- Not taken, and the popup stays open with it, to be put right. Taken
+                    -- as it was, comparing it stopped the Creator with an error.
+                    newInput = false
                 elseif newInput then
+                    -- "5.0" is 5: a column is CC5, not CC5.0.
                     inputStringNumber = tonumber(inputString)
+                    if inputStringNumber and math.tointeger(inputStringNumber) then
+                        inputStringNumber = math.tointeger(inputStringNumber)
+                    end
                     if popup == "Name" then
                         if newInput and inputString ~= "" then
                             mapName = inputString
