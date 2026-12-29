@@ -338,7 +338,7 @@ local function listScriptRow(row, order)
         scriptFolderCursor = row.id
     end
     if reaper.ImGui_IsItemHovered(ctx) and isDoubleClick then
-        if browserMode ~= "" then useForMode() else addScript() end
+        activateFocusedScript()
     end
     -- The outline that used to be drawn round the row the arrows were on has gone: the
     -- row the arrows are on is now lit like any other selected row, folders included, so
@@ -673,7 +673,7 @@ function drawScriptsAsColumns()
                     pickScript(entry.script.index, order)
                 end
                 if reaper.ImGui_IsItemHovered(ctx) and isDoubleClick then
-                    if browserMode ~= "" then useForMode() else addScript() end
+                    activateFocusedScript()
                 end
             end
         end
@@ -690,7 +690,7 @@ function drawScriptsAsColumns()
                 pickScript(entry.script.index, order)
             end
             if reaper.ImGui_IsItemHovered(ctx) and isDoubleClick then
-                if browserMode ~= "" then useForMode() else addScript() end
+                activateFocusedScript()
             end
         end
         reaper.ImGui_EndChild(ctx)
@@ -820,8 +820,17 @@ function pickScript(index, order)
     pendingMetadata = nil
 end
 
-function updateCloudLibrary()
+-- The copy on disk is only replaced by something that is a library. A download that did not
+-- get through (no network, or the server answering with an error page) used to leave the
+-- Database list empty until an update that did. Asked for with the button, a failed update
+-- says so; switching to the Database view keeps quiet, so working offline does not bring up
+-- a popup every time.
+function updateCloudLibrary(sayIfNot)
     local text = articulation_scripts_library.readSharedText()
+    if not (text and text:find("//json:", 1, true)) then
+        if sayIfNot then libraryUpdateFailed = true end
+        return
+    end
     export.writeFile(database_path, text)
     database_articulation_scripts = {}
     readCloudDatabase()
@@ -1111,7 +1120,7 @@ local function loop()
             if database_focus == "Database" and b == "Database" then
                 reaper.ImGui_SameLine(ctx)
                 if reaper.ImGui_Button(ctx, "update database") or (cmd and reaper.ImGui_IsKeyPressed(ctx, reaper.ImGui_Key_U(), false)) then
-                    updateCloudLibrary()
+                    updateCloudLibrary(true)
                 end
                 setToolTipFunc("Update to latest online database.\n - Press cmd+u to update")
 
@@ -1405,6 +1414,20 @@ local function loop()
             else
                 useForConverter()
             end
+        end
+
+        -- What double-clicking a script does, wherever it is double-clicked.
+        --
+        -- Defined here rather than written out at each row, because `browserMode` is a
+        -- local of this function: the List and Columns views draw their rows from
+        -- functions at the top of the file, where that name means the global of the same
+        -- name, which is nil. `nil ~= ""` is true, so those two views read every
+        -- double-click as a selection mode and handed the script to the converter
+        -- instead of adding it to the track -- while the Table view, drawn inline here,
+        -- saw the real value and worked. One place that can see the real value, called
+        -- from all three.
+        function activateFocusedScript()
+            if browserMode ~= "" then useForMode() else addScript() end
         end
 
         function useForConverter()
@@ -1823,7 +1846,7 @@ local function loop()
                             end
 
                             if (v == "Name" or v == "Time") and reaper.ImGui_IsItemHovered(ctx) and isDoubleClick then
-                                if browserMode ~= "" then useForMode() else addScript() end
+                                activateFocusedScript()
                             end
                         end
 
@@ -2268,6 +2291,13 @@ local function loop()
                     table.concat(uploadFailed, "\n  ", 1, math.min(#uploadFailed, 8))
             end
             popupOkDescription = said
+            reaper.ImGui_OpenPopup(ctx, popupOkTitle)
+        end
+        -- Set by updateCloudLibrary when the button's update did not get the library.
+        if libraryUpdateFailed then
+            libraryUpdateFailed = nil
+            popupOkTitle = "Database not updated"
+            popupOkDescription = "The online database could not be read, so the list is as it was."
             reaper.ImGui_OpenPopup(ctx, popupOkTitle)
         end
         if popupOkTitle then
