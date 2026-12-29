@@ -717,9 +717,13 @@ function export.others()
     reaper.ImGui_SeparatorText(ctx, "App settings")
 
     -- Read out of REAPER's startup file as the menu opens, not on every frame it is open:
-    -- it is a file on disk, and nothing but this box changes it while the menu is up.
+    -- it is a file on disk, and nothing but this box changes it while the menu is up. A
+    -- line of ours from before, which did not say it was REAPER starting the server, is put
+    -- right as it is read, or the Articulations List would not be opened again.
     if startupOn == nil or reaper.ImGui_IsWindowAppearing(ctx) then
-        startupOn = startup_action.isOn(startupCommand())
+        local command = startupCommand()
+        startup_action.bringUpToDate(command)
+        startupOn = startup_action.isOn(command)
     end
     if reaper.ImGui_Checkbox(ctx, "Start the Background Server with REAPER", startupOn) then
         local command = startupCommand()
@@ -729,7 +733,8 @@ function export.others()
         startupOn = startup_action.isOn(command)
     end
     setToolTipFunc("Starts the Background Server as REAPER starts, so everything it does\n" ..
-        "is running before a surface is opened.\n\n" ..
+        "is running before a surface is opened. The Articulations List is opened\n" ..
+        "again too, if it was open when REAPER was last closed.\n\n" ..
         "It is a line in the __startup.lua in REAPER's Scripts folder. Unticking\n" ..
         "takes the line out again and leaves the rest of the file as it was.")
 

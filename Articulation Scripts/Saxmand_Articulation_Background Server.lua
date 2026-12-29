@@ -277,6 +277,23 @@ function setToggleCommandState(commandID, forceState, ensureBackgroundServer)
     end
 end
 
+-- Started by REAPER as it starts -- the line the "Start the Background Server with REAPER"
+-- box puts in REAPER's startup file says so -- the server opens the Articulations List (the
+-- List Overview Surface) again if it was open when REAPER was last closed. Started by a
+-- surface, it opens nothing the surface did not ask for. The list's state is kept as it
+-- changes: see the loop.
+local startup_action = require("startup_action")
+local listOverviewWasOnKey = "listOverviewWasOn"
+if ownCommandName and ownCommandName ~= "" then
+    -- A line put there before it said so is put right, so the next start is known for
+    -- what it is. Only ours: a file that does not start the server is not touched.
+    startup_action.bringUpToDate("_" .. ownCommandName)
+end
+if startup_action.takeStartedWithReaper()
+        and reaper.GetExtState("articulationMapOnDevice", listOverviewWasOnKey) == "1" then
+    setToggleCommandState(listOverview_command_id, true, false)
+end
+
 local showToolTip = true
 function setToolTipFunc(text, color)
     if showToolTip and text then  
@@ -1126,6 +1143,12 @@ local function loop()
         end
     end
 
+    -- Kept on disk as it changes -- the first pass too -- so that the next time REAPER
+    -- starts the server, the list is opened again if it was open: see where the server starts.
+    if listOverview_command_state ~= last_listOverview_command_state then
+        reaper.SetExtState("articulationMapOnDevice", listOverviewWasOnKey,
+            listOverview_command_state and "1" or "0", true)
+    end
     last_listOverview_command_state = listOverview_command_state
 
     local converter_command_state = reaper.GetToggleCommandState(converter_command_id) == 1

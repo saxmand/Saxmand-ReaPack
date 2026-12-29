@@ -33,12 +33,29 @@ function M.commandName(serverPath)
     return "_" .. name
 end
 
+-- What the line leaves for the server as it starts it, so the server can tell REAPER
+-- starting it from a surface starting it: only then does it open again what was open when
+-- REAPER last closed -- the Articulations List. Not kept on disk, so it is gone by the next
+-- time REAPER starts, and the server takes it as it reads it.
+M.startedSection = "articulationMapOnDevice"
+M.startedKey = "startedWithReaper"
+
 -- The line that starts it. It asks for the action before running it, so a server that has
 -- since been uninstalled leaves REAPER starting as it always did, rather than running
 -- action 0. In a block of its own, so its local is nobody else's.
 function M.line(command)
     return 'do local id = reaper.NamedCommandLookup("' .. command ..
-        '") if id ~= 0 then reaper.Main_OnCommand(id, 0) end end'
+        '") if id ~= 0 then reaper.SetExtState("' .. M.startedSection .. '", "' ..
+        M.startedKey .. '", "1", false) reaper.Main_OnCommand(id, 0) end end'
+end
+
+-- Whether REAPER started the server just now, as the line says. Asked once, as the server
+-- starts: the answer is taken as it is read, so a later start in the same session is a
+-- surface's.
+function M.takeStartedWithReaper()
+    if reaper.GetExtState(M.startedSection, M.startedKey) ~= "1" then return false end
+    reaper.DeleteExtState(M.startedSection, M.startedKey, false)
+    return true
 end
 
 -- The file's lines. A file ending in a newline gives an empty last line, which is what
@@ -64,10 +81,48 @@ function M.has(text, command)
     return false
 end
 
+-- Whether a line of the file is this one, a line ending of Windows' aside.
+local function isLine(line, wanted)
+    return (line:gsub("\r$", "")) == wanted
+end
+
+-- Whether the file's text has the line as it is written now.
+function M.isCurrent(text, command)
+    if type(text) ~= "string" or not command then return false end
+    local current = M.line(command)
+    for _, line in ipairs(lines(text)) do
+        if isLine(line, current) then return true end
+    end
+    return false
+end
+
+-- The line as it was written before it said it was REAPER starting the server. It starts
+-- the server all the same, but the server cannot tell it from a surface starting it, and
+-- so opens nothing it had open: see M.bringUpToDate.
+local function isEarlier(line, command)
+    return isLine(line, 'do local id = reaper.NamedCommandLookup("' .. command ..
+        '") if id ~= 0 then reaper.Main_OnCommand(id, 0) end end')
+end
+
 -- The text with the server started at the end of it. Unchanged where it is started already.
+-- Our line from before is put right where it stands -- the first of them; a second would
+-- start the server twice, and goes. A line of the user's own that starts it is theirs, and
+-- is left as it is.
 function M.with(text, command)
     text = text or ""
-    if M.has(text, command) then return text end
+    if M.isCurrent(text, command) then return text end
+    if M.has(text, command) then
+        local kept, replaced = {}, false
+        for _, line in ipairs(lines(text)) do
+            if not isEarlier(line, command) then
+                kept[#kept + 1] = line
+            elseif not replaced then
+                kept[#kept + 1] = M.line(command) .. (line:match("\r$") or "")
+                replaced = true
+            end
+        end
+        return table.concat(kept, "\n")
+    end
     if text ~= "" and text:sub(-1) ~= "\n" then text = text .. "\n" end
     return text .. M.marker .. "\n" .. M.line(command) .. "\n"
 end
@@ -121,6 +176,27 @@ function M.set(command, on, path)
         f:close()
     end
     return M.isOn(command, path) == on
+end
+
+-- Puts right our line from before, which started the server without saying it was REAPER
+-- starting it. Asked as the server starts and as the menu reads the box, so a line written
+-- before is put right without the box having to be ticked again. A file that does not start
+-- the server is not touched, nor one that is as it should be, nor a line of the user's own.
+-- Answers whether the file has the line as it is written now.
+function M.bringUpToDate(command, path)
+    if not command then return false end
+    path = path or M.file()
+    local before = read(path)
+    if not M.has(before, command) or M.isCurrent(before, command) then
+        return M.isCurrent(before, command)
+    end
+    local after = M.with(before, command)
+    if after == before then return false end
+    local f = io.open(path, "w")
+    if not f then return false end
+    f:write(after)
+    f:close()
+    return M.isCurrent(read(path), command)
 end
 
 return M
