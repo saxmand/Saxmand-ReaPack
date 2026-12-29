@@ -2952,6 +2952,7 @@ local DELAY_LEVEL = { 0x66CCFFFF, 0xFFAA55FF }
 local DELAY_BANDS = { 0xCC88FFAA, 0x88FFCCAA, 0xFFDD66AA, 0xFF7799AA, 0x77AAFFAA, 0xBBBBBBAA }
 local DELAY_SENT, DELAY_PASSED = 0x777777FF, 0xEEEEEEFF
 local DELAY_ANSWER, DELAY_RAW, DELAY_WRONG = 0x66FF66FF, 0xCC88FF88, 0xFF6666FF
+local DELAY_PLAYHEAD = 0xFFDD33FF
 
 local function delayRecordLabel(i, rec)
     local parts = { string.format("%d. %s", i, tostring(rec.title or "?")), tostring(rec.kind or "") }
@@ -2990,11 +2991,13 @@ local function drawDelayCurve(draw, curve, x, y, width, height, longest, top, fi
     end
 end
 
--- The run's curves on one time line, the first note going out at the left edge.
-local function drawDelayRecordGraph(rec, width, height)
+-- The run's curves on one time line, the first note going out at the left edge. What is
+-- playing, if it is one of this run's passes, is a line moving along them: `playingPath` and
+-- `playingAt` as delay_measure.clipPlaying says them.
+local function drawDelayRecordGraph(rec, width, height, playingPath, playingAt)
     local draw = reaper.ImGui_GetWindowDrawList(ctx)
     local x, y = reaper.ImGui_GetCursorScreenPos(ctx)
-    reaper.ImGui_InvisibleButton(ctx, "##delayRecordGraph", width, height)
+    local clicked = reaper.ImGui_InvisibleButton(ctx, "##delayRecordGraph", width, height)
     local hovered = reaper.ImGui_IsItemHovered(ctx)
     reaper.ImGui_DrawList_AddRectFilled(draw, x, y, x + width, y + height, DELAY_BACK)
     reaper.ImGui_DrawList_AddRect(draw, x, y, x + width, y + height, DELAY_EDGE)
@@ -3015,6 +3018,18 @@ local function drawDelayRecordGraph(rec, width, height)
     end
     if loudest <= 0 then loudest = 1 end
     local function across(bucket) return x + width * (bucket / longest) end
+
+    -- A click plays from where it lands: in the pass playing, or else in the last, whose
+    -- notes are the ones marked. A clip starts with the first note, as the curves do.
+    local playingPass
+    for _, pass in ipairs(passes) do
+        if playingPath and pass.clip == playingPath then playingPass = pass end
+    end
+    if clicked then
+        local mx = reaper.ImGui_GetMousePos(ctx)
+        delay_measure.playClip((playingPass or last).clip,
+            math.max(0, (mx - x) / width * longest * ms / 1000))
+    end
 
     reaper.ImGui_DrawList_PushClipRect(draw, x, y, x + width, y + height, true)
 
@@ -3075,6 +3090,15 @@ local function drawDelayRecordGraph(rec, width, height)
         end
     end
 
+    -- Where what is playing has got to, on the same time line: a second in is a second
+    -- after the first note went out.
+    if playingPass and playingAt then
+        local px = across(playingAt * 1000 / ms)
+        reaper.ImGui_DrawList_AddLine(draw, px, y, px, y + height, DELAY_PLAYHEAD, 2)
+        reaper.ImGui_DrawList_AddText(draw, px + 4, y + 20, DELAY_PLAYHEAD,
+            string.format("%.0f ms", playingAt * 1000))
+    end
+
     -- Where the mouse is, in milliseconds from the first note going out.
     if hovered then
         local mx = reaper.ImGui_GetMousePos(ctx)
@@ -3084,6 +3108,45 @@ local function drawDelayRecordGraph(rec, width, height)
     end
 
     reaper.ImGui_DrawList_PopClipRect(draw)
+end
+
+-- A button a pass to listen to what it played, in the colour of its level on the graph: a
+-- repeat is the note alone and then with its repeat. The one playing says Stop. Played with
+-- SWS's preview (see delay_measure's Listening back), so without SWS they are greyed and say
+-- so; a pass with no clip -- nothing heard, or the file gone -- is greyed too.
+local function drawDelayRecordPlayers(rec, playingPath)
+    local passes = rec.passes or {}
+    if #passes == 0 then return end
+    local canPlay = delay_measure.canPlay()
+    for which, pass in ipairs(passes) do
+        if which > 1 then reaper.ImGui_SameLine(ctx) end
+        local isPlaying = playingPath ~= nil and pass.clip == playingPath
+        local there = pass.clip ~= nil and reaper.file_exists(pass.clip)
+        local label = (#passes == 1 and "Play")
+            or (which == 1 and "Play the note alone")
+            or (which == 2 and "Play it with the repeat")
+            or ("Play pass " .. which)
+        reaper.ImGui_BeginDisabled(ctx, not (canPlay and there))
+        reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), DELAY_LEVEL[which] or 0xAAAAAAFF)
+        if reaper.ImGui_Button(ctx, (isPlaying and "Stop" or label) .. "##delayRecordPlay" .. which) then
+            if isPlaying then delay_measure.stopClip() else delay_measure.playClip(pass.clip, 0) end
+        end
+        reaper.ImGui_PopStyleColor(ctx)
+        reaper.ImGui_EndDisabled(ctx)
+        if not canPlay then
+            setToolTipFunc("Listening back needs the SWS extension.")
+        elseif not there then
+            setToolTipFunc("Nothing of this pass was kept to listen to: nothing was\n" ..
+                "heard, or the recording has been cleared away since.")
+        else
+            setToolTipFunc("Listen to what this pass played, with a line along the curves\n" ..
+                "where it has got to. Click the curves to play from there.")
+        end
+    end
+    if not canPlay then
+        reaper.ImGui_SameLine(ctx)
+        reaper.ImGui_TextDisabled(ctx, "Listening back needs the SWS extension.")
+    end
 end
 
 -- The same run as numbers: per note, when it went in and came out, what velocity it was sent
@@ -3283,10 +3346,13 @@ function delaySensitivityControls(id)
 end
 
 -- Called off as the window closes: the track is handed back there and then, there being no
--- next frame to wait for the notes in. See delay_measure.cancel.
+-- next frame to wait for the notes in. See delay_measure.cancel. What the recordings
+-- sounded like goes too: the clips are in the temporary folder, and nothing but this window
+-- plays them.
 function stopDelayMeasurement()
-    if not (delay_measure and delay_measure.running()) then return end
-    delay_measure.cancel("Closed.", true)
+    if not delay_measure then return end
+    if delay_measure.running() then delay_measure.cancel("Closed.", true) end
+    delay_measure.clearClips()
 end
 
 function drawDelayMeasureWindow()
@@ -3317,6 +3383,8 @@ function drawDelayMeasureWindow()
                 if not said then reaper.ImGui_PushStyleColor(ctx, reaper.ImGui_Col_Text(), DELAY_WRONG) end
                 if reaper.ImGui_Selectable(ctx, label .. "  --  " .. (said or "no answer") ..
                     "##delayRecord" .. i, i == delayMeasurePick) then
+                    -- Another run picked: what was playing is not on the graph any more.
+                    if i ~= delayMeasurePick then delay_measure.stopClip() end
                     delayMeasurePick = i
                 end
                 if not said then reaper.ImGui_PopStyleColor(ctx) end
@@ -3337,10 +3405,15 @@ function drawDelayMeasureWindow()
                     reaper.ImGui_TextColored(ctx, DELAY_WRONG, "Not measured: " .. tostring(rec.unreachable))
                 end
 
+                -- What each pass sounded like, and where it has got to while it plays.
+                local playingPath, playingAt = delay_measure.clipPlaying()
+                drawDelayRecordPlayers(rec, playingPath)
+
                 local width = reaper.ImGui_GetContentRegionAvail(ctx)
-                drawDelayRecordGraph(rec, math.max(200, width), 260)
+                drawDelayRecordGraph(rec, math.max(200, width), 260, playingPath, playingAt)
                 reaper.ImGui_TextDisabled(ctx, "blue: level   orange: level with the repeat   " ..
-                    "colours: each pitch   grey: into the script   white: to the instrument   green: answer")
+                    "colours: each pitch   grey: into the script   white: to the instrument   green: answer   " ..
+                    "yellow: playing -- click the curves to play from there")
 
                 drawDelayRecordTable(rec)
 
@@ -3359,7 +3432,11 @@ function drawDelayMeasureWindow()
         end
         reaper.ImGui_End(ctx)
     end
-    if not open then delayMeasureWindowOpen = false end
+    if not open then
+        delayMeasureWindowOpen = false
+        -- Nothing plays on behind a window that is gone.
+        delay_measure.stopClip()
+    end
 end
 
 -- The measurement in hand, in a popup over the window while it runs: how far it has got,
