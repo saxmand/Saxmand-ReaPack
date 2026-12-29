@@ -4994,7 +4994,7 @@ len > 0 ? (
         end
         
         local legatoSelection = {"First", "Legato", "Repeated", "First+Repeated", "Any"}
-        local legatoInfo = {"Trigger on the first note of a phrase.\nThis is only useful for monophonic material.", "Trigger on notes connected to the first note, eg the legato note after.", "Trigger if a note is repeated by being connected to the previous note", "Trigger if a note is the first note or repeated by being connected to the previous note", "Trigger anytime. This might be useful when using layers"}
+        local legatoInfo = {"Trigger on the first note of a phrase.\nOn a row with no lanes, every note is made the first of one.\nThis is only useful for monophonic material.", "Trigger on notes connected to the first note, eg the legato note after.", "Trigger if a note is repeated by being connected to the previous note", "Trigger if a note is the first note or repeated by being connected to the previous note", "Trigger anytime. This might be useful when using layers"}
         local legatoKeys = {"F", "L", "R", "X", "A"}
 
         local liveArticulationSelection = {"Live"}

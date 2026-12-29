@@ -97,6 +97,13 @@ local function testsPosition(row)
   return p == "Legato" or p == "First" or p == "Repeated" or p == "First+Repeated"
 end
 
+-- An articulation that is one First row and no lanes ("Force First"). The generator makes
+-- no test of its First: every note of the articulation is made the first of a phrase, and
+-- takes the row wherever it falls.
+local function forcesFirst(rows)
+  return #rows == 1 and rows[1].Position == "First"
+end
+
 -- Whether a row keeps the note's place in the phrase for the next note: any row with a
 -- Position, except one for the later notes of a chord.
 local function keepsPosition(row)
@@ -156,10 +163,13 @@ end
 -- turned out to be (length, in milliseconds; nil where that is not known, which no length
 -- filter applies to), and the note a legato row marked for the later notes of a chord
 -- (usingLegato, -1 for none).
-function PreDelayOverlay.takes(art, note)
+--
+-- forced: the row is a First with no lanes under it, which asks nothing of where the note
+-- falls (see forcesFirst).
+function PreDelayOverlay.takes(art, note, forced)
   local passes = PreDelayOverlay.passes
   local Position = art.Position
-  if not positionPasses(Position, note) then return false end
+  if not forced and not positionPasses(Position, note) then return false end
   -- interval. Not asked of a row that is only for the first note of a phrase, and only of
   -- that row: the script leaves the test out where the row's Position is First. A row for
   -- First+Repeated is asked it on a first note too.
@@ -203,8 +213,9 @@ end
 -- it with no Delay means no delay, whatever the rows after it would have said. The last
 -- row to take it used to win, which drew a later row's delay wherever two rows matched.
 function PreDelayOverlay.delayFor(rows, note)
+  local forced = forcesFirst(rows)
   for _, row in ipairs(rows) do
-    if PreDelayOverlay.takes(row, note) then return tonumber(row.Delay) end
+    if PreDelayOverlay.takes(row, note, forced) then return tonumber(row.Delay) end
   end
   return nil
 end
@@ -215,7 +226,7 @@ end
 -- A lone row with a Position test keeps every note of its articulation, whether the test
 -- let the note through or not -- it is the only row there is, and a Legato row that kept
 -- only the notes it let through would never let one through. A lone Any row keeps the
--- notes it takes.
+-- notes it takes, and so does a lone First, which is no test (see forcesFirst).
 --
 -- A group with lanes where a row asks a Position keeps every note too, whichever row took
 -- it, or none -- but not a note a row for the later notes of a chord took. Kept only where
@@ -223,9 +234,10 @@ end
 -- and kept nothing, and the Legato row never played. A group whose rows only say Any keeps
 -- a note where the row that ran keeps it.
 function PreDelayOverlay.decideRows(rows, note)
+  local forced = forcesFirst(rows)
   local took
   for _, row in ipairs(rows) do
-    if PreDelayOverlay.takes(row, note) then took = row; break end
+    if PreDelayOverlay.takes(row, note, forced) then took = row; break end
   end
   local keeps = false
   if #rows > 1 then
@@ -239,7 +251,7 @@ function PreDelayOverlay.decideRows(rows, note)
       keeps = took ~= nil and keepsPosition(took)
     end
   elseif rows[1] and keepsPosition(rows[1]) then
-    keeps = testsPosition(rows[1]) or took ~= nil
+    keeps = (testsPosition(rows[1]) and not forced) or took ~= nil
   end
   return took, keeps
 end

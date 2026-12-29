@@ -213,17 +213,19 @@ end
 
 -- Whether a row's Position is the only row there is for its articulation.
 --
--- Position is a test: a row with First, Legato, Repeated or First+Repeated takes only the
--- notes in that position. With lanes under it, a lane takes the rest. With none, the rest
--- get the articulation's keyswitches and none of the row's settings -- which is allowed, and
+-- Position is a test: a row with Legato, Repeated or First+Repeated takes only the notes in
+-- that position. With lanes under it, a lane takes the rest. With none, the rest get the
+-- articulation's keyswitches and none of the row's settings -- which is allowed, and
 -- sometimes meant, but easily not, so the Creator marks it. Any takes every note, so it is
 -- never alone in that sense, and a lane is never alone.
+--
+-- Nor is First on a row with no lanes ("Force First"): the generator makes it no test, but
+-- makes every note of the articulation the first of a phrase. Every note has the row.
 function export.positionAlone(tableInfo, row)
     local art = tableInfo and tableInfo[row]
     if not art or art.isLane then return false end
     local position = art.Position
-    if position ~= "First" and position ~= "Legato" and position ~= "Repeated"
-        and position ~= "First+Repeated" then
+    if position ~= "Legato" and position ~= "Repeated" and position ~= "First+Repeated" then
         return false
     end
     local below = tableInfo[row + 1]
