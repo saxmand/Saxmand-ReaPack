@@ -62,17 +62,77 @@ function findWindow(proc, match) {
   return null;
 }
 
+// Where Lua says Kontakt's picture is, read fresh: null while the window is in the frame
+// it opened in (ask the window), or the point to measure the offsets from once something
+// has taken it into a window of its own. Lua keeps this file up to date for as long as we
+// run, because the window can be taken at any moment -- including after the job was
+// written, which is the usual way round.
+function readOrigin(job) {
+  if (!job.originPath) return null;
+  var text = readText(job.originPath);
+  if (!text) return null;
+  var parts = String(text).trim().split(/\s+/);
+  if (parts[0] !== '1') return null;
+  var x = parseFloat(parts[1]), yUp = parseFloat(parts[2]);
+  if (isNaN(x) || isNaN(yUp)) return null;
+  // macOS screen coordinates count upwards from the bottom of the primary display; clicks
+  // are posted in the space that counts downwards from its top.
+  var h = $.NSScreen.screens.objectAtIndex(0).frame.size.height;
+  return [x, h - yUp];
+}
+
+// Null when it has no window of its own to find -- which is not a failure in itself, only
+// if nothing tells us where it went instead. Waiting the full timeout for a window that
+// has been embedded would be ten seconds of nothing, so the wait ends as soon as Lua says
+// that is what happened.
 function waitForPluginWindow(proc, job) {
   return waitFor(function () {
-    return findWindow(proc, function (n) { return n === job.fxTitle; })
+    var win = findWindow(proc, function (n) { return n === job.fxTitle; })
       || findWindow(proc, function (n) { return n.indexOf(job.fxTitle) >= 0; });
-  }, job.windowTimeout || 10);
+    if (win) return win;
+    return readOrigin(job) ? 'embedded' : null;
+  }, job.windowTimeout || 10) || null;
+}
+
+// win may be null: a plugin window taken into another window (ReaFXtive's embedded FX
+// windows, a device rack) is no longer a window of REAPER's to raise, and bringing
+// REAPER to the front is then the whole of it - whatever is holding the picture comes
+// with it.
+// The window, or null when it has been embedded and Lua is telling us where it is. Not
+// finding it with nothing to fall back on is the end of the run: every click from here
+// would be aimed at a guess.
+function pluginWindow(proc, job) {
+  var win = waitForPluginWindow(proc, job);
+  if (win === 'embedded') return null;
+  if (!win && (readOrigin(job) || job.frameChanged)) return null;
+  if (!win) throw new Error('Plugin window not found: ' + job.fxTitle);
+  return win;
 }
 
 function raise(proc, win) {
   proc.frontmost = true;
-  try { win.actions.byName('AXRaise').perform(); } catch (e) {}
+  if (win) { try { win.actions.byName('AXRaise').perform(); } catch (e) {} }
   waitFor(function () { return proc.frontmost(); }, 1, 0.03);
+}
+
+// The point the click offsets are measured from, in the top-left-origin space clicks are
+// posted in. Normally the plugin window's own top-left, asked of the window. Once the
+// window has been taken into another one there is no frame to ask about and no window to
+// find, so Lua works the point out from the picture's client area and passes it here --
+// in macOS screen coordinates, which count upwards from the bottom of the primary
+// display, hence the flip.
+function clickOrigin(win, job) {
+  var live = readOrigin(job);
+  if (live) return live;
+  // Nothing live to read (an older caller, or the file could not be read) and the frame
+  // had already gone when the job was written: the point it held then is all there is.
+  if (!win && job.frameChanged && job.originX !== undefined && job.originYUp !== undefined) {
+    var h = $.NSScreen.screens.objectAtIndex(0).frame.size.height;
+    return [job.originX, h - job.originYUp];
+  }
+  if (!win) throw new Error('Kontakt has no window of its own and no origin to click from');
+  var pos = win.position();
+  return [pos[0], pos[1]];
 }
 
 // Mouse position in top-left-origin screen coords (same space as System Events / CGEvent).
@@ -103,8 +163,8 @@ function click(x, y) {
 // Kontakt draws the menu inside its own view, so there is no popup window to wait for.
 function openFilesMenu(proc, win, job) {
   raise(proc, win);
-  var pos = win.position();
-  status('STEP click Files button (offset ' + job.clickX + ',' + job.clickY + ', window at ' + pos + ')');
+  var pos = clickOrigin(win, job);
+  status('STEP click Files button (offset ' + job.clickX + ',' + job.clickY + ', origin at ' + pos + ')');
   click(pos[0] + job.clickX, pos[1] + job.clickY);
 }
 
@@ -141,29 +201,31 @@ function doCheck(job) {
 }
 
 // Counts down, then returns the mouse position relative to the window's top-left.
-function countdownOffset(win, label, seconds) {
+function countdownOffset(win, job, label, seconds) {
   for (var s = seconds; s > 0; s--) {
     status('COUNTDOWN ' + label + ' ' + s);
     delay(1);
   }
   var m = mouseTopLeft();
-  var pos = win.position();
+  // Measured from the same point the clicks are made from, so an offset taken while the
+  // window is embedded is still right once it is floating, and the other way round.
+  var pos = clickOrigin(win, job);
   return { x: Math.round(m.x - pos[0]), y: Math.round(m.y - pos[1]) };
 }
 
 // Two points: the Files button, then (after we click it ourselves) the "Load..." menu item.
 function doCalibrate(job) {
   var proc = reaperProcess();
-  var win = waitForPluginWindow(proc, job);
-  if (!win) throw new Error('Plugin window not found: ' + job.fxTitle);
+  var win = pluginWindow(proc, job);
+  if (!win) status('STEP no window of its own (embedded); measuring from the origin Lua gives');
 
-  var files = countdownOffset(win, 'Files', job.countdown || 5);
+  var files = countdownOffset(win, job, 'Files', job.countdown || 5);
   status('OFFSET files ' + files.x + ' ' + files.y);
   job.clickX = files.x;
   job.clickY = files.y;
   openFilesMenu(proc, win, job);
 
-  var load = countdownOffset(win, 'Load', job.countdown || 5);
+  var load = countdownOffset(win, job, 'Load', job.countdown || 5);
   status('OFFSET load ' + load.x + ' ' + load.y);
   se.keyCode(53); // escape: close the menu again
 }
@@ -173,15 +235,17 @@ function doLoad(job) {
   var isDialog = function (n) { return n !== job.fxTitle && n.indexOf(job.dialogTitle) >= 0; };
 
   status('STEP wait for plugin window: ' + job.fxTitle);
-  var win = waitForPluginWindow(proc, job);
-  if (!win) throw new Error('Plugin window not found: ' + job.fxTitle);
+  var win = pluginWindow(proc, job);
+  if (!win) {
+    status('STEP no window of its own (embedded in another window); using the origin Lua gives');
+  }
   delay(job.guiDelay || 0);
 
   var mouse = mouseTopLeft();
   openFilesMenu(proc, win, job);
   delay(job.menuDelay || 0.1);
   if (job.loadX >= 0 && job.loadY >= 0) {
-    var pos = win.position();
+    var pos = clickOrigin(win, job);
     status('STEP click Load... (offset ' + job.loadX + ',' + job.loadY + ')');
     click(pos[0] + job.loadX, pos[1] + job.loadY);
   } else {

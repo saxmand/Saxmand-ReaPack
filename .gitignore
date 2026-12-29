@@ -42,3 +42,13 @@ luac.out
 *.rej.orig
 .dev_globals_check.py
 .vscode/
+
+# A parked prototype, not a package: SINE Player state-swap experiments. It holds captured
+# instrument definitions and a base64 copy of a project's plugin chunk, neither of which
+# should be published. Delete this entry if it ever becomes a real package.
+SINE Importer/
+
+# Working copies of nki_common.lua kept beside it while the chunk integration was applied.
+NKI Importer/nki_common.lua.bak
+NKI Importer/nki_common.lua.before-*
+NKI Importer/extension/backup-*/

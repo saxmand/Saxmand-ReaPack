@@ -40,6 +40,8 @@ C.defaults = {
   guiDelay = 0, -- extra seconds to let Kontakt's GUI settle before clicking
   closeWindowAfter = false,
   collectMode = false, -- true: files wait in the list until "Load" (folders always do)
+  captureChunks = true, -- save each loaded patch's state to the chunk database (instant reloads)
+  hideImport = true, -- keep Kontakt's window near-invisible while the importer works on it
   -- The Load dialog closing only means the dialog closed. Kontakt goes on reading
   -- samples on its own threads afterwards, and anything done to it in that window --
   -- destroying its editor view, constructing the next instance -- can take it down.
@@ -77,11 +79,15 @@ end
 
 ---------------------------------------------------------------- Kontakt version
 
--- Click offsets per platform and Kontakt major version, used until calibrated ("Calibrate Kontakt clicks").
+-- Hardcoded click offsets per platform and Kontakt major version (the calibrator is gone).
+-- The Files icon sits at the same offset in Kontakt 7 and 8. macOS Kontakt 8 deliberately
+-- has no loadX/loadY: "Load..." is reached with menuKeys, which no header redesign can
+-- move - but Kontakt 8's Files menu starts with "New", so its menuKeys take one more
+-- Down than the default. Windows Kontakt 8's loadY is still the screenshot estimate.
 C.kontaktOffsets = {
   mac = {
-    ["7"] = { clickX = 176, clickY = 77, loadX = 182, loadY = 105 },
-    ["8"] = { clickX = 176, clickY = 77, loadX = 182, loadY = 128 }, -- estimated from a screenshot
+    ["7"] = { clickX = 176, clickY = 77, loadX = 182, loadY = 105 }, -- verified in use
+    ["8"] = { clickX = 176, clickY = 77, menuKeys = "125,125,36" }, -- Down, Down, Return
   },
   win = { -- measured at 100% display scaling
     ["7"] = { clickX = 181, clickY = 75, loadX = 183, loadY = 104 },
@@ -89,22 +95,18 @@ C.kontaktOffsets = {
   },
 }
 
-local function offsetKey(name)
-  return name .. "_" .. C.get("fxName"):gsub("[^%w]", "")
-end
-
--- clickX/clickY/loadX/loadY for the chosen Kontakt: calibrated > version default > global.
+-- clickX/clickY/loadX/loadY for the chosen Kontakt. A known version answers from its
+-- table row; a key the row leaves out falls back to the hardcoded default (macOS
+-- loadX/loadY default -1 = menuKeys), never to stored globals, so an old calibration
+-- cannot shadow the version table. An unknown Kontakt still uses the stored settings.
 function C.getOffset(name)
-  local key = offsetKey(name)
-  if reaper.HasExtState(C.section, key) then return tonumber(reaper.GetExtState(C.section, key)) end
   local platform = C.kontaktOffsets[C.isMac and "mac" or "win"]
-  local defaults = platform[C.get("fxName"):match("Kontakt (%d+)") or ""]
-  if defaults then return defaults[name] end
+  local versioned = platform[C.get("fxName"):match("Kontakt (%d+)") or ""]
+  if versioned then
+    if versioned[name] ~= nil then return versioned[name] end
+    return C.defaults[name]
+  end
   return C.get(name)
-end
-
-function C.setOffset(name, value)
-  reaper.SetExtState(C.section, offsetKey(name), tostring(value), true)
 end
 
 -- Installed Kontakt instruments as TrackFX_AddByName names, VST3 preferred.
@@ -213,11 +215,37 @@ local runCounter = 0
 
 -- Runs the JXA helper in the background and polls its status file via defer.
 -- onLine(line) is called for each new status line, onDone(ok, lines) once at the end.
-function C.runHelper(mode, job, onLine, onDone, timeoutSec)
+--
+-- originFn, where given, answers "where is Kontakt's picture now" once per poll cycle,
+-- and its answer is left in a file the helper reads just before it clicks. It has to be
+-- asked again and again rather than once into the job, because the job is written in the
+-- same defer cycle the window opened in -- before anything else has had a turn in which
+-- to take the window anywhere. See "Where the window is".
+function C.runHelper(mode, job, onLine, onDone, timeoutSec, originFn)
   reaper.RecursiveCreateDirectory(C.workDir, 0)
   runCounter = runCounter + 1
   local base = C.workDir .. string.format("%s_%d_%d", mode, os.time(), runCounter)
   local jobPath, statusPath, errPath = base .. ".json", base .. ".status", base .. ".err"
+  local originPath = base .. ".origin"
+
+  -- Renamed into place rather than written over where it lies: the helper reads this file
+  -- at a moment of its own choosing, and a rename is the one way it cannot catch it half
+  -- written. Unchanged answers are not rewritten, which is nearly all of them.
+  local lastOrigin
+  local function writeOrigin()
+    if not originFn then return end
+    local line = originFn()
+    if line == lastOrigin then return end
+    writeFile(originPath .. ".tmp", line)
+    os.rename(originPath .. ".tmp", originPath)
+    if onLine and line ~= "0" and (lastOrigin == nil or lastOrigin == "0") then
+      onLine("STEP the plugin window is embedded in another window (origin " .. line .. ")")
+    end
+    lastOrigin = line
+  end
+
+  if originFn then job.originPath = originPath end
+  writeOrigin()
   writeFile(jobPath, jsonEncode(job))
 
   os.execute(string.format("/usr/bin/osascript -l JavaScript %s %s %s %s > %s 2>&1 &",
@@ -231,10 +259,12 @@ function C.runHelper(mode, job, onLine, onDone, timeoutSec)
     os.remove(jobPath)
     os.remove(statusPath)
     os.remove(errPath)
+    os.remove(originPath)
     onDone(ok, lines)
   end
 
   local function poll()
+    writeOrigin()
     local text = readFile(statusPath) or ""
     local i = 0
     for line in text:gmatch("[^\n]+") do
@@ -275,19 +305,171 @@ function C.permissionHint(lines)
   return ""
 end
 
+---------------------------------------------------------------- Where the window is
+
+-- The click offsets are measured from the top-left of Kontakt's floating window, title
+-- bar included -- a reference that only exists while the window is the one REAPER opened.
+-- Anything that takes a plugin's window into a layout of its own re-parents it, drops its
+-- frame and puts the picture somewhere else: ReaFXtive embedding FX windows, a device
+-- rack, any script doing the same. "Window top-left plus 180,75" then lands in the host's
+-- own controls rather than on Kontakt's Files button.
+--
+-- So the reference is kept as a point in *client* coordinates and converted back through
+-- the client area when it is wanted. Client coordinates are upper-left origin on every
+-- platform, which screen coordinates are not -- macOS counts up from the bottom of the
+-- primary display -- so this needs no per-platform arithmetic. The frame's top-left in
+-- client coordinates is about (-border, -titleBar), so while the window is untouched the
+-- conversion gives back exactly the frame's top-left and nothing changes; once the frame
+-- has gone it gives the point the offsets were measured from, because wherever the
+-- picture is put, its client area goes with it.
+--
+-- The reference is read the moment the window opens, which is always before a host can
+-- have taken it: TrackFX_Show and TrackFX_GetFloatingWindow are two calls in one defer
+-- cycle, and anything doing this runs on the defer loop as we do. That cuts both ways --
+-- it is also why "has it been taken?" cannot be answered then and written down. Nothing
+-- else has had a turn yet, so the answer at that instant is always no, and on macOS the
+-- job is serialized in that same cycle. The question is therefore asked again every poll
+-- cycle while the helper runs, and the answer left in a file for it (C.originLine).
+
+local function handleAddress(hwnd)
+  if not hwnd or not reaper.JS_Window_AddressFromHandle then return nil end
+  return reaper.JS_Window_AddressFromHandle(hwnd)
+end
+
+local function sameHandle(a, b)
+  if not a or not b then return false end
+  return handleAddress(a) == handleAddress(b)
+end
+
+function C.frameRef(hwnd)
+  if not hwnd or not reaper.JS_Window_GetRect or not reaper.JS_Window_ScreenToClient then
+    return nil
+  end
+  local ok, left, top = reaper.JS_Window_GetRect(hwnd)
+  if not ok then return nil end
+  local x, y = reaper.JS_Window_ScreenToClient(hwnd, left, top)
+  if not x then return nil end
+  return { x = x, y = y, parent = handleAddress(reaper.JS_Window_GetParent(hwnd)) }
+end
+
+-- The screen point the offsets are measured from, as things stand now. Without a
+-- reference to convert, the window's own frame -- which is what every version until now
+-- used, and is still right whenever nothing has moved the window.
+function C.clickOrigin(hwnd, ref)
+  if ref and reaper.JS_Window_ClientToScreen then
+    local x, y = reaper.JS_Window_ClientToScreen(hwnd, ref.x, ref.y)
+    if x then return x, y end
+  end
+  local _, left, top = reaper.JS_Window_GetRect(hwnd)
+  return left, top
+end
+
+-- Whether the window has been taken out of the frame it opened in. Asked of the geometry
+-- rather than of any host by name, so it holds for whatever did it: a window that has
+-- lost its frame has a different inset between frame and client area, and one that has
+-- been re-parented has a different parent. Either way the reference has moved, and the
+-- picture is now inside something that can clip it.
+function C.frameChanged(hwnd, ref)
+  if not ref then return false end
+  local now = C.frameRef(hwnd)
+  if not now then return false end
+  return now.x ~= ref.x or now.y ~= ref.y or now.parent ~= ref.parent
+end
+
+-- The above as one line for the macOS helper: "0" while the window is in the frame it
+-- opened in -- the helper then asks the window itself, as it always has -- or "1 x y" with
+-- the point to measure the offsets from, in macOS screen coordinates (counted up from the
+-- bottom of the primary display, which the helper flips into the space clicks are made in).
+function C.originLine(hwnd, ref)
+  if not hwnd or not ref then return "0" end
+  if reaper.JS_Window_IsWindow and not reaper.JS_Window_IsWindow(hwnd) then return "0" end
+  if not C.frameChanged(hwnd, ref) then return "0" end
+  local x, y = C.clickOrigin(hwnd, ref)
+  if not x then return "0" end
+  return string.format("1 %d %d", math.floor(x + 0.5), math.floor(y + 0.5))
+end
+
+---------------------------------------------------------------- Hidden imports
+
+-- The importer can work on a Kontakt window that is, for all practical purposes,
+-- invisible (hideImport): its opacity - and the Load dialog's, when one is used - is
+-- dropped to 2% for the duration. Not 0: Windows takes a fully transparent layered
+-- window out of hit-testing, and the click fallback needs JS_Window_FromPoint to keep
+-- answering with Kontakt. The window cannot be moved off-screen instead: the click
+-- fallback works at screen positions with the real cursor on the target (macOS clicks
+-- are routed by the window server; Kontakt's Qt checks the cursor on Windows), and the
+-- cursor cannot leave the screen. With the extension's synthetic drop (NKI_DropFile)
+-- there are no clicks at all, so nothing needs to hit-test the window and it can be
+-- fully invisible: state "full" = 0.0 (drop path), true = 0.02 (click path),
+-- false = restore.
+function C.setImportHidden(hwnd, state)
+  if not C.get("hideImport") or not reaper.JS_Window_SetOpacity then return end
+  if not hwnd or (reaper.JS_Window_IsWindow and not reaper.JS_Window_IsWindow(hwnd)) then return end
+  local alpha = 1.0
+  if state == "full" then alpha = 0.0 elseif state then alpha = 0.02 end
+  reaper.JS_Window_SetOpacity(hwnd, "ALPHA", alpha)
+end
+
+-- Best effort for dialogs found by title (macOS: the open panel is one of REAPER's own
+-- windows, looked for while the helper runs). REAPER's main window is skipped - the
+-- project's name sits in its title and could carry the word.
+function C.hideDialogNamed(title)
+  if not C.get("hideImport") or not reaper.JS_Window_SetOpacity then return end
+  if not (reaper.JS_Window_ListAllTop and reaper.JS_Window_HandleFromAddress) then return end
+  local main = reaper.GetMainHwnd()
+  local _, list = reaper.JS_Window_ListAllTop()
+  for address in list:gmatch("[^,]+") do
+    local hwnd = reaper.JS_Window_HandleFromAddress(tonumber(address))
+    if hwnd and not sameHandle(hwnd, main) and reaper.JS_Window_IsVisible(hwnd)
+        and reaper.JS_Window_GetTitle(hwnd):find(title, 1, true) then
+      reaper.JS_Window_SetOpacity(hwnd, "ALPHA", 0.02)
+    end
+  end
+end
+
 ---------------------------------------------------------------- Windows automation
 
+-- The top-level window a child sits in. Only asked while embedded: on Windows GetParent
+-- answers with the owner for an ordinary top-level window, so walking up from an
+-- untouched floating FX window would arrive at REAPER's main window.
+local function winTopLevel(hwnd)
+  local top = hwnd
+  for _ = 1, 16 do
+    local parent = reaper.JS_Window_GetParent(top)
+    if not parent then return top end
+    top = parent
+  end
+  return top
+end
+
 -- Posted click: Kontakt (Qt) only accepts it with the real cursor on the target.
-local function winClick(fxHwnd, x, y)
-  reaper.JS_Window_SetForeground(fxHwnd) -- in front of anything covering the spot
+--
+-- Returns the window the click went to, and whether that window is Kontakt's. Embedded,
+-- a point that belongs to the host instead is not clicked at all: the host's controls are
+-- right there around the picture, and a posted click would press one of them. Floating,
+-- the same point is only something lying over the spot, which the posted click goes
+-- under, so it stays a warning as it always was.
+local function winClick(fxHwnd, x, y, embedded)
+  -- A child window cannot be brought to the front; the window holding it can.
+  reaper.JS_Window_SetForeground(embedded and winTopLevel(fxHwnd) or fxHwnd)
   local target = reaper.JS_Window_FromPoint(x, y)
+  if not target then return nil, "nothing on screen at that point" end
+  local onKontakt = sameHandle(target, fxHwnd) or reaper.JS_Window_IsChild(fxHwnd, target)
+  if not onKontakt and embedded then
+    local host = reaper.JS_Window_GetParent(fxHwnd)
+    -- Kontakt is itself a child of the host, so this is only asked once the point has
+    -- been ruled out as Kontakt's own.
+    if host and (sameHandle(target, host) or reaper.JS_Window_IsChild(host, target)) then
+      return nil, "that spot belongs to the window Kontakt is embedded in"
+    end
+  end
   local cx, cy = reaper.JS_Window_ScreenToClient(target, x, y)
   reaper.JS_Mouse_SetPosition(x, y)
   reaper.JS_Window_SetFocus(target)
   reaper.JS_WindowMessage_Post(target, "WM_MOUSEMOVE", 0, 0, cx, cy)
   reaper.JS_WindowMessage_Post(target, "WM_LBUTTONDOWN", 1, 0, cx, cy)
   reaper.JS_WindowMessage_Post(target, "WM_LBUTTONUP", 0, 0, cx, cy)
-  return target
+  return target, onKontakt and nil or "something covers Kontakt at that spot"
 end
 
 local function winHandles(list)
@@ -356,24 +538,48 @@ local function winRun(steps, onLine, onDone, timeoutSec)
   poll()
 end
 
-local function winLoad(job, fxHwnd, onLine, onDone, timeoutSec)
-  local _, left, top = reaper.JS_Window_GetRect(fxHwnd)
+-- Why the embedded case cannot be clicked: the picture is clipped to the host's own
+-- layout, so the row the Files button is on may be scrolled out of sight even though the
+-- window still reports it.
+local EMBEDDED_HINT =
+  ".\n\nKontakt's window has been taken into another window (ReaFXtive's embedded FX " ..
+  "windows, a device rack, something similar). That works, but only while the top of " ..
+  "Kontakt's picture is actually in view: scroll it into view, or turn embedding off " ..
+  "for the import."
+
+local function winLoad(job, frameRef, fxHwnd, onLine, onDone, timeoutSec)
   local dialog
+  -- Read per click rather than once up front: a host that has taken the window moves it
+  -- whenever its own layout moves, and the menu opened by the first click is drawn
+  -- wherever the window is by the time of the second.
+  local function origin() return C.clickOrigin(fxHwnd, frameRef) end
   winRun({
     function(ctx)
       if ctx.elapsed() < job.guiDelay then return false end
-      if job.loadX < 0 then return "No position for \"Load...\" - run \"Calibrate Kontakt clicks\" for this Kontakt first" end
-      ctx.status(string.format("STEP click Files button (offset %d,%d)", job.clickX, job.clickY))
-      local target = winClick(fxHwnd, left + job.clickX, top + job.clickY)
-      if not reaper.JS_Window_IsChild(fxHwnd, target) then
-        ctx.status("STEP warning: something covers Kontakt at that spot")
+      if job.loadX < 0 then return "No \"Load...\" position for this Kontakt - expected Kontakt 7 or 8 (see C.kontaktOffsets)" end
+      local embedded = C.frameChanged(fxHwnd, frameRef)
+      if embedded then
+        ctx.status("STEP the plugin window is embedded in another window")
       end
+      local left, top = origin()
+      ctx.status(string.format("STEP click Files button (offset %d,%d)", job.clickX, job.clickY))
+      local target, problem = winClick(fxHwnd, left + job.clickX, top + job.clickY, embedded)
+      if not target then
+        return "Could not click Kontakt's Files button: " .. problem .. EMBEDDED_HINT
+      end
+      if problem then ctx.status("STEP warning: " .. problem) end
       return true
     end,
     function(ctx)
       if ctx.elapsed() < job.menuDelay then return false end
+      local embedded = C.frameChanged(fxHwnd, frameRef)
+      local left, top = origin()
       ctx.status(string.format("STEP click Load... (offset %d,%d)", job.loadX, job.loadY))
-      winClick(fxHwnd, left + job.loadX, top + job.loadY)
+      local target, problem = winClick(fxHwnd, left + job.loadX, top + job.loadY, embedded)
+      if not target then
+        return "Could not click \"Load...\": " .. problem .. EMBEDDED_HINT
+      end
+      if problem then ctx.status("STEP warning: " .. problem) end
       ctx.restoreMouse()
       ctx.status('STEP wait for dialog containing "' .. job.dialogTitle .. '"')
       return true
@@ -381,8 +587,9 @@ local function winLoad(job, fxHwnd, onLine, onDone, timeoutSec)
     function(ctx)
       dialog = winFindDialog(job.dialogTitle)
       if not dialog then
-        return ctx.elapsed() > 10 and "Load dialog did not appear - run \"Calibrate Kontakt clicks\""
+        return ctx.elapsed() > 10 and "Load dialog did not appear - check C.kontaktOffsets for this Kontakt version"
       end
+      C.setImportHidden(dialog, true)
       local edit = winFileNameEdit(dialog)
       if not edit then return "File name field not found in the Load dialog" end
       ctx.status("STEP open file")
@@ -400,46 +607,6 @@ local function winLoad(job, fxHwnd, onLine, onDone, timeoutSec)
       return false
     end,
   }, onLine, onDone, timeoutSec)
-end
-
--- Same lines as the macOS helper: COUNTDOWN <Files|Load> <n>, OFFSET <files|load> <x> <y>.
-local function winCalibrate(fxHwnd, countdown, onLine, onDone)
-  local target
-  local function offset(ctx, which)
-    local x, y = reaper.GetMousePosition()
-    local _, left, top = reaper.JS_Window_GetRect(fxHwnd)
-    ctx.status(string.format("OFFSET %s %d %d", which, x - left, y - top))
-    return x, y
-  end
-  local function counter(label)
-    local shown
-    return function(ctx)
-      local left = math.ceil(countdown - ctx.elapsed())
-      if left > 0 then
-        if left ~= shown then
-          shown = left
-          ctx.status(string.format("COUNTDOWN %s %d", label, left))
-        end
-        return false
-      end
-      return true
-    end
-  end
-  winRun({
-    counter("Files"),
-    function(ctx)
-      target = winClick(fxHwnd, offset(ctx, "files"))
-      return true
-    end,
-    counter("Load"),
-    function(ctx)
-      offset(ctx, "load")
-      -- close the menu again
-      reaper.JS_WindowMessage_Post(target, "WM_KEYDOWN", 0x1B, 0, 1, 0)
-      reaper.JS_WindowMessage_Post(target, "WM_KEYUP", 0x1B, 0, 1, 0xC000)
-      return true
-    end,
-  }, onLine, onDone, countdown * 2 + 30)
 end
 
 ---------------------------------------------------------------- REAPER side
@@ -573,7 +740,9 @@ function C.createKontaktTrack(name, insert)
   reaper.TrackFX_Show(track, fx, 3)
   local hwnd = reaper.TrackFX_GetFloatingWindow(track, fx)
   if not hwnd then return nil, "Plugin window did not open" end
-  return track, fx, reaper.JS_Window_GetTitle(hwnd), hwnd
+  -- The frame reference comes from here, in the same breath as the window: nothing has
+  -- run in between that could have taken it anywhere (see "Where the window is").
+  return track, fx, reaper.JS_Window_GetTitle(hwnd), hwnd, C.frameRef(hwnd)
 end
 
 function C.loadJob(path, fxTitle)
@@ -584,7 +753,7 @@ function C.loadJob(path, fxTitle)
     clickY = C.getOffset("clickY"),
     loadX = C.getOffset("loadX"),
     loadY = C.getOffset("loadY"),
-    menuKeys = C.get("menuKeys"),
+    menuKeys = C.getOffset("menuKeys"),
     menuDelay = C.get("menuDelay"),
     dialogTitle = C.get("dialogTitle"),
     openButton = C.get("openButton"),
@@ -595,21 +764,185 @@ end
 
 -- Clicks File > Load... in the floating Kontakt window and opens job.path.
 -- onLine(line) gets progress, onDone(ok, lines) is called at the end.
-function C.runLoad(job, fxHwnd, onLine, onDone)
+function C.runLoad(job, frameRef, fxHwnd, onLine, onDone)
   if C.isMac then
-    C.runHelper("load", job, onLine, onDone, 180)
+    C.addOrigin(job, frameRef, fxHwnd)
+    C.runHelper("load", job, onLine, onDone, 180,
+                function()
+                  C.hideDialogNamed(job.dialogTitle) -- the open panel is REAPER's window too
+                  return C.originLine(fxHwnd, frameRef)
+                end)
   else
-    winLoad(job, fxHwnd, onLine, onDone, 180)
+    winLoad(job, frameRef, fxHwnd, onLine, onDone, 180)
   end
 end
 
--- Measures the Files button and "Load..." item while the user hovers them (the "Calibrate Kontakt clicks" action).
-function C.calibrate(fxTitle, fxHwnd, countdown, onLine, onDone)
-  if C.isMac then
-    C.runHelper("calibrate", { fxTitle = fxTitle, countdown = countdown }, onLine, onDone, countdown * 2 + 30)
-  else
-    winCalibrate(fxHwnd, countdown, onLine, onDone)
+-- A starting value for the above, for the case where the window had already been taken
+-- before the job was written. The live file is what the helper actually reads; this is
+-- only what it falls back on if it cannot read one. While the frame is intact nothing is
+-- passed and the helper goes on asking the window, exactly as before.
+function C.addOrigin(job, frameRef, fxHwnd)
+  if not C.frameChanged(fxHwnd, frameRef) then return end
+  local x, y = C.clickOrigin(fxHwnd, frameRef)
+  if not x then return end
+  job.frameChanged = true
+  job.originX = x
+  -- macOS screen coordinates count upwards from the bottom of the primary display, which
+  -- is not the space clicks are posted in. The helper has the screen height to flip it.
+  job.originYUp = y
+end
+
+---------------------------------------------------------------- Chunk database
+
+-- Captured Kontakt states, keyed by the loaded file's path. A patch that has gone
+-- through the importer once loads afterwards straight from its chunk: headless,
+-- instant, no window. The same database the NKI browser and chunk harvester use.
+C.dbDir = reaper.GetResourcePath() .. "/KontaktChunkDB"
+
+local function dbHash(s)
+  local h = 5381
+  for i = 1, #s do h = (h * 33 + s:byte(i)) & 0xFFFFFFFF end
+  return string.format("%08x", h)
+end
+
+local function dbSanitize(name)
+  name = name:gsub('[/\\:%*%?"<>|]', "-"):gsub("^%s+", ""):gsub("%s+$", "")
+  return name ~= "" and name or "untitled"
+end
+
+-- chunk text for `path`, or nil
+function C.dbLookup(path)
+  local index = readFile(C.dbDir .. "/index.tsv") or ""
+  for line in index:gmatch("[^\n]+") do
+    local _, p, file = line:match("^(%x+)\t(.-)\t(.+)$")
+    if p == path then return readFile(C.dbDir .. "/" .. file) end
   end
+end
+
+function C.dbSave(path, chunk)
+  if C.dbLookup(path) then return end
+  reaper.RecursiveCreateDirectory(C.dbDir, 0)
+  local file = string.format("%s [%s].chunk", dbSanitize(C.nameFromPath(path)), dbHash(path))
+  writeFile(C.dbDir .. "/" .. file, chunk)
+  local f = io.open(C.dbDir .. "/index.tsv", "a")
+  if f then
+    f:write(string.format("%s\t%s\t%s\n", dbHash(path), path, file))
+    f:close()
+  end
+end
+
+function C.chunkLen(track, fx)
+  local ok, chunk = reaper.TrackFX_GetNamedConfigParm(track, fx, "vst_chunk")
+  return ok and #chunk or 0
+end
+
+-- Kontakt 7 keeps the patch name as plain UTF-16 in the state's metadata; the name
+-- turning up there proves the load. Kontakt 8 compresses that block, so for it the
+-- check never succeeds and growth + stability is the proof instead (see C.waitLoaded).
+local B64 = {}
+do
+  local abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  for i = 1, 64 do B64[abc:byte(i)] = i - 1 end
+end
+
+local function b64decode(s)
+  local out, n, bits = {}, 0, 0
+  for i = 1, #s do
+    local v = B64[s:byte(i)]
+    if v then
+      n = (n << 6) | v
+      bits = bits + 6
+      if bits >= 8 then
+        bits = bits - 8
+        out[#out + 1] = string.char((n >> bits) & 0xFF)
+      end
+    end
+  end
+  return table.concat(out)
+end
+
+local function utf16(s)
+  local t = {}
+  for i = 1, #s do t[#t + 1] = s:sub(i, i) .. "\0" end
+  return table.concat(t)
+end
+
+function C.chunkHasName(chunk, name)
+  local bin = b64decode(chunk)
+  if bin:find(utf16(name:sub(1, 24)), 1, true) then return true end
+  return bin:find(utf16(name:sub(1, 12)), 1, true) ~= nil
+end
+
+-- Polls the plugin state until the patch shows in it, then hands the chunk on:
+-- done(chunk) on a verified load, done(nil, grew) otherwise - grew says whether the
+-- state ever grew past the empty instance at all (false: the file never loaded).
+-- Verified means the patch name was found in the state (Kontakt 7), or the grown
+-- state sat unchanged for two seconds (Kontakt 8, which compresses the name away).
+-- Polled four times a second: every poll serializes the whole plugin state, and the
+-- name check base64-decodes it, so faster is not free. Replaces the blind loadSettle
+-- wait; loadSettle stays as the floor.
+function C.waitLoaded(track, fx, path, emptyLen, onLine, done)
+  local name = C.nameFromPath(path)
+  local floorT = reaper.time_precise() + C.get("loadSettle")
+  local deadline = reaper.time_precise() + 120
+  local nextPoll = 0
+  local lastLen, stable, grew = -1, 0, false
+  local function poll()
+    local now = reaper.time_precise()
+    if now < nextPoll then return reaper.defer(poll) end
+    nextPoll = now + 0.25
+    if not reaper.ValidatePtr(track, "MediaTrack*") then return done(nil, grew) end
+    local ok, chunk = reaper.TrackFX_GetNamedConfigParm(track, fx, "vst_chunk")
+    if ok and #chunk > emptyLen + 3000 then
+      grew = true
+      stable = (#chunk == lastLen) and stable + 1 or 0
+      lastLen = #chunk
+      if now >= floorT and stable >= 2 then
+        if (stable == 2 or stable == 5) and C.chunkHasName(chunk, name) then return done(chunk) end
+        if stable >= 8 then return done(chunk) end -- two seconds unchanged
+      end
+    end
+    if now > deadline then
+      if onLine then onLine("STEP the state never settled - nothing captured") end
+      return done(nil, grew)
+    end
+    reaper.defer(poll)
+  end
+  poll()
+end
+
+-- A track whose Kontakt plays a captured chunk: no window, no clicks, instant.
+-- Nothing was loaded through Kontakt's UI on the chunk path, so nothing belongs on screen -
+-- but applying a state can still raise the editor, and Kontakt raises it on its own threads a
+-- moment later, so one hide is not enough. Same rule as the importer's own ending: a hidden
+-- import leaves nothing up, a visible one may.
+local function hideChunkWindow(track, fx)
+  if not (C.get("hideImport") or C.get("closeWindowAfter")) then return end
+  local until_ = reaper.time_precise() + 1.5
+  local function sweep()
+    if not reaper.ValidatePtr2(0, track, "MediaTrack*") then return end
+    if reaper.TrackFX_GetFloatingWindow(track, fx) then reaper.TrackFX_Show(track, fx, 2) end
+    if reaper.time_precise() < until_ then reaper.defer(sweep) end
+  end
+  sweep()
+end
+
+function C.loadFromChunk(name, chunk, insert)
+  reaper.Undo_BeginBlock()
+  local track
+  if insert then
+    track = insert(name)
+  else
+    reaper.Main_OnCommand(40001, 0) -- Track: Insert new track
+    track = reaper.GetSelectedTrack(0, 0)
+    reaper.GetSetMediaTrackInfo_String(track, "P_NAME", name, true)
+  end
+  local fx = reaper.TrackFX_AddByName(track, C.get("fxName"), false, -1)
+  local ok = fx >= 0 and reaper.TrackFX_SetNamedConfigParm(track, fx, "vst_chunk", chunk)
+  reaper.Undo_EndBlock("NKI Importer: " .. name .. " (from chunk)", -1)
+  if not ok then return nil end
+  hideChunkWindow(track, fx)
+  return track, fx
 end
 
 -- Imports one file: new track with Kontakt, then File > Load... with the .nki/.nkm.
@@ -623,20 +956,89 @@ end
 -- caller close the editor view and build the next instance while the sampler was still
 -- working, and Kontakt 8 answers that by fast-failing the whole process.
 function C.importFile(path, onLine, onDone, insert)
-  local track, fx, title, hwnd = C.createKontaktTrack(C.nameFromPath(path), insert)
-  if not track then return onDone(false, fx) end
-
-  C.runLoad(C.loadJob(path, title), hwnd, onLine, function(ok, lines)
-    if not ok then return onDone(false, lines[#lines] .. C.permissionHint(lines), track, fx) end
-    local settle = C.get("loadSettle")
-    if onLine and settle > 0 then
-      onLine(string.format("STEP let Kontakt finish loading  [%.2fs]", settle))
+  -- Fast path: captured before - the chunk carries the whole state, no window needed.
+  if C.get("captureChunks") then
+    local chunk = C.dbLookup(path)
+    if chunk then
+      if onLine then onLine("STEP load from captured chunk (instant)") end
+      local track, fx = C.loadFromChunk(C.nameFromPath(path), chunk, insert)
+      if track then return onDone(true, nil, track, fx) end
+      -- chunk would not apply (plugin missing?): fall through to the importer
     end
-    C.after(settle, function()
-      if C.get("closeWindowAfter") then reaper.TrackFX_Show(track, fx, 2) end
+  end
+
+  local track, fx, title, hwnd, frameRef = C.createKontaktTrack(C.nameFromPath(path), insert)
+  if not track then return onDone(false, fx) end
+  local emptyLen = C.chunkLen(track, fx)
+
+  local function settle()
+    if onLine then onLine("STEP wait for the patch to show in Kontakt's state") end
+    C.waitLoaded(track, fx, path, emptyLen, onLine, function(chunk, grew)
+      if not chunk and not grew then
+        C.setImportHidden(hwnd, false) -- show what Kontakt actually did
+        return onDone(false, "Kontakt's state never changed - the file did not load", track, fx)
+      end
+      if chunk and C.get("captureChunks") then C.dbSave(path, chunk) end
+      -- A hidden import ends with nothing on screen; the window only stays when
+      -- imports are visible and closing was not asked for.
+      if C.get("hideImport") or C.get("closeWindowAfter") then
+        reaper.TrackFX_Show(track, fx, 2)
+      else
+        C.setImportHidden(hwnd, false)
+      end
       onDone(true, nil, track, fx)
     end)
-  end)
+  end
+
+  local function clicks()
+    C.setImportHidden(hwnd, true) -- clicks need hit-testing: near-invisible, not invisible
+    C.runLoad(C.loadJob(path, title), frameRef, hwnd, onLine, function(ok, lines)
+      if not ok then
+        C.setImportHidden(hwnd, false)
+        return onDone(false, lines[#lines] .. C.permissionHint(lines), track, fx)
+      end
+      settle()
+    end)
+  end
+
+  -- Synthetic drop (NKI Importer extension 1.3+): the file lands on Kontakt's hidden
+  -- window the way a Finder/Explorer drop would, delivered in-process. No menu, no
+  -- Load dialog, no cursor, no Accessibility. Whatever the drop call answers, the
+  -- plugin state is the referee: Kontakt has loaded drops it reported refusing, and
+  -- clicking on top of one loads the patch twice. So an unconfirmed drop gets a grace
+  -- period, and the clicks only run once the state has sat unchanged through it.
+  if reaper.NKI_DropFile then
+    C.setImportHidden(hwnd, "full") -- no clicks coming: fully invisible
+    if reaper.NKI_DropFile(track, fx, path) then
+      if onLine then onLine("STEP synthetic drop onto Kontakt") end
+      return settle()
+    end
+    if onLine then onLine("STEP drop not confirmed - watching the state before clicking") end
+    local graceEnd = reaper.time_precise() + 3.0
+    local nextPoll = 0
+    local function dropCheck()
+      local now = reaper.time_precise()
+      if now < nextPoll then return reaper.defer(dropCheck) end
+      nextPoll = now + 0.25
+      if not reaper.ValidatePtr(track, "MediaTrack*") then
+        return onDone(false, "the track disappeared during the import")
+      end
+      if C.chunkLen(track, fx) > emptyLen + 3000 then
+        if onLine then onLine("STEP the drop took after all - no clicks needed") end
+        return settle()
+      end
+      if now > graceEnd then
+        if onLine then onLine("STEP the drop did not take - falling back to clicks") end
+        return clicks()
+      end
+      reaper.defer(dropCheck)
+    end
+    return dropCheck()
+  elseif onLine then
+    onLine("STEP no drop API (restart REAPER after updating the extension) - using clicks")
+  end
+
+  clicks()
 end
 
 -- Adds files to the import queue (same one the extension fills on drops). Returns true when
