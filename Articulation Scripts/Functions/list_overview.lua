@@ -156,6 +156,28 @@ function GetTextColorForBackground(u32_color)
     end
 end
 
+-- What is held -- cmd, ctrl, alt, shift -- asked of the system rather than of ImGui.
+--
+-- Clicked, this window gives the keyboard straight back to the MIDI editor or the
+-- arrangement (the Background Server does it, so their own shortcuts go on working), and a
+-- key let go of after that is let go of over there. ImGui never hears it come up and goes on
+-- saying it is held: shift-click an articulation to select its notes, let go of shift, and
+-- every click after that selected notes instead of setting the articulation, until the
+-- window was made again. The system knows what is held whichever window has the keyboard.
+--
+-- The bits are gfx.mouse_cap's, and they name the keys the way this window's ImGui does: 4 is
+-- cmd on the Mac and Ctrl elsewhere, 32 the Mac's ctrl and the Windows key elsewhere. ImGui
+-- is asked only without js_ReaScriptAPI to ask instead.
+local function heldModifiers(ctx)
+    if reaper.JS_Mouse_GetState then
+        local held = reaper.JS_Mouse_GetState(4 | 8 | 16 | 32) or 0
+        return (held & 4) ~= 0, (held & 32) ~= 0, (held & 16) ~= 0, (held & 8) ~= 0
+    end
+    return reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Mod_Ctrl()),
+        reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Mod_Super()),
+        reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Mod_Alt()),
+        reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Mod_Shift())
+end
 
 function export.listOverviewSurface(focusIsOn, popup)
     local close
@@ -440,10 +462,9 @@ function export.listOverviewSurface(focusIsOn, popup)
         -- reaper.ShowConsoleMsg(unicode_char)
 
 
-        ctrl = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Mod_Super())
-        cmd = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Mod_Ctrl())
-        alt = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Mod_Alt())
-        shift = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Mod_Shift())
+        -- Globals, as the articulation is changed through them (change_articulation reads
+        -- shift to select rather than set, ctrl and cmd for how). See heldModifiers.
+        cmd, ctrl, alt, shift = heldModifiers(ctx)
         escape = reaper.ImGui_IsKeyDown(ctx, reaper.ImGui_Key_Escape())
         
         
