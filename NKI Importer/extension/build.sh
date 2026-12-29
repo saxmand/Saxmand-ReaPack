@@ -14,6 +14,9 @@ clang++ -std=c++17 -O2 -dynamiclib -arch arm64 -arch x86_64 -mmacosx-version-min
 
 PLUGINS="$HOME/Library/Application Support/REAPER/UserPlugins"
 rm -f "$PLUGINS/reaper_nki_importer-arm64.dylib" # older arm64-only build, would load twice
+# Unlink before copying: REAPER may be running with the old one mapped, and writing over a
+# mapped dylib in place can take it down. Unlinking leaves the running copy on its own inode.
+rm -f "$PLUGINS/reaper_nki_importer.dylib"
 cp "$PACKAGE/reaper_nki_importer.dylib" "$PLUGINS/"
 echo "Built reaper_nki_importer.dylib and installed it - restart REAPER"
 
