@@ -106,6 +106,12 @@ local function keepsPosition(row)
   return count == nil or count < 2
 end
 
+-- A row for the later notes of a chord.
+local function forChordNotes(row)
+  local count = tonumber(row.FilterCount)
+  return count ~= nil and count >= 2
+end
+
 -- A row that marks its note as the legato line a chord's later notes are measured against.
 local function holdsLegato(row)
   local count = tonumber(row.FilterCount)
@@ -115,10 +121,11 @@ end
 -- The Position test, asked exactly as the script asks it.
 --
 -- note.position is what the script keeps about the notes before: previous is the pitch of
--- the last note a Position row kept (-1 for none), held whether that note is still down,
--- and apart how many milliseconds after the last kept note ENDED this one starts -- only
--- kept notes move that, so a note of an articulation with no Position does not end a
--- phrase or begin one. note.maxLegato is the script's "Max time to reset legato".
+-- the last note kept (-1 for none; which notes are kept, see decideRows), held whether that
+-- note is still down, and apart how many milliseconds after the last kept note ENDED this
+-- one starts -- only kept notes move that, so a note of an articulation with no Position
+-- does not end a phrase or begin one. note.maxLegato is the script's "Max time to reset
+-- legato".
 --
 -- The sustain pedal is not read: it only counts where the instrument's "sustain pedal
 -- forces legato" is on.
@@ -205,10 +212,16 @@ end
 -- The row of an articulation's group a note goes to (nil for none), and whether the group
 -- keeps the note's place in the phrase.
 --
--- A group with lanes keeps it where the row that ran is one that keeps it. A lone row with
--- a Position test keeps every note of its articulation, whether the test let the note
--- through or not -- it is the only row there is, and a Legato row that kept only the notes
--- it let through would never let one through. A lone Any row keeps the notes it takes.
+-- A lone row with a Position test keeps every note of its articulation, whether the test
+-- let the note through or not -- it is the only row there is, and a Legato row that kept
+-- only the notes it let through would never let one through. A lone Any row keeps the
+-- notes it takes.
+--
+-- A group with lanes where a row asks a Position keeps every note too, whichever row took
+-- it, or none -- but not a note a row for the later notes of a chord took. Kept only where
+-- the row that ran keeps it, a lane with no Position under a Legato row took the first note
+-- and kept nothing, and the Legato row never played. A group whose rows only say Any keeps
+-- a note where the row that ran keeps it.
 function PreDelayOverlay.decideRows(rows, note)
   local took
   for _, row in ipairs(rows) do
@@ -216,7 +229,15 @@ function PreDelayOverlay.decideRows(rows, note)
   end
   local keeps = false
   if #rows > 1 then
-    keeps = took ~= nil and keepsPosition(took)
+    local asks = false
+    for _, row in ipairs(rows) do
+      if testsPosition(row) then asks = true end
+    end
+    if asks then
+      keeps = not (took ~= nil and forChordNotes(took))
+    else
+      keeps = took ~= nil and keepsPosition(took)
+    end
   elseif rows[1] and keepsPosition(rows[1]) then
     keeps = testsPosition(rows[1]) or took ~= nil
   end
