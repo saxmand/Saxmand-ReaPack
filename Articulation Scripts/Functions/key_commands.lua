@@ -180,8 +180,10 @@ local SECTIONS = {
         { id = "rows.selectAll",     label = "Select all rows",               keys = { "cmd+shift+A" } },
         { id = "rows.moveUp",        label = "Move the selected rows up",     keys = { "cmd+alt+UpArrow" } },
         { id = "rows.moveDown",      label = "Move the selected rows down",   keys = { "cmd+alt+DownArrow" } },
+        -- Delete is forward delete, fn+delete on a Mac laptop, and on purpose: Backspace
+        -- is taken by too much else in the window. There is no command for deleting a
+        -- column; the X on its heading and the cross in its panel do that.
         { id = "rows.delete",        label = "Delete the selected rows",      keys = { "cmd+Delete" } },
-        { id = "table.deleteColumn", label = "Delete the focused column",     keys = { "cmd+shift+Delete" } },
         { id = "edit.undo",          label = "Undo",                          keys = { "cmd+ctrl+Z" } },
         { id = "edit.redo",          label = "Redo",                          keys = { "cmd+ctrl+shift+Z" } },
     } },

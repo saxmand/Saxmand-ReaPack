@@ -1506,10 +1506,6 @@ end
 
 
 
-function deleteColumn()
-    reaper.ShowConsoleMsg("NOT YET IMPLEMENTED\n")
-end
-
 function moveRows(up)
     local firstRow = firstSelectedArticulation
     local lastRow = firstSelectedArticulation
@@ -5274,9 +5270,6 @@ len > 0 ? (
                         },{
                         name = "Delete rows", command = "rows.delete", sameLine = false, func = function() deleteRowsStart() end,
                         tip = "Deleted selected articulations rows"
-                        },{
-                        name = "Delete column", command = "table.deleteColumn", sameLine = true, func = function() deleteColumn() end,
-                        tip = "Deleted selected focused column"
                         },{
                         name = "Undo", command = "edit.undo",
                         tip = "Undo last action", sameLine = false,
