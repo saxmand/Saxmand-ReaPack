@@ -40,6 +40,9 @@ function MidiEditorStateWatcher:_initialize(me, hwnd_view, cb)
   self._midi_hash           = nil
   self._last_wheel_time     = nil
   self._last_hwheel_time    = nil
+  -- Counted down in tick(), and compared there on any frame without a new wheel event: a
+  -- Peek that answers false (no interception on the view) would otherwise compare nil.
+  self._wheel_active_frames = 0
   self._me_l     = nil
   self._me_r     = nil
   self._me_y_min = nil

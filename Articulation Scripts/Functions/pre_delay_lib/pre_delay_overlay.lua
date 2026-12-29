@@ -523,6 +523,7 @@ function PreDelayOverlay.new()
   self._h_lines   = {}
   self._v_bars    = {}
   self._pool_size = 0
+  self:_forgetPlacesDrawn()
   return self
 end
 
@@ -541,6 +542,7 @@ function PreDelayOverlay:setME(me)
   self._h_lines   = {}
   self._v_bars    = {}
   self._pool_size = 0
+  self:_forgetPlacesDrawn()
   self.me         = me
 
   if not me then return end
@@ -580,6 +582,7 @@ function PreDelayOverlay:tick()
   if not self.me then return end
   self.watcher:tick()
   self.canvas:update()
+  self:_repairPlayheadTrail()
 end
 
 --- Release all resources.
@@ -613,6 +616,113 @@ function PreDelayOverlay:_hidePair(idx)
   if self._v_bars[idx] then
     self._v_bars[idx]:setPosition(-100, -100)
     self._v_bars[idx].dirty = true
+  end
+end
+
+-- ---------------------------------------------------------------------------
+-- The playhead's trail
+--
+-- A composited bitmap is blitted onto the MIDI view each time the view is painted. Moving
+-- the playhead is not such a paint: REAPER puts back the column the playhead leaves without
+-- one, and with it whatever pixels of a line or a bar stood there. So during playback the
+-- lines went dotted wherever the playhead had passed, and a one-pixel bar it landed on went
+-- altogether -- until something painted the view (the mouse moving over it did), and they
+-- were all back.
+--
+-- So while the transport moves, the lines and bars the playhead has just crossed are
+-- invalidated, and the paint that follows blits them back. Only those: the rest of the view
+-- is left alone, and a frame in which the playhead crosses nothing costs nothing.
+-- ---------------------------------------------------------------------------
+
+-- How many frames back the trail reaches. REAPER moves its playhead on a clock of its own,
+-- so the column it leaves can be put back a frame or two after this last looked; four
+-- frames is some 130 ms at 30 a second.
+local TRAIL_FRAMES = 4
+-- Pixels either side, for the playhead's own width and the two clocks disagreeing.
+local TRAIL_MARGIN = 4
+-- Frames the playhead's last place is still painted after the transport stops or pauses:
+-- taking the playhead away puts its column back as well.
+local AFTER_STOP_FRAMES = 6
+
+function PreDelayOverlay:_forgetPlacesDrawn()
+  self._marks      = {}
+  self._used       = 0
+  self._trail      = {}
+  self._play_x     = nil
+  self._after_stop = 0
+end
+
+-- Where the playhead is across the view, in the pixels the notes are put at. The position
+-- heard: the furthest back of REAPER's play positions, so a playhead drawn ahead of it is
+-- still caught up with, only later.
+function PreDelayOverlay:_playheadX()
+  local b = self.bounds
+  if not (b and b.start_time and b.end_time and b.midi_view_width) then return nil end
+  local span = b.end_time - b.start_time
+  if not (span > 0) then return nil end
+  return (reaper.GetPlayPosition() - b.start_time) / span * b.midi_view_width
+end
+
+-- Whether columns x1 up to x2 (not including it) lie in the trail.
+local function inTrail(trail, x1, x2)
+  for _, seg in ipairs(trail) do
+    if x2 > seg.lo - TRAIL_MARGIN and x1 < seg.hi + TRAIL_MARGIN then return true end
+  end
+  return false
+end
+
+--- Called every frame: paints again what the playhead has just crossed.
+function PreDelayOverlay:_repairPlayheadTrail()
+  local trail = self._trail
+  -- Playing or recording; paused is neither, and the playhead stands still.
+  local moving = (reaper.GetPlayState() & 1) == 1
+  local x = moving and self:_playheadX() or nil
+  if x then
+    local last = self._play_x
+    if last and x >= last - TRAIL_MARGIN then
+      -- On from where it was: everything between was crossed.
+      trail[#trail + 1] = { lo = math.min(last, x), hi = math.max(last, x) }
+    else
+      -- Started, or jumped -- a loop, a seek, the view scrolled under it: where it is, and
+      -- nothing between. Where it left is the end of the trail's last stretch already.
+      trail[#trail + 1] = { lo = x, hi = x }
+    end
+    self._play_x     = x
+    self._after_stop = AFTER_STOP_FRAMES
+  elseif self._play_x and self._after_stop > 0 then
+    trail[#trail + 1] = { lo = self._play_x, hi = self._play_x }
+    self._after_stop = self._after_stop - 1
+  else
+    self._play_x = nil
+    if #trail > 0 then self._trail = {} end
+    return
+  end
+  while #trail > TRAIL_FRAMES do table.remove(trail, 1) end
+  self:_paintCrossed(trail)
+end
+
+-- Invalidates each line and bar that lies in the trail, the whole of it and only inside
+-- the view.
+function PreDelayOverlay:_paintCrossed(trail)
+  local canvas = self.canvas
+  if not canvas then return end
+  local hwnd = canvas:getViewHWND()
+  local cw, ch = canvas:getSize()
+  if not hwnd or not cw or not ch then return end
+  local function paint(r)
+    if not inTrail(trail, r.x, r.x + r.w) then return end
+    local left, right = math.floor(math.max(0, r.x)), math.ceil(math.min(cw, r.x + r.w))
+    local top, bottom = math.floor(math.max(0, r.y)), math.ceil(math.min(ch, r.y + r.h))
+    if right > left and bottom > top then
+      reaper.JS_Window_InvalidateRect(hwnd, left, top, right, bottom, false)
+    end
+  end
+  for i = 1, self._used do
+    local mark = self._marks[i]
+    if mark then
+      paint(mark.line)
+      paint(mark.bar)
+    end
   end
 end
 
@@ -711,12 +821,20 @@ function PreDelayOverlay:_redraw()
         vb:setPosition(bar_x, math.floor(top))
         vb:fillRect(0, 0, 1, row_h, self.bar_color)
         vb.dirty = true
+
+        -- Where the two were put, for painting them again behind the playhead (see
+        -- _repairPlayheadTrail). A bitmap is never narrower than a pixel, so neither is this.
+        self._marks[used] = {
+          line = { x = line_x, y = mid_y, w = math.max(1, line_w), h = 1 },
+          bar  = { x = bar_x, y = math.floor(top), w = 1, h = row_h },
+        }
       end
     end
   end
 
   for idx = used + 1, self._pool_size do self:_hidePair(idx) end
   self._pool_size = math.max(self._pool_size, used)
+  self._used = used
 end
 
 return PreDelayOverlay
