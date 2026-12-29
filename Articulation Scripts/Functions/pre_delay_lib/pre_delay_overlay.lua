@@ -10,7 +10,7 @@
 -- Usage:
 --   local overlay = PreDelayOverlay.new()       -- starts dormant
 --   overlay:setME(me)                            -- attach to a MIDI Editor
---   overlay:setDelayMap({ ["Art"] = 300 })       -- provide delay map
+--   overlay:setDelayMap(map)                     -- the reader's delay model (see delays below)
 --   overlay:setColors(0xFFFFFFFF, 0xFFFFFFFF)    -- optional
 --   overlay:tick()                               -- call every frame
 --   overlay:destroy()                            -- on shutdown
@@ -24,11 +24,35 @@ local Bounds            = require("pre_delay_lib.midi_editor_bounds")
 local PreDelayOverlay   = {}
 PreDelayOverlay.__index = PreDelayOverlay
 
+-- Which layers a note's text names, and which of them are on show, is the dynamic layers'
+-- question, and the surfaces already ask it of dynamic_layers. Asked lazily: the module is
+-- only needed once there is a note to read.
+local dynamic_layers
+local function layersModule()
+  dynamic_layers = dynamic_layers or require("dynamic_layers")
+  return dynamic_layers
+end
+
+-- A part of a note's text that names a live articulation, which is not one of the layers'
+-- entries and is taken out before they are counted off -- as the script and
+-- change_articulation both do. Without the module nothing is taken out.
+local live_articulations
+local function isLivePart(part)
+  if live_articulations == nil then
+    local ok, module = pcall(require, "live_articulations")
+    live_articulations = ok and module or false
+  end
+  return live_articulations and live_articulations.nameFromNote(part) ~= nil or false
+end
+
 -- What an empty second number stands for, filter by filter: the same as the generator
 -- fills in, so a band given one end reaches as far here as it does in the script.
 local CEILING = {
   FilterChannel = 16, FilterPitch = 127, FilterVelocity = 127,
   FilterInterval = 127, FilterSpeed = 127, FilterCount = 127,
+  -- Milliseconds, and the generator's own: a Within or Outside length with one end given
+  -- reaches four seconds.
+  FilterLength = 4000,
 }
 
 -- Whether one filter of a row takes a value, read the way the generated script reads it.
@@ -66,43 +90,102 @@ function PreDelayOverlay.intervalPasses(art, lastPitch, pitch)
   return kind ~= "Minimum" and kind ~= "Within"
 end
 
+-- The four places in a phrase a row can ask for. Any other value is no test at all, which
+-- is what the generator makes of it.
+local function testsPosition(row)
+  local p = row.Position
+  return p == "Legato" or p == "First" or p == "Repeated" or p == "First+Repeated"
+end
+
+-- Whether a row keeps the note's place in the phrase for the next note: any row with a
+-- Position, except one for the later notes of a chord.
+local function keepsPosition(row)
+  local p = row.Position
+  if p == nil or p == "" then return false end
+  local count = tonumber(row.FilterCount)
+  return count == nil or count < 2
+end
+
+-- A row that marks its note as the legato line a chord's later notes are measured against.
+local function holdsLegato(row)
+  local count = tonumber(row.FilterCount)
+  return count ~= nil and count < 2 and row.Position ~= nil and row.Position ~= ""
+end
+
+-- The Position test, asked exactly as the script asks it.
+--
+-- note.position is what the script keeps about the notes before: previous is the pitch of
+-- the last note a Position row kept (-1 for none), held whether that note is still down,
+-- and apart how many milliseconds after the last kept note ENDED this one starts -- only
+-- kept notes move that, so a note of an articulation with no Position does not end a
+-- phrase or begin one. note.maxLegato is the script's "Max time to reset legato".
+--
+-- The sustain pedal is not read: it only counts where the instrument's "sustain pedal
+-- forces legato" is on.
+local function positionPasses(position, note)
+  if not testsPosition({ Position = position }) then return true end
+  local p = note.position or {}
+  local previous = p.previous or -1
+  local held = p.held == true
+  local apart = p.apart or math.huge
+  local max = note.maxLegato or 0
+  local first = not held and apart > max
+  local repeated = previous == note.pitch and apart < max
+  if position == "First" then return first end
+  if position == "Legato" then
+    return previous >= 0 and previous ~= note.pitch and (held or apart < max)
+  end
+  if position == "Repeated" then return repeated end
+  return first or repeated -- First+Repeated
+end
+
 -- Whether one row takes a note, asked as the generated script asks it.
 --
 -- note is what the script knows as the note arrives: its pitch, velocity and channel as
--- written (chan counted from 0, as in the item), the pitch of the note before it (lastPitch,
--- nil for the first), how far it starts after the last one ended (gap, nil for the first),
--- how many milliseconds after the last one started it does (speed; the first is measured
--- from 0, as the script measures it), and how many notes are down, itself included (count).
+-- written (chan counted from 0, as in the item), the pitch of the note before it
+-- (lastPitch, nil for the first), its place in the phrase (see positionPasses), how many
+-- milliseconds after the last one started it does (speed; the first is measured from 0, as
+-- the script measures it), how many notes are down, itself included (count), how long it
+-- turned out to be (length, in milliseconds; nil where that is not known, which no length
+-- filter applies to), and the note a legato row marked for the later notes of a chord
+-- (usingLegato, -1 for none).
 function PreDelayOverlay.takes(art, note)
   local passes = PreDelayOverlay.passes
   local Position = art.Position
-  local sustainPedal = false
-  local gap, last_pitch, pitch = note.gap, note.lastPitch, note.pitch
-  if not ((not Position or Position == "Any" or Position == "")
-      or (Position == "First" and (not gap or (gap < 0 and not sustainPedal)))
-      or (Position == "Repeated" and (last_pitch and last_pitch == pitch and (gap >= 0 or sustainPedal)))
-      or (Position == "First+Repeated" and ((not gap or (gap <= 0 and not sustainPedal)) or (last_pitch and last_pitch == pitch and (gap >= 0 or sustainPedal))))
-      or (Position == "Legato" and (last_pitch and last_pitch ~= pitch and (gap >= 0 or sustainPedal)))) then
-    return false
-  end
+  if not positionPasses(Position, note) then return false end
   -- interval. Not asked of a row that is only for the first note of a phrase, and only of
   -- that row: the script leaves the test out where the row's Position is First. A row for
-  -- First+Repeated is asked it on a first note too -- it used to be let off, as if it were
-  -- First, and so took a first note the script turns away.
-  if Position ~= "First" and not PreDelayOverlay.intervalPasses(art, last_pitch, pitch) then
+  -- First+Repeated is asked it on a first note too.
+  if Position ~= "First" and not PreDelayOverlay.intervalPasses(art, note.lastPitch, note.pitch) then
     return false
   end
   -- speed
   if note.speed and not passes(art, "FilterSpeed", note.speed) then return false end
+  -- length, where it is known
+  if note.length and not passes(art, "FilterLength", note.length) then return false end
   -- velocity, pitch and channel: as the note was written, which is what the script is
   -- handed. The channel counts from 0 here and from 1 in the table.
   if not (passes(art, "FilterVelocity", note.vel)
-      and passes(art, "FilterPitch", pitch)
+      and passes(art, "FilterPitch", note.pitch)
       and passes(art, "FilterChannel", note.chan + 1)) then
     return false
   end
-  -- count
-  return passes(art, "FilterCount", note.count)
+  -- count. A row with a Position asks it against the legato line too: an Any row is for a
+  -- note played over a legato line that is another note, the rest for a note with no line
+  -- under it or the count it asks for.
+  if tonumber(art.FilterCount) then
+    local counted = passes(art, "FilterCount", note.count)
+    if Position ~= nil then
+      local line = note.usingLegato or -1
+      if Position == "Any" then
+        counted = line >= 0 and line ~= note.pitch and counted
+      else
+        counted = line == -1 or counted
+      end
+    end
+    if not counted then return false end
+  end
+  return true
 end
 
 -- The delay an articulation's rows give a note, or nil for none.
@@ -117,6 +200,315 @@ function PreDelayOverlay.delayFor(rows, note)
     if PreDelayOverlay.takes(row, note) then return tonumber(row.Delay) end
   end
   return nil
+end
+
+-- The row of an articulation's group a note goes to (nil for none), and whether the group
+-- keeps the note's place in the phrase.
+--
+-- A group with lanes keeps it where the row that ran is one that keeps it. A lone row with
+-- a Position test keeps every note of its articulation, whether the test let the note
+-- through or not -- it is the only row there is, and a Legato row that kept only the notes
+-- it let through would never let one through. A lone Any row keeps the notes it takes.
+function PreDelayOverlay.decideRows(rows, note)
+  local took
+  for _, row in ipairs(rows) do
+    if PreDelayOverlay.takes(row, note) then took = row; break end
+  end
+  local keeps = false
+  if #rows > 1 then
+    keeps = took ~= nil and keepsPosition(took)
+  elseif rows[1] and keepsPosition(rows[1]) then
+    keeps = testsPosition(rows[1]) or took ~= nil
+  end
+  return took, keeps
+end
+
+--------------------------------------------------------------------------------
+-- Which articulation each layer gives a note
+--------------------------------------------------------------------------------
+
+-- A note's text in its parts, " / " between them, with a live articulation's taken out.
+local function splitText(str)
+  if not str then return {} end
+  local t, last_end = {}, 1
+  local s, e, cap = str:find("(.-) / ", 1)
+  while s do
+    t[#t + 1] = cap
+    last_end = e + 1
+    s, e, cap = str:find("(.-) / ", last_end)
+  end
+  t[#t + 1] = str:sub(last_end)
+  if t[#t] == "" then t[#t] = nil end
+  local parts = {}
+  for _, part in ipairs(t) do
+    if not isLivePart(part) then parts[#parts + 1] = part end
+  end
+  return parts
+end
+
+-- A layer's name as it was typed, joins and all, which is what tells two faces of one set
+-- apart. The same answer change_articulation gives.
+local function nameOf(layerInfo)
+  return function(number)
+    local info = layerInfo and (layerInfo[number] or layerInfo[tostring(number)])
+    local name = info and info.name
+    if type(name) == "string" and name ~= "" then return name end
+    return "Layer " .. number
+  end
+end
+
+-- The layers as dynamic_layers wants them: by the Creator's number, with what they hold.
+local function layerList(model)
+  local list = {}
+  for li, layer in ipairs(model.layers or {}) do
+    list[li] = { number = layer.number or li, articulations = layer.names or {} }
+  end
+  return list
+end
+
+-- The reader's map as the overlay works with it.
+--
+-- The reader hands over the layers (see artsFromMap). An older one handed over rows by
+-- articulation name alone, with nothing to say which layer a name is in; read that way,
+-- each part of a note's text is taken as a layer of its own holding just that name.
+local function modelFor(map, parts)
+  if map and map.layers then return map end
+  local layers = {}
+  for i, part in ipairs(parts or {}) do
+    layers[i] = { number = i, names = { part }, rows = { (map or {})[part] } }
+  end
+  return { layers = layers, lengthWindow = 0 }
+end
+
+-- Where a note's text puts each layer, as places counted from one, one for every layer.
+--
+-- The text names only the layers on show, in order, so which layer a part belongs to
+-- depends on what the parts before it chose: that is dynamic_layers.readParts, which the
+-- surfaces read a note's text with too. A layer the text does not name stands where the
+-- script leaves it -- on its first articulation, or off for a switch the text gives an
+-- empty part.
+function PreDelayOverlay.readText(model, text)
+  local parts = splitText(text)
+  model = modelFor(model, parts)
+  local layers = layerList(model)
+  local indexOf = {}
+  for li, layer in ipairs(layers) do indexOf[layer.number] = li end
+  local selected, shown = layersModule().readParts(layers, parts, model.layerInfo,
+    function(number, part)
+      local layer = model.layers[indexOf[number]]
+      for place, name in ipairs(layer and layer.names or {}) do
+        if name == part then return place end
+      end
+      return nil
+    end, nameOf(model.layerInfo))
+  local places = {}
+  for li, layer in ipairs(layers) do
+    local place = selected[layer.number]
+    if not place then
+      place = (shown[layer.number] and #layer.articulations == 1) and 2 or 1
+    end
+    places[li] = place
+  end
+  return places, model
+end
+
+-- Which layers a note's places put on show: the rule the script decides by, so a layer
+-- the arrangement hides gives the note nothing (see the generator's emitLayerShown).
+local function shownFor(model, places)
+  local layers = layerList(model)
+  local selected = {}
+  for li, layer in ipairs(layers) do selected[layer.number] = places[li] end
+  return layersModule().visible(layers, selected, model.layerInfo, nameOf(model.layerInfo))
+end
+
+-- What each text reads as, kept for as long as its map is. A take says the same few texts
+-- over and over, and the whole take is played through again every time the view moves, so
+-- reading each one afresh would ask the layers the same question thousands of times.
+local readingsFor = setmetatable({}, { __mode = "k" })
+local function readingsOf(map)
+  if type(map) ~= "table" then return {} end
+  local readings = readingsFor[map]
+  if not readings then
+    readings = {}
+    readingsFor[map] = readings
+  end
+  return readings
+end
+
+--------------------------------------------------------------------------------
+-- The take, played through
+--------------------------------------------------------------------------------
+
+-- The delay the script gives each note of a take, in the order the notes start: a number
+-- of milliseconds (positive early, negative late), or nil for none.
+--
+-- notes are { on = seconds, off = seconds, pitch, vel, chan, text } -- text is the note's
+-- own articulation text, nil for a note that has none. They are played through what the
+-- script keeps from one note to the next: the last note a Position row kept and when the
+-- last kept note ended, the notes down, the note before for the interval, when the last
+-- note was played for the speed, the legato line a chord is measured against, and which
+-- articulation the sliders are on.
+--
+-- opts.maxLegato is the script's "Max time to reset legato" in milliseconds;
+-- opts.usesLast its "Notes with no articulation uses last", under which a note with no
+-- text is played as the articulation the last one was -- without it such a note is not
+-- delayed at all; opts.chosen what each layer is on before the take starts (places from
+-- 0, as the server keeps them), for the notes with no text ahead of every named one.
+function PreDelayOverlay.delays(map, notes, opts)
+  opts = opts or {}
+  local maxLegato = tonumber(opts.maxLegato) or 0
+  local window = map and map.layers and tonumber(map.lengthWindow) or 0
+
+  local st = {
+    previous = -1, current = -1, offTime = -10000000, lastOn = 0, count = 0,
+    usingLegato = -1, kept = {},
+  }
+  local lastPitch
+
+  -- A note's text read onto the layers, and which of them that puts on show. The places
+  -- are shared by every note with the same text, so nothing below may change them.
+  local readings = readingsOf(map)
+  local function reading(text)
+    local r = readings[text]
+    if not r then
+      local places, model = PreDelayOverlay.readText(map, text)
+      r = { places = places, model = model, shown = shownFor(model, places) }
+      readings[text] = r
+    end
+    return r
+  end
+
+  -- Where the sliders are: the places the last note gave them, the model they belong to,
+  -- and what they put on show (worked out when first asked).
+  local sliders, slidersModel, slidersShown
+  if opts.chosen and map and map.layers then
+    sliders, slidersModel = {}, map
+    for li in ipairs(map.layers) do sliders[li] = (tonumber(opts.chosen[li]) or 0) + 1 end
+  end
+
+  -- Every note off, in time, and each let go of before a note that starts at or after it.
+  -- A note that ends where the next starts has let go first.
+  local offs = {}
+  for i, n in ipairs(notes) do
+    offs[#offs + 1] = { at = n.off, index = i, pitch = n.pitch, chan = n.chan or 0 }
+  end
+  table.sort(offs, function(a, b)
+    if a.at ~= b.at then return a.at < b.at end
+    return a.index < b.index
+  end)
+  local nextOff = 1
+  local function letGoBefore(at, index)
+    while offs[nextOff] and (offs[nextOff].at < at
+        or (offs[nextOff].at == at and offs[nextOff].index < index)) do
+      local off = offs[nextOff]
+      nextOff = nextOff + 1
+      st.count = math.max(0, st.count - 1)
+      if st.current == off.pitch then st.current = -1 end
+      local slot = off.chan * 128 + off.pitch
+      if st.kept[slot] then
+        st.kept[slot] = nil
+        st.offTime = off.at
+      end
+      if st.usingLegato == off.pitch then st.usingLegato = -1 end
+    end
+  end
+
+  local out = {}
+  for i, n in ipairs(notes) do
+    letGoBefore(n.on, i)
+    st.count = st.count + 1
+
+    -- What the note is played as.
+    local named = n.text ~= nil and n.text ~= ""
+    local places, model, shown
+    if named then
+      local r = reading(n.text)
+      places, model, shown = r.places, r.model, r.shown
+      sliders, slidersModel, slidersShown = places, model, shown
+    elseif sliders then
+      if not opts.usesLast then
+        -- A switch goes off for a note that names nothing, and stays off after it.
+        local moved
+        for li, place in ipairs(sliders) do
+          local layer = slidersModel.layers[li]
+          if layer and #(layer.names or {}) == 1 and place ~= 2 then
+            moved = moved or table.move(sliders, 1, #sliders, 1, {})
+            moved[li] = 2
+          end
+        end
+        if moved then sliders, slidersShown = moved, nil end
+      end
+      slidersShown = slidersShown or shownFor(slidersModel, sliders)
+      places, model, shown = sliders, slidersModel, slidersShown
+    end
+
+    local lengthMs = math.floor((n.off - n.on) * 1000 + 0.5)
+    local note = {
+      pitch = n.pitch, vel = n.vel or 100, chan = n.chan or 0, count = st.count,
+      lastPitch = lastPitch,
+      -- Rounded, as the script rounds it, and measured from 0 for the first note.
+      speed = math.floor((n.on - st.lastOn) * 1000 + 0.5),
+      -- A note still held when the window runs out is decided as longer than all of it.
+      length = window > 0 and (lengthMs <= window and lengthMs or window + 1) or nil,
+      position = { previous = st.previous, held = st.current >= 0,
+                   apart = (n.on - st.offTime) * 1000 },
+      maxLegato = maxLegato,
+      usingLegato = st.usingLegato,
+    }
+
+    -- Each layer on show, in order, asks the rows of the articulation it is on. A later
+    -- layer's delay is written over an earlier one's; a layer whose row has none leaves
+    -- the one before it standing.
+    local delay, keeps = nil, false
+    if places then
+      for li, layer in ipairs(model.layers) do
+        local rows = shown[layer.number or li] and layer.rows and layer.rows[places[li]]
+        if rows then
+          local took, layerKeeps = PreDelayOverlay.decideRows(rows, note)
+          if took then
+            local d = tonumber(took.Delay)
+            if d then delay = d end
+            if holdsLegato(took) then
+              st.usingLegato = n.pitch
+              note.usingLegato = n.pitch
+            end
+          end
+          keeps = keeps or layerKeeps
+        end
+      end
+    end
+
+    -- What the rows keep about this note for the next one, once every layer has decided.
+    if keeps then
+      st.previous, st.current = n.pitch, n.pitch
+      st.kept[(n.chan or 0) * 128 + n.pitch] = true
+    end
+    lastPitch = n.pitch
+    st.lastOn = n.on
+
+    -- A note with no articulation of its own plays where it is written, unless it is
+    -- played as the last one.
+    if not named and not opts.usesLast then delay = nil end
+    out[i] = delay
+  end
+  return out
+end
+
+-- A note's text event, as REAPER writes it: NOTE channel pitch text "name". The name is in
+-- double quotes normally, in single quotes when it holds a double one, and in backticks
+-- when it holds both, as the script reads it.
+function PreDelayOverlay.noteText(evtype)
+  local eventType, channel, pitch, rest = tostring(evtype):match('^(%S+) (%d+) (%d+) text%s+(.+)$')
+  if eventType ~= "NOTE" or not rest then return nil end
+  -- Up to its closing quote, which REAPER chose so as not to be in the name.
+  local quote = rest:sub(1, 1)
+  if quote == '"' or quote == "'" or quote == "`" then
+    rest = rest:match("^" .. quote .. "(.-)" .. quote) or rest:sub(2)
+  else
+    rest = rest:match("^(%S+)") or rest
+  end
+  if rest == "" then return nil end
+  return tonumber(channel), tonumber(pitch), rest
 end
 
 function PreDelayOverlay.new()
@@ -255,124 +647,71 @@ function PreDelayOverlay:_redraw()
   while true do
     local ok, _, _, ppq, _, evtype, _ = reaper.MIDI_GetTextSysexEvt(take, ti)
     if not ok then break end
-    --[[ local chan, pitch, text = tostring(evtype):match('NOTE (%d+) (%d+) text "(.+)"$')
-    if chan and pitch and text then
-      text_by_ppq_pitch[ppq .. "_" .. chan .. "_" .. pitch] = text
-    end ]]
-
-    local eventType, channel, pitch, articulation = evtype:match('(%S+) (%d+) (%d+) text%s+"?([^"]+)"?')
-    if eventType == "NOTE" and tonumber(channel) and tonumber(ppq) and tonumber(pitch) then
+    local channel, pitch, articulation = PreDelayOverlay.noteText(evtype)
+    if channel and pitch and tonumber(ppq) then
       text_by_ppq_pitch[ppq .. "_" .. channel .. "_" .. pitch] = articulation
     end
-
     ti = ti + 1
   end
 
-  function split_exact(str, sep)
-    if not str then return {} end
-    sep = sep or " / "
-    local t = {}
-    local pattern = "(.-)" .. sep:gsub("(%p)", "%%%1") -- escape special chars
-    local last_end = 1
-    local s, e, cap = str:find(pattern, 1)
-    while s do
-      table.insert(t, cap)
-      last_end = e + 1
-      s, e, cap = str:find(pattern, last_end)
+  -- Pass 2: every note that plays, in the order it starts. All of them, and not only those
+  -- in view: what a note is given depends on the notes before it.
+  local notes, at = {}, {}
+  for i = 0, notecnt - 1 do
+    local ok, _, muted, startppq, endppq, chan, pitch, vel = reaper.MIDI_GetNote(take, i)
+    if ok and not muted then
+      notes[#notes + 1] = {
+        on = reaper.MIDI_GetProjTimeFromPPQPos(take, startppq),
+        off = reaper.MIDI_GetProjTimeFromPPQPos(take, endppq),
+        pitch = pitch, vel = vel, chan = chan,
+        text = text_by_ppq_pitch[startppq .. "_" .. chan .. "_" .. pitch],
+      }
+      at[#notes] = startppq
     end
-    table.insert(t, str:sub(last_end))
-
-    if t[#t] == "" then t[#t] = nil end
-
-    return t
   end
 
-  -- Pass 2: notes
+  -- The script's own settings, which the server reads off it: see the background server.
+  local delays = PreDelayOverlay.delays(self.delay_map, notes, {
+    maxLegato = tonumber(max_time_to_reset_legato) or 0,
+    usesLast = no_articulation_uses_last == true,
+    chosen = type(artSelected) == "table" and artSelected or nil,
+  })
+
+  -- Pass 3: the lines, for the notes in view.
   local used = 0
-
-  local last_pitch, last_chan, last_endppq, last_startppq, last_vel
-  -- Where each note that is still down ends, for the count.
-  local down_ends = {}
-  for i = 0, notecnt - 1 do
-    -- add sustain pedal
-    local ok, selected, muted, startppq, endppq, chan, pitch, vel = reaper.MIDI_GetNote(take, i)
-    if ok and not muted then
-      local note_x              = bounds:notePPQToPixelX(startppq)
-      local top, bottom, in_fov = bounds:notePixelPosition(pitch)
-
-      -- How many notes are down as this one starts, itself included. The script counts one
-      -- up at every note on and one down at every note off, so it is the notes that have
-      -- started and not yet ended; one that ends where this one starts has let go first.
-      -- This used to go up where a note overlapped the one before and down where it did
-      -- not, and so counted notes played one after another 1, 0, -1 ... where the script
-      -- counts 1 each.
-      local still_down = {}
-      for _, ends in ipairs(down_ends) do
-        if ends > startppq then still_down[#still_down + 1] = ends end
-      end
-      still_down[#still_down + 1] = endppq
-      down_ends = still_down
-      local count = #down_ends
-
+  for i, n in ipairs(notes) do
+    local delay_ms = delays[i]
+    if delay_ms then
+      local note_x              = bounds:notePPQToPixelX(at[i])
+      local top, bottom, in_fov = bounds:notePixelPosition(n.pitch)
       if note_x and top and in_fov then
-        local text = text_by_ppq_pitch[startppq .. "_" .. chan .. "_" .. pitch]
-        local arts = split_exact(text)
-        local delay_ms
+        local predelay_px = math.floor(delay_ms / 1000.0 * bounds.ret_zoom)
+        local row_h       = math.max(1, math.floor(bottom - top))
+        local mid_y       = math.floor(top + row_h / 2)
+        -- Where the note actually sounds. A positive delay sends it early, so that is
+        -- to the left of where it is written; a negative one sends it late, which is
+        -- the same subtraction and lands to the right.
+        local bar_x       = note_x - predelay_px
+        -- The line runs between the two, whichever way round they are: drawn at a
+        -- negative width nothing appeared at all, so a late note had no line.
+        local line_w      = math.abs(predelay_px)
+        local line_x      = math.min(note_x, bar_x)
 
-        if #arts > 0 then
-          local note = {
-            pitch = pitch, vel = vel, chan = chan, count = count,
-            lastPitch = last_pitch,
-            gap = last_endppq and
-              math.floor((reaper.MIDI_GetProjTimeFromPPQPos(take, last_endppq) - reaper.MIDI_GetProjTimeFromPPQPos(take, startppq)) * 1000) + max_time_to_reset_legato or nil,
-            -- Rounded, as the script rounds it. The script measures the first note from 0,
-            -- which is where its last note on starts out, so the first note is as far from
-            -- the start of the project as it is; left out, it was let through every row.
-            speed = math.floor((reaper.MIDI_GetProjTimeFromPPQPos(take, startppq) -
-              (last_startppq and reaper.MIDI_GetProjTimeFromPPQPos(take, last_startppq) or 0)) * 1000 + 0.5),
-          }
-          -- One part of the text for each layer, in order. A layer whose row has no Delay
-          -- leaves the one before it standing, as the script's delay variable does.
-          for _, a in ipairs(arts) do
-            local rows = self.delay_map[a]
-            local delay = rows and PreDelayOverlay.delayFor(rows, note)
-            if delay then delay_ms = delay end
-          end
-        end
-        if delay_ms then
-          local predelay_px = math.floor(delay_ms / 1000.0 * bounds.ret_zoom)
-          local row_h       = math.max(1, math.floor(bottom - top))
-          local mid_y       = math.floor(top + row_h / 2)
-          -- Where the note actually sounds. A positive delay sends it early, so that is
-          -- to the left of where it is written; a negative one sends it late, which is
-          -- the same subtraction and lands to the right.
-          local bar_x       = note_x - predelay_px
-          -- The line runs between the two, whichever way round they are: drawn at a
-          -- negative width nothing appeared at all, so a late note had no line.
-          local line_w      = math.abs(predelay_px)
-          local line_x      = math.min(note_x, bar_x)
+        used              = used + 1
+        local hl, vb      = self:_getOrCreatePair(used)
 
-          used              = used + 1
-          local hl, vb      = self:_getOrCreatePair(used)
+        hl.queue          = {}
+        hl:setSize(line_w, 1)
+        hl:setPosition(line_x, mid_y)
+        hl:fillRect(0, 0, line_w, 1, self.line_color)
+        hl.dirty = true
 
-          hl.queue          = {}
-          hl:setSize(line_w, 1)
-          hl:setPosition(line_x, mid_y)
-          hl:fillRect(0, 0, line_w, 1, self.line_color)
-          hl.dirty = true
-
-          vb.queue = {}
-          vb:setSize(1, row_h)
-          vb:setPosition(bar_x, math.floor(top))
-          vb:fillRect(0, 0, 1, row_h, self.bar_color)
-          vb.dirty = true
-        end
+        vb.queue = {}
+        vb:setSize(1, row_h)
+        vb:setPosition(bar_x, math.floor(top))
+        vb:fillRect(0, 0, 1, row_h, self.bar_color)
+        vb.dirty = true
       end
-      last_pitch = pitch
-      last_chan = chan
-      last_vel = vel
-      last_endppq = endppq
-      last_startppq = startppq
     end
   end
 

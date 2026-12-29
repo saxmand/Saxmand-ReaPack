@@ -761,7 +761,18 @@ local function loop()
 
     if settings.draw_delay_lines_on_piano_roll and midi_editor and fxNumber then 
         max_time_to_reset_legato = change_articulation.findParamWithNameValue(track, fxNumber, "Max time to reset legato") or 0
-        if last_max_time_to_reset_legato and last_max_time_to_reset_legato ~= max_time_to_reset_legato then
+        -- Whether a note with no articulation of its own plays the last one. The delay
+        -- overlay draws a line under such a note only where the script delays it, which
+        -- is only with this on. A script from before the setting has no such slider, and
+        -- plays a bare note undelayed.
+        no_articulation_uses_last = (tonumber(change_articulation.findParamWithNameValue(track,
+            fxNumber, "Notes with no articulation uses last")) or 0) >= 0.5
+        -- With it on, the notes ahead of the first named one play what the sliders are on,
+        -- so choosing another articulation moves their lines too.
+        local delayChosen = no_articulation_uses_last and table.concat(artSelected or {}, ",") or ""
+        if last_max_time_to_reset_legato and (last_max_time_to_reset_legato ~= max_time_to_reset_legato
+            or last_no_articulation_uses_last ~= no_articulation_uses_last
+            or last_delay_chosen ~= delayChosen) then
             refreshEngine = true
         end
         if refreshEngine then
@@ -769,6 +780,8 @@ local function loop()
             refreshEngine = false
         end
         last_max_time_to_reset_legato = max_time_to_reset_legato
+        last_no_articulation_uses_last = no_articulation_uses_last
+        last_delay_chosen = delayChosen
     end
 
     -- Flush deferred converter actions once the mouse is released and track is settled
@@ -838,6 +851,9 @@ local function loop()
         end
 
         triggerTables, triggerTableLayers, triggerTableKeys, artSliders, articulationNotFoundParam, delay_map, articulationLayerInfo = readArticulationScript(track, fxName)
+        -- A map read again -- saved in the Creator, or another track's -- is drawn with at
+        -- once, and not only the next time the MIDI editor's view moves.
+        refreshEngine = true
 
         -- That has just put the selected track's script where a preview was. Forgetting
         -- what is showing makes the mirror below read it again, in this same pass, so a
