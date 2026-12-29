@@ -764,9 +764,12 @@ local function loop()
         -- Whether a note with no articulation of its own plays the last one. The delay
         -- overlay draws a line under such a note only where the script delays it, which
         -- is only with this on. A script from before the setting has no such slider, and
-        -- plays a bare note undelayed.
-        no_articulation_uses_last = (tonumber(change_articulation.findParamWithNameValue(track,
-            fxNumber, "Notes with no articulation uses last")) or 0) >= 0.5
+        -- plays a bare note undelayed. The value is taken on its own first: the lookup
+        -- answers the slider's range after it, which tonumber would read as a number base,
+        -- and it answers nothing at all for a missing slider, which tonumber throws on too.
+        local usesLast = change_articulation.findParamWithNameValue(track, fxNumber,
+            "Notes with no articulation uses last")
+        no_articulation_uses_last = (tonumber(usesLast) or 0) >= 0.5
         -- With it on, the notes ahead of the first named one play what the sliders are on,
         -- so choosing another articulation moves their lines too.
         local delayChosen = no_articulation_uses_last and table.concat(artSelected or {}, ",") or ""
