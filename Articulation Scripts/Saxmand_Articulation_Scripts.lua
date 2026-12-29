@@ -1,7 +1,7 @@
 -- @description Articulation Scripts
 -- @author Saxmand
 -- @package Articulation Scripts
--- @version 1.9.1
+-- @version 1.9.5
 -- @about
 --   A complete system for the MOST advanced articulation system
 --
@@ -28,15 +28,110 @@
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Popup List Overview Surface.lua
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Converter.lua
 -- @changelog
+--   Scripts need regenerating for the changes to the generated scripts to take effect.
+--   Added
+--   + Notes with no articulation uses last. A new switch on every script, replacing Force
+--     Delay. When it's on, a note with no articulation of its own is sent as the last
+--     articulation, with that articulation's delay. An articulation then stays until a note
+--     names another. Settings > Others > Set all Articulation Scripts turns it on or off
+--     for every script at once.
+--   + Move note off with negative delay. A new switch on every script, off by default. When
+--     it's on, a note that its Delay sends early also ends that much earlier, so it keeps
+--     its written length. A legato keeps its written overlap. Instrument Settings sets the
+--     switch's starting value, and Set all Articulation Scripts turns it on or off for
+--     every script.
+--   + CC feedback to a controller. Settings > Others > CC feedback to a controller picks a
+--     MIDI output for a controller with motorised faders. The Background Server sends it
+--     the selected track's CC values: the last value of each CC when you select the track,
+--     then every change. In touch-replace, only what you move is replaced.
+--   + Key commands window. Settings > Key commands... in the Creator lists every command
+--     and its keys. Press + to record a key; a command can have several. You can reset,
+--     export and import them, and a file from a Mac imports on Windows key for key. Listen
+--     shows which command a key belongs to without running it.
+--   + Start the Background Server with REAPER. A checkbox in Settings > App settings. When
+--     REAPER starts the server, the List Overview reopens if it was open when REAPER
+--     closed.
+--   + Text size for every script. A slider in Settings > Others > Set all Articulation
+--     Scripts sets the text size of every script's own display in the project.
+--   + Indicate playing articulation. A checkbox beside Stay on last selected articulation,
+--     on by default. Turn it off to hide the bars that show what the recording sends, while
+--     notes still stay on the articulation you chose.
+--   + Options > Notation, wherever there is a take: a MIDI editor, an inline editor or a
+--     selected item. Each take is converted with its own track's map, and the menu stays
+--     open and says what it did.
+--     - Dynamic markings to CC writes dynamics, hairpins and accents into the map's
+--       dynamics CC (CC1 if it names none) and into note velocities. The accents are fp,
+--       sfp, sfz, sf, fz, sffz, rfz, rf, and > over a note.
+--     - Generate dynamic markings from MIDI goes the other way, from a CC lane or from
+--       velocities.
+--     - Dynamics settings: whether accents are read, and whether velocity follows the main
+--       CC.
+--     - Strip all articulation text takes off the articulation text and keeps the score
+--       markings, and Strip all notation text does the opposite. Remove all notation takes
+--       off both, and Remove dynamic markings takes off dynamics and hairpins.
+--   + Filter Channel and Filter Pitch in the scripts, with Fixed, Minimum, Maximum, Within
+--     and Outside, as in Filter Velocity. They test the channel and pitch a note arrives
+--     with, before Force channel and transpose.
 --   Changed
---   + SWS/S&M is now asked for by name when a window opens, alongside ReaImGui and
---     js_ReaScriptAPI. It has been needed for a while -- the Creator's copy and paste, the
---     inline MIDI editor's focus, the reading of an instrument's plugin name and the
---     FX-window float bit that is put back after a marker is added are all SWS and nothing
---     else answers them -- but a missing one showed up as a Lua error in the middle of
---     whichever feature asked first. Now it is one message box with a link, before
---     anything is drawn. An SWS that IS installed but is older than one of those functions
---     is told apart from one that is not installed at all, and the box names the function
---     and the version you have, since an update is a different fix from an install.
---   + The Scripts Browser checks the extensions before it opens its window, the way the
---     Creator and the Background Server already did.
+--   + Each layer keeps its own lane. A lane chosen on one layer no longer decides which
+--     lane the other layers send.
+--   + Position on a row with no lanes now filters. Only notes in that position get the
+--     row's Delay, Transpose, Velocity and other settings. Every note still gets the
+--     articulation's keyswitches. The Creator rings such rows in orange. A First row with
+--     no lanes (Force First) still makes every note of its articulation a first.
+--   + Held keyswitches go down with every note of their articulation and come up when it
+--     ends, whatever Trigger articulation on every note says. Overlapping notes share the
+--     key. An articulation chosen on a surface holds its keys until the next choice or
+--     until the transport stops.
+--   + Force channel and the realtime Channel trigger now apply to notes you play too. Where
+--     both apply, the trigger wins.
+--   + Sustain pedal forces legato now works for articulations without a First row, and on
+--     every layer.
+--   + Trigger articulation on every note is on for maps that never set it.
+--   + Velocity and Pitch in the Mappings panel no longer offer Outside; the filters keep
+--     it. A row saved with it is ringed in the Creator, and the script ignores it.
+--   + Max time to reset legato on the script runs from 1 to 2000 ms, as in the Creator.
+--   + A row's UI Text shows in any map with the UI Text column on, not only in maps with
+--     Position.
+--   + The Creator's tabs are Mappings, Instrument Settings, Dynamic Layers and Sharing, on
+--     cmd+alt+1 to 4 (ctrl+alt on Windows).
+--   + Delete column is gone from the Creator; it never did anything. Remove a column with
+--     the X on its heading.
+--   + The surfaces' Settings menus: Set all Articulation Scripts and Streamdeck are
+--     submenus under Others, and each surface's settings start with a heading.
+--   + Delay lines in the MIDI editor follow the script more closely. They are worked out
+--     per layer and per phrase, the first row that takes a note decides, a hidden layer
+--     decides nothing, and Filter Length, pitch and channel are checked.
+--   Fixed
+--   + Notes you play no longer lag during playback. Since 1.8.0, a script without Use JSFX
+--     on input FX to register MIDI input held back every note you played along with the
+--     project, by the script's whole PDC. Now a note with no articulation of its own goes
+--     straight out, and a note with one is put back by its delay. With Notes with no
+--     articulation uses last on, a bare note is timed as the last articulation. Leave the
+--     input FX option off if every note on your timeline carries an articulation, or if you
+--     enter notes by step input. Turn it on if you leave some notes without one.
+--   + A First note lets go of the note before it. The note off sent ahead of it was
+--     malformed, so the two notes overlapped by the delay. A Force First note also lets go
+--     of a note still held under it.
+--   + A Legato row with a plain lane under it now takes the notes after the first. Before,
+--     the lane took them all.
+--   + Dynamic Layers: a layer that isn't shown for a note no longer gives the note its
+--     first articulation's delay and transpose.
+--   + Takes with mirrored text events no longer get the wrong delays: scripts read only
+--     REAPER's notation events.
+--   + Filter Speed works in maps without a Position column, and Filter Interval measures
+--     from the note before, whichever row took it.
+--   + Pitch set to Minimum now moves notes; it never did.
+--   + Use PDC off: adding the script sets the track's media playback offset again.
+--   + No automation lanes from the scripts. A track in Touch, Write or Latch no longer
+--     records the script's sliders when you choose an articulation on a surface. Lanes
+--     recorded before stay until you delete them.
+--   + Delay lines no longer turn dotted behind the playhead.
+--   + Shift no longer sticks in the List Overview after you click it.
+--   + Remove articulation text not matching the articulation script no longer removes text
+--     the script wrote itself, in maps with live or hidden layers.
+--   + Scripts Browser: double-clicking in the List and Columns views adds the script again.
+--     A failed database update leaves the list as it was and says so.
+--   + Shared library: the "+" is back in names and Positions. "First+Repeated" had arrived
+--     as "First Repeated", so those rows took every note. New: a map for Indiginus The
+--     Mandolin.
