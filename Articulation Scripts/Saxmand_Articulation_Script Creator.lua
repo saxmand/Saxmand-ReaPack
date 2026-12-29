@@ -19,6 +19,10 @@ local function exit()
     -- A delay measurement under way is called off, and the track it borrowed handed back:
     -- left, the probes stay on the track and the edit cursor where the measuring put it.
     if type(stopDelayMeasurement) == "function" then stopDelayMeasurement() end
+    -- And an articulation being played, on its own or as part of Play all, let go: left, its
+    -- note sounds on with nothing to end it, and the script it went round stays bypassed.
+    if type(stopPlayAll) == "function" then stopPlayAll(true) end
+    if type(releaseAudition) == "function" then releaseAudition(true) end
 end
 
 local inDevMappings = {
@@ -3808,8 +3812,10 @@ function drawDelayMeasureProgress()
 
     local state = delay_measure.state() or {}
     local of = math.max(1, state.of or 1)
-    reaper.ImGui_Text(ctx, string.format("Measuring %d of %d%s", math.min(state.at or 1, of), of,
-        state.title and (" -- " .. tostring(state.title)) or ""))
+    -- Offline, an articulation is rendered rather than played: REAPER's own render window
+    -- comes up over this while it is.
+    reaper.ImGui_Text(ctx, string.format("%s %d of %d%s", state.offline and "Rendering" or "Measuring",
+        math.min(state.at or 1, of), of, state.title and (" -- " .. tostring(state.title)) or ""))
     local fraction = math.max(0, math.min(1, state.fraction or 0))
     reaper.ImGui_ProgressBar(ctx, fraction, 300, 0, string.format("%d%%", math.floor(fraction * 100)))
 
@@ -3835,6 +3841,138 @@ function drawDelayMeasureProgress()
     reaper.ImGui_EndDisabled(ctx)
     setToolTipFunc("Stop measuring (escape). Nothing is written into the Delay\n" ..
         "column, and what was recorded so far can still be looked at.")
+    reaper.ImGui_EndPopup(ctx)
+end
+
+--------------------------------------------------------------------------------
+-- Playing every articulation
+--------------------------------------------------------------------------------
+-- Each articulation in turn, the way its play button plays it: what the row sends, then the
+-- note, let go after a second by the timer that lets every played articulation go -- and a
+-- moment's quiet before the next. From the top of the table to the bottom, until the last or
+-- until the popup it puts up stops it. See drawPlayAllProgress.
+local PLAY_ALL_GAP = 0.4
+
+function startPlayAll()
+    if not tableInfo or #tableInfo == 0 then return end
+    playAllState = { at = 0, of = #tableInfo, nextAt = reaper.time_precise() }
+end
+
+-- Whatever articulation is sounding, let go now rather than at the end of its second, and
+-- the script the playing went round put back -- at once where there is no next frame to do it
+-- in. The two helpers are the table's, and exist once it has been drawn: before that, nothing
+-- has been played.
+function releaseAudition(immediately)
+    if playingArticulationId and type(findChannelOffset) == "function" then
+        reaper.StuffMIDIMessage(0, 0x80 + findChannelOffset(playingArticulationId),
+            findNoteToPlay(playingArticulationId), 64)
+        playingArticulationId = nil
+        playingArticulationTime = nil
+        mouseOrKeyHasTriggeredArticulation = nil
+        unbypassAnyArticulationMapTime = reaper.time_precise()
+    end
+    if immediately and anyArticulationScriptOnSelectedTrackHasBeenBypassed
+       and type(bypassAnyArticulationScriptOnSelectedTracks) == "function" then
+        bypassAnyArticulationScriptOnSelectedTracks(false)
+        unbypassAnyArticulationMapTime = nil
+    end
+end
+
+function stopPlayAll(immediately)
+    if not playAllState then return end
+    playAllState = nil
+    releaseAudition(immediately)
+end
+
+-- A frame of it: the next articulation once the one before has been let go and the quiet
+-- after it is over. Played as a click plays it but let go by the timer, as a click held for
+-- no time at all would be.
+function stepPlayAll()
+    local state = playAllState
+    if not state then return end
+    local now = reaper.time_precise()
+    if playingArticulationId then
+        state.nextAt = now + PLAY_ALL_GAP
+        return
+    end
+    if now < state.nextAt then return end
+    state.at = state.at + 1
+    if state.at > state.of or not tableInfo[state.at] then
+        playAllState = nil
+        return
+    end
+    sendArticulation(state.at, nil)
+end
+
+-- Play all, in a popup over the window while it goes: which articulation is playing, how far
+-- down the table it has got, and a Stop -- escape too. Modal, as a play button pressed under it
+-- would play over it. Opened every frame it plays and closed the first frame it does not, as
+-- the measuring popup is.
+function drawPlayAllProgress()
+    local name = "Playing all##playAllProgress"
+    local playing = playAllState ~= nil
+    if playing then reaper.ImGui_OpenPopup(ctx, name) end
+    local center_x, center_y = reaper.ImGui_Viewport_GetCenter(reaper.ImGui_GetWindowViewport(ctx))
+    reaper.ImGui_SetNextWindowPos(ctx, center_x, center_y, reaper.ImGui_Cond_Appearing(), 0.5, 0.5)
+    if not reaper.ImGui_BeginPopupModal(ctx, name, nil, reaper.ImGui_WindowFlags_AlwaysAutoResize()) then
+        return
+    end
+    if not playing then
+        reaper.ImGui_CloseCurrentPopup(ctx)
+        reaper.ImGui_EndPopup(ctx)
+        return
+    end
+    local state = playAllState
+    local at = math.max(1, math.min(state.at, state.of))
+    local title = tableInfo[at] and tableInfo[at].Title
+    title = (title and title ~= "") and (" -- " .. tostring(title)) or ""
+    reaper.ImGui_Text(ctx, string.format("Playing %d of %d%s", at, state.of, title))
+    local fraction = math.max(0, math.min(1, state.at / math.max(1, state.of)))
+    reaper.ImGui_ProgressBar(ctx, fraction, 300, 0, string.format("%d%%", math.floor(fraction * 100)))
+    if reaper.ImGui_Button(ctx, "Stop", 120, 0) or escape then
+        stopPlayAll()
+    end
+    setToolTipFunc("Stop playing (escape). What is sounding is let go at once.")
+    reaper.ImGui_EndPopup(ctx)
+end
+
+-- The play column's heading: what an articulation is played with when its play button is
+-- pressed -- the note, moved into the range of a row whose pitch filter is a Minimum, a
+-- Maximum or a Within (see findNoteToPlay), and how hard -- and every articulation played in
+-- turn. The same two settings as Audition Note and Audition Velocity in the settings, nearer
+-- to where they are used.
+function playColumnMenu()
+    if not reaper.ImGui_BeginPopup(ctx, "playColumnMenu") then return end
+    local changed = false
+    -- With a background behind each slider, which a popup does not paint by itself.
+    if pushPopupFieldColors then pushPopupFieldColors() end
+    local note = math.floor(tonumber(appSettings.auditionNote) or 64)
+    reaper.ImGui_SetNextItemWidth(ctx, 160)
+    local retNote, newNote = reaper.ImGui_SliderInt(ctx, "Note##playColumnNote", note, 0, 127,
+        tostring(allNoteValuesMap[note] or note))
+    if retNote then appSettings.auditionNote = newNote; changed = true end
+    setToolTipFunc("The note an articulation is played with. A row with a Minimum,\n" ..
+        "Maximum or Within pitch filter is played at the nearest note it takes.")
+    local velocity = math.floor(tonumber(appSettings.auditionVelocity) or 100)
+    reaper.ImGui_SetNextItemWidth(ctx, 160)
+    local retVelocity, newVelocity = reaper.ImGui_SliderInt(ctx, "Velocity##playColumnVelocity",
+        math.max(1, velocity), 1, 127)
+    if retVelocity then appSettings.auditionVelocity = newVelocity; changed = true end
+    setToolTipFunc("How hard it is played.")
+    if popPopupFieldColors then popPopupFieldColors() end
+    if changed then saveAppSettings() end
+
+    reaper.ImGui_Separator(ctx)
+    reaper.ImGui_BeginDisabled(ctx, not tableInfo or #tableInfo == 0)
+    if reaper.ImGui_Selectable(ctx, "Play all##playColumnPlayAll") then
+        startPlayAll()
+        reaper.ImGui_CloseCurrentPopup(ctx)
+    end
+    reaper.ImGui_EndDisabled(ctx)
+    setToolTipFunc("Plays every articulation in turn, from the top of the table to\n" ..
+        "the bottom, the way its play button does. A window says which\n" ..
+        "is playing, and stops it.")
+    if escape then reaper.ImGui_CloseCurrentPopup(ctx) end
     reaper.ImGui_EndPopup(ctx)
 end
 
@@ -8216,6 +8354,17 @@ end
                                     "instrument and where the answer was read -- for when a\n" ..
                                     "number looks wrong.")
 
+                                local retOffline, offlineOn = popupCheckbox("Offline", set.offline)
+                                if retOffline then store.offline = offlineOn; changed = true end
+                                setToolTipFunc("Render the notes rather than play them. Each articulation's\n" ..
+                                    "notes go on a MIDI item on the track, which is rendered to a\n" ..
+                                    "file in the temporary folder and read back, and the item and\n" ..
+                                    "the file are taken away again. Usually much quicker than\n" ..
+                                    "playing, and nothing is heard.\n\n" ..
+                                    "The articulation script hears the notes as far apart as they\n" ..
+                                    "really are. A row that is only reached by a note played a\n" ..
+                                    "precise time after another is said to need measuring live.")
+
                                 -- How sensitive the reading is, in a submenu of its own: it is how
                                 -- what was recorded is read, not what is played, so it is used
                                 -- whether or not the advanced settings are.
@@ -9196,6 +9345,10 @@ end
                                         unbypassAnyArticulationMapTime = nil
                                     end
                                 end
+
+                                -- Every articulation being played in turn, moved along a frame:
+                                -- after the timer above, which is what lets each one go.
+                                stepPlayAll()
                                 
                                 function sendArticulation(row, triggerType)
                                     
@@ -9278,7 +9431,32 @@ end
                                     -- reaper.ImGui_TableHeadersRow(ctx)
                                     -- Instead of calling TableHeadersRow() we'll submit custom headers ourselves
                                     reaper.ImGui_TableNextRow(ctx)--, reaper.ImGui_TableRowFlags_Headers())
-        
+
+                                    -- The play column's heading: the note and velocity an
+                                    -- articulation is played with, and every one played in
+                                    -- turn. A play sign, as the rows below have their rings.
+                                    -- See playColumnMenu.
+                                    reaper.ImGui_TableSetColumnIndex(ctx, 0)
+                                    reaper.ImGui_InvisibleButton(ctx, "##playColumnHeading", tableSizes.Play,
+                                        reaper.ImGui_GetFrameHeight(ctx))
+                                    local playHeadingHovered = reaper.ImGui_IsItemHovered(ctx)
+                                    if reaper.ImGui_IsItemClicked(ctx) then
+                                        reaper.ImGui_OpenPopup(ctx, "playColumnMenu")
+                                    end
+                                    setToolTipFunc("Click to set the note and velocity the articulations are\n" ..
+                                        "played with, or to play them all in turn")
+                                    do
+                                        local headingX, headingY = reaper.ImGui_GetItemRectMin(ctx)
+                                        local headingW, headingH = reaper.ImGui_GetItemRectSize(ctx)
+                                        local middleX, middleY = headingX + headingW / 2, headingY + headingH / 2
+                                        local half = math.max(3, math.ceil(tableSizes.Play / 20 * 5))
+                                        reaper.ImGui_DrawList_AddTriangleFilled(reaper.ImGui_GetWindowDrawList(ctx),
+                                            middleX - half * 0.6, middleY - half, middleX - half * 0.6, middleY + half,
+                                            middleX + half, middleY,
+                                            (playHeadingHovered or playAllState) and colorLightGrey or colorGrey)
+                                    end
+                                    playColumnMenu()
+
                                     for column = 1, columnAmount  do
                                         reaper.ImGui_TableSetColumnIndex(ctx, column)
                                         -- Where this cell's content starts on screen, so the
@@ -11948,6 +12126,8 @@ end
 
         -- A measurement in hand, over the window: see drawDelayMeasureProgress.
         drawDelayMeasureProgress()
+        -- And every articulation being played in turn: see drawPlayAllProgress.
+        drawPlayAllProgress()
 
         windowW, windowH = reaper.ImGui_GetWindowSize(ctx)
         windowH = windowH - 8
