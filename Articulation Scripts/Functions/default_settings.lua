@@ -134,6 +134,10 @@ export.InstrumentSettings = {
     -- the note is only really heard at the written position. The script keeps a slider of
     -- its own; this is only what that slider starts on.
     showArticulationAt = "Original position",
+    -- Whether a note its Delay sends early stops early by the same amount, so the whole
+    -- note moves. Off: the note is an attack that starts before the beat and still stops
+    -- where it is written. The script keeps a slider of its own; this is what it starts on.
+    moveNoteOffWithDelay = false,
 }
 
 

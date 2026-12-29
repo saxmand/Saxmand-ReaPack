@@ -152,9 +152,10 @@ export.list = {
         tip = "Delay articulation and note in miliseconds.\nUsually used together with a negative track delay.\n\nA number with a minus in front of it goes the other way:\nthe note is played that many milliseconds late." },
       editor = { kind = "increment", width = "set", min = -4000, max = 4000, sameOnly = true },
       selection = { kind = "options",  modifiers = { "Same" }, default = "Same" },
-      -- How late this note was sent, so its note off goes out the same distance after it
-      -- and the note keeps the length it was written at. Only the late case: a note sent
-      -- early is an attack that starts before the beat and still stops where written.
+      -- How far this note was moved, so its note off goes out the same distance from where
+      -- it was written and the note keeps its length. Always for a note sent late; for one
+      -- sent early only with the script's "Move note off with negative delay" on, as such
+      -- a note is an attack that starts before the beat and otherwise stops where written.
       state = {
           { phase = "afterArticulationTracking", at = 20, lines = {
               { buffer = "noteTrackingDelay" },
@@ -168,6 +169,14 @@ export.list = {
           -- -17 and a pitch of -1.
           { phase = "afterChannelOutput", at = 45, lines = {
               { "scheduleLegatoNoteOffIfTooLong = -1;" },
+          } },
+          -- The note that started last, how far it was moved and whether it is held still.
+          -- A note off that "Move note off with negative delay" sends early is not moved
+          -- past that note, so the overlap of a legato survives. No note yet: slot -1.
+          { phase = "afterChannelOutput", at = 46, lines = {
+              { "lastNoteOnSlot = -1;" },
+              { "lastNoteOnDelay = 0;" },
+              { "lastNoteOnHeld = 0;" },
           } },
       },
     },

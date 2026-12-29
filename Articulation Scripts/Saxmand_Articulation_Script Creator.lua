@@ -10243,7 +10243,22 @@ end
                             if instrumentSettings.usePDC == nil then instrumentSettings.usePDC = true end                             
                             _, instrumentSettings.usePDC = reaper.ImGui_Checkbox(ctx, "Use PDC", instrumentSettings.usePDC)
                             setToolTipFunc("Use script PDC timer delay instead of Track's media playback offset.\nThis option is only relevant if you script contains Delay")
-                            
+
+                            -- What the script's own switch of the same name starts on. Read
+                            -- as "on only if set", so a map saved before it existed is shown
+                            -- -- and generated -- off, as it always played, and only a click
+                            -- writes the setting into the map.
+                            local moveChanged, moveNoteOff = reaper.ImGui_Checkbox(ctx, "Move note off with negative delay",
+                                instrumentSettings.moveNoteOffWithDelay == true)
+                            if moveChanged then instrumentSettings.moveNoteOffWithDelay = moveNoteOff end
+                            setToolTipFunc("A note its Negative Delay sends early stops that much earlier too,\n" ..
+                                "so the whole note moves and keeps the length it was written at.\n" ..
+                                "Off, it stops where it is written, and is longer by the delay.\n\n" ..
+                                "Where the next note starts before this one ends, as in a legato,\n" ..
+                                "this one keeps the overlap you wrote, so the legato still connects.\n\n" ..
+                                "The script has a switch of its own; this is what it starts on.\n" ..
+                                "This option is only relevant if your script contains Delay.")
+
                             -- "Drop PDC when a note has no articulation" was here. It
                             -- dropped PDC for a bare note to undo the early arrival PDC had
                             -- given it, but PDC only drops at the next block, so the note

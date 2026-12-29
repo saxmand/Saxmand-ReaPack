@@ -602,8 +602,27 @@ function export.others()
                 "Off, such a note goes back to the articulation you chose, as\n" ..
                 '"Stay on last selected articulation" has it.\n\n' ..
                 "Needs the script generated again to have the slider.")
-            if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end                                
-        end 
+            if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end
+        end
+
+        -- Matched by label as the two above are. Only a script with the Delay column has
+        -- the slider, so a script without one is passed over, as is one generated before it.
+        local sliderName = "Move note off with negative delay"
+        local firstSelectedTrackValue = change_articulation.findParamWithNameValue(track, fxNumber, sliderName)
+        reaper.ImGui_TextColored(ctx, 0x777777FF, sliderName)
+        local selectionTypes = {"Off", "On"}
+        for i, s in ipairs(selectionTypes) do
+            if reaper.ImGui_RadioButton(ctx, s .. "##"..sliderName, firstSelectedTrackValue == i - 1) then
+                change_articulation.setSliderOnArticulationScripts_allTracks(sliderName, i - 1)
+            end
+            setToolTipFunc("On, a note its Negative Delay sends early stops that much earlier\n" ..
+                "too, so the whole note moves and keeps the length it was written at.\n" ..
+                "Where the next note starts before it ends, as in a legato, it keeps\n" ..
+                "the overlap you wrote, so the legato still connects.\n\n" ..
+                "Off, it stops where it is written, and is longer by the delay.\n\n" ..
+                "Only scripts with Negative Delay have it, and only once generated again.")
+            if i < #selectionTypes then reaper.ImGui_SameLine(ctx) end
+        end
 
         -- Hidden for now: the full negative delay is always used, and the generator writes
         -- the slider out commented, so there is nothing here to set. Left commented so it can
