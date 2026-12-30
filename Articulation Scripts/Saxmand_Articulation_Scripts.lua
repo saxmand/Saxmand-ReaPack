@@ -1,7 +1,7 @@
 -- @description Articulation Scripts
 -- @author Saxmand
 -- @package Articulation Scripts
--- @version 1.9.8
+-- @version 1.9.9
 -- @about
 --   A complete system for the MOST advanced articulation system
 --
@@ -28,12 +28,16 @@
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Popup List Overview Surface.lua
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Converter.lua
 -- @changelog
+--   New
+--   + CC feedback: choose which channel the feedback is sent on. It goes out either on
+--     the channel each CC was played on, as before, or all on one channel you pick. The
+--     settings also note that the device must be enabled for output, with a button that
+--     opens REAPER's MIDI device settings.
 --   Changed
---   + Creator: a CC cell can be emptied. Deleting its value leaves it empty, so no CC is
---     sent for that articulation. Before, it became 0, which is sent, so a CC could not be
---     taken off an articulation again.
+--   + Creator: the docking options are gone from the settings.
 --   Fixed
---   + Creator: deleting a value with several articulations selected now empties it in all
---     of them when the column is set to Increment or Even Divided. Increment used to leave
---     the other rows as they were (text columns got " 1", " 2" and so on), and Even
---     Divided did nothing.
+--   + A script is now made only from the columns shown in the table. A column you had
+--     removed could still end up in the script: Filter Velocity while Velocity was shown,
+--     and the same for Filter Channel, Filter Pitch and Filter Interval beside Channel,
+--     Pitch and Interval. A removed Delay column still added its latency. The values stay
+--     in the map, so adding the column again brings them back.
