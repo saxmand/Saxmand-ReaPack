@@ -774,7 +774,7 @@ local function loop()
 
     -- Every pass: a track newly in front of the surfaces has its CCs sent, and the one
     -- that stays there each change as it plays. Nothing at all with no output chosen.
-    cc_feedback.update(track, fxNumber, settings.ccFeedbackOutput)
+    cc_feedback.update(track, fxNumber, settings.ccFeedbackOutput, nil, settings.ccFeedbackChannel)
 
     if settings.draw_delay_lines_on_piano_roll and midi_editor and fxNumber then 
         max_time_to_reset_legato = change_articulation.findParamWithNameValue(track, fxNumber, "Max time to reset legato") or 0

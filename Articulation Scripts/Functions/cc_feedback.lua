@@ -90,17 +90,31 @@ local function at(slot) return export.BASE + slot end
 local function read(slot) return reaper.gmem_read(at(slot)) or 0 end
 local function write(slot, value) reaper.gmem_write(at(slot), value) end
 
-local function send(output, key, value)
+-- The channel everything is sent on, 1 to 16, or nil for each CC on the one it was played
+-- on. The setting keeps 0 for that, and anything it cannot be is read as 0 too.
+function export.channelOf(setting)
+    local channel = type(setting) == "number" and setting or tonumber(setting or "")
+    if not channel or channel ~= math.floor(channel) or channel < 1 or channel > 16 then
+        return nil
+    end
+    return math.floor(channel)
+end
+
+-- forced, from channelOf, wins over the channel the key was kept under.
+local function send(output, key, value, forced)
     key, value = math.floor(key), math.floor(value)
+    local channel = forced and forced - 1 or key // 128
     reaper.SendMIDIMessageToHardware(output,
-        string.char(0xB0 + key // 128, key % 128, value))
+        string.char(0xB0 + channel, key % 128, value))
 end
 
 -- Once a pass, from the background server: the track the surfaces are on, its
--- articulation script (nil for none) and the name of the output chosen ("" for none).
-function export.update(track, fxNumber, outputName, now)
+-- articulation script (nil for none), the name of the output chosen ("" for none) and
+-- the channel setting (0 or nil for each CC on its own channel, 1 to 16 for that one).
+function export.update(track, fxNumber, outputName, now, channelSetting)
     now = now or reaper.time_precise()
     reaper.gmem_attach(export.NAMESPACE)
+    local forced = export.channelOf(channelSetting)
 
     local output = outputName and outputName ~= "" and outputIndex(outputName, now) or nil
     if not output then
@@ -121,14 +135,16 @@ function export.update(track, fxNumber, outputName, now)
         trackIndex, place = export.placementOf(track), fxNumber
     end
 
-    if state.ask or trackIndex ~= state.track or place ~= state.place or output ~= state.output then
+    -- Another channel asks afresh too: the faders are sent where everything is, on it.
+    if state.ask or trackIndex ~= state.track or place ~= state.place or output ~= state.output
+        or forced ~= state.forced then
         -- Never a serial used before, even by a server that has been restarted: the
         -- scripts remember the last one they answered.
         local serial = read(export.SLOT.serial) + 1
         write(export.SLOT.focusTrack, trackIndex or -100)
         write(export.SLOT.focusPlace, place or -1)
         write(export.SLOT.serial, serial)
-        state.track, state.place, state.output = trackIndex, place, output
+        state.track, state.place, state.output, state.forced = trackIndex, place, output, forced
         state.waiting = trackIndex and serial or nil
         state.from, state.ask = nil, nil
     end
@@ -140,9 +156,16 @@ function export.update(track, fxNumber, outputName, now)
         if read(export.SLOT.answered) ~= state.waiting or read(export.SLOT.answeredBy) ~= who then
             return
         end
+        -- On one channel, a CC played on several is sent once, as it was on the lowest of
+        -- them: one fader, one value.
+        local done = {}
         for key = 0, export.KEYS - 1 do
             local value = read(export.COPY + key)
-            if value >= 0 then send(output, key, value) end
+            local sentAs = forced and key % 128 or key
+            if value >= 0 and not done[sentAs] then
+                done[sentAs] = true
+                send(output, key, value, forced)
+            end
         end
         state.waiting = nil
         state.from = read(export.SLOT.countAtCopy)
@@ -150,7 +173,8 @@ function export.update(track, fxNumber, outputName, now)
     end
 
     -- Then each change, the last one only where a CC moved more than once since the pass
-    -- before: a fader cannot show a value it is handed and taken off again in a frame.
+    -- before: a fader cannot show a value it is handed and taken off again in a frame. On
+    -- one channel, the same CC from two channels is one fader, so the later change wins.
     local count = read(export.SLOT.count)
     if count - state.from > export.RING_SIZE then
         -- Fallen behind and some are written over. A fresh copy says where everything is.
@@ -163,11 +187,12 @@ function export.update(track, fxNumber, outputName, now)
         if read(slot) == who then
             local packed = read(slot + 1)
             local key, value = packed // 128, packed % 128
+            if forced then key = key % 128 end
             if latest[key] == nil then order[#order + 1] = key end
             latest[key] = value
         end
     end
-    for _, key in ipairs(order) do send(output, key, latest[key]) end
+    for _, key in ipairs(order) do send(output, key, latest[key], forced) end
     state.from = count
 end
 

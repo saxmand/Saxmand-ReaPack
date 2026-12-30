@@ -82,6 +82,9 @@ export.surface = {
     -- The MIDI output a controller with motorised faders is sent the selected track's CCs
     -- on, by the device's name. Empty is none, and nothing is sent.
     ccFeedbackOutput = "",
+    -- And the channel they go out on: 0 for each CC on the one it was played on, 1 to 16
+    -- for all of them on that one.
+    ccFeedbackChannel = 0,
 
     streamdeck_fontSize = 32,
     streamdeck_borderWidth = 6,
