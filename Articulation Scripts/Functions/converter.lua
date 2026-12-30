@@ -259,7 +259,11 @@ end
 -- Collects unique type-15 articulation names from a single take.
 -- selectedOnly=true → restrict to selected notes; falls back to all if nothing selected.
 local function collectTextsFromTake(t, selectedOnly)
-    if not t or not reaper.TakeIsMIDI(t) then return {} end
+    -- A take that has gone since it was focused is no take: REAPER faults on being asked
+    -- whether it is MIDI rather than answering no, and the script stops.
+    if not t or not reaper.ValidatePtr(t, "MediaItem_Take*") or not reaper.TakeIsMIDI(t) then
+        return {}
+    end
 
     local selectedPositions = nil
     if selectedOnly then
@@ -532,7 +536,10 @@ end
 -- ──────────────────────────────────────────────────────────────────────────────
 
 function export.applyConversionToTake(t, conversions, selectedOnly, refresh)
-    if not t or not reaper.TakeIsMIDI(t) then return false end
+    -- Asked first, as the read above is: a take that has gone faults TakeIsMIDI.
+    if not t or not reaper.ValidatePtr(t, "MediaItem_Take*") or not reaper.TakeIsMIDI(t) then
+        return false
+    end
 
     local noteFilter = nil
     if selectedOnly then

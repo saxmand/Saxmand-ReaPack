@@ -567,7 +567,24 @@ function export.trackDependingOnSelection()
         last_item = item
         last_take = take
         last_midiEditor = midiEditor
-    elseif last_focusIsOn then 
+    elseif last_focusIsOn then
+        -- What is remembered can have gone while REAPER was behind a surface: an item
+        -- deleted by a key the surface passed on, an undo, a script taking its own items
+        -- away again. Handed out as it was, the next thing to ask REAPER about it faults --
+        -- TakeIsMIDI on a take that is not there any more stops the script. So each is
+        -- asked about first, and one that has gone is let go of for good: REAPER hands a
+        -- freed address out again, and whatever lands on it next is something else. A
+        -- take is in its item and an item on its track, so where the one holding it has
+        -- gone, so has it, whatever its own address answers.
+        if last_track and not reaper.ValidatePtr(last_track, "MediaTrack*") then
+            last_track, last_item, last_take = nil, nil, nil
+        end
+        if last_item and not reaper.ValidatePtr(last_item, "MediaItem*") then
+            last_item, last_take = nil, nil
+        end
+        if last_take and not reaper.ValidatePtr(last_take, "MediaItem_Take*") then
+            last_take = nil
+        end
         focusIsOn = last_focusIsOn
         focusHwnd = last_focusHwnd
         track = last_track
