@@ -73,6 +73,34 @@ function export.run(text, timeoutMs, name)
     return tonumber(code), printed
 end
 
+-- Starts the script and comes straight back, for one that waits on the user. Run above, it
+-- would hold REAPER for as long as the user takes, and Windows offers to close a program
+-- that has not answered for a few seconds. Gives back where the script was written, for
+-- the caller to take away once the script is done -- it cannot be taken away here, as the
+-- script has not been read yet when this returns -- or nil when it could not be written.
+--
+-- Nothing the script prints comes back: it says what it has to say in files of its own.
+-- Nor is what ExecProcess answers read. What it gives for a program it does not wait for
+-- is not documented, and the script saying for itself that it started is the surer sign.
+-- On Windows the console starts minimised, the way ExecProcess offers for a program it
+-- does not wait for, and is hidden as soon as PowerShell is up.
+function export.start(text, name)
+    local system = export.osName()
+    local path = export.tempPath(name or "script", system == export.WIN and ".ps1" or ".sh")
+    local file = io.open(path, "w")
+    if not file then return nil end
+    file:write(text)
+    file:close()
+
+    if system == export.WIN then
+        reaper.ExecProcess('powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -STA'
+            .. ' -WindowStyle Hidden -File "' .. path .. '"', -2)
+    else
+        reaper.ExecProcess('/bin/sh "' .. path .. '"', -1)
+    end
+    return path
+end
+
 -- Fills {X}, {Y} and the like in a script, so a caller never builds one by concatenation
 -- and never has to think about what a shell makes of a stray brace.
 function export.fill(text, values)

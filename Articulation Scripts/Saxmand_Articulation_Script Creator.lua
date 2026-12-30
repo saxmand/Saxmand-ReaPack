@@ -23,6 +23,10 @@ local function exit()
     -- note sounds on with nothing to end it, and the script it went round stays bypassed.
     if type(stopPlayAll) == "function" then stopPlayAll(true) end
     if type(releaseAudition) == "function" then releaseAudition(true) end
+    -- And a reading of the screen still waited for, called off: Windows' snip is watched
+    -- by a program of its own, which would otherwise go on watching the clipboard after
+    -- the window had gone, and keep the next picture copied to it.
+    if ocrJob then require("ocr_capture").cancel(ocrJob) end
 end
 
 local inDevMappings = {
@@ -876,34 +880,89 @@ function openArticulationFolder()
 end
 
 
+-- Reading names off the screen (ocr_capture.lua). Where they go is worked out when the
+-- reading is asked for, as it always was: below the selection where more than one row is
+-- selected, else from the row in focus. The reading is begun here and asked after until it
+-- has its names -- at once on macOS and Linux, whose capture holds REAPER until the region
+-- is drawn, and on Windows over the frames the snip is up for: see drawOcrProgress.
 function importOCR()
-    local row = selectedArticulationsCountKeys and (#selectedArticulationsCountKeys > 1 and selectedArticulationsCountKeys[#selectedArticulationsCountKeys] + 1 or (focusedRow and focusedRow or 1)) or 1
-    local lines = ocr_capture.main()
-    if #lines > 0 then 
+    ocrRow = selectedArticulationsCountKeys and (#selectedArticulationsCountKeys > 1 and selectedArticulationsCountKeys[#selectedArticulationsCountKeys] + 1 or (focusedRow and focusedRow or 1)) or 1
+    ocrJob = ocr_capture.start()
+    pollOCR()
+end
+
+-- The reading in hand, asked after: nothing yet, or its names, put into the table a row
+-- each, in the column in focus or else the title.
+function pollOCR()
+    if not ocrJob then return end
+    local lines = ocr_capture.poll(ocrJob)
+    if not lines then return end
+    ocrJob = nil
+    if #lines > 0 then
+        local row = ocrRow or 1
         selectedArticulations = {}
         selectedArticulationsCountKeys = {}
-        for i, name in ipairs(lines) do                                 
+        for i, name in ipairs(lines) do
             local useRow = row + i - 1
             local focusedColumnName = focusedColumn and mappingType[focusedColumn] or "Title"
             if focusedColumnName then
-                if not tableInfo[useRow] then tableInfo[useRow] = {} end                        
-                tableInfo[useRow][focusedColumnName] = name     
-                
+                if not tableInfo[useRow] then tableInfo[useRow] = {} end
+                tableInfo[useRow][focusedColumnName] = name
+
                 selectedArticulations[useRow] = true
                 table.insert(selectedArticulationsCountKeys, useRow)
                 focusedRow = useRow
-            end            
-        end        
+            end
+        end
+    end
+end
+
+-- Called off by escape or the popup's button: before the capture has been asked for, or
+-- while Windows' snip is waited for.
+function stopOCR()
+    run_ocr = false
+    if ocrJob then
+        ocr_capture.cancel(ocrJob)
+        ocrJob = nil
     end
 end
 
 
 function start_importOCR()
-    if first_ocr_run < 2 then 
+    if first_ocr_run < 2 then
         first_ocr_run = first_ocr_run + 1
     else
         run_ocr = false
         importOCR()
+    end
+end
+
+-- The popup over the window from the press until the names are in, opened every frame it
+-- is needed and closed the first frame it is not, as Play all's is. Up for two frames
+-- before the capture is asked for, so it has been drawn by then: on macOS and Linux the
+-- capture holds REAPER, and this is what is on the screen meanwhile. On Windows the snip
+-- is waited for here a frame at a time, and escape or the button calls the waiting off.
+-- The snip's own escape closes the snip and says nothing about it, so this, still up
+-- after it, is what is left saying what to do.
+function drawOcrProgress()
+    local name = "Select area on screen to read"
+    local reading = run_ocr or ocrJob ~= nil
+    if reading then reaper.ImGui_OpenPopup(ctx, name) end
+    local center_x, center_y = reaper.ImGui_Viewport_GetCenter(reaper.ImGui_GetWindowViewport(ctx))
+    reaper.ImGui_SetNextWindowPos(ctx, center_x, center_y, reaper.ImGui_Cond_Appearing(), 0.5, 0.5)
+    if reaper.ImGui_BeginPopupModal(ctx, name, nil, reaper.ImGui_WindowFlags_AlwaysAutoResize()) then
+        if not reading then
+            reaper.ImGui_CloseCurrentPopup(ctx)
+        elseif reaper.ImGui_Button(ctx, "Press escape to stop OCR", 300, 20) or escape then
+            stopOCR()
+        end
+        reaper.ImGui_EndPopup(ctx)
+    end
+    -- After the popup, so a capture that holds REAPER is asked for with it drawn.
+    if run_ocr then
+        start_importOCR()
+    elseif ocrJob then
+        pollOCR()
     end
 end
 
@@ -6033,7 +6092,9 @@ len > 0 ? (
                         -- when it is missing the module says so in the words of the platform
                         -- it is missing from.
                         table.insert(rowButtonsData, 3, {
-                            name = "OCR", refocus = true, command = "art.ocr", sameLine = true, func = function() run_ocr = true; first_ocr_run = 0 end,
+                            -- Not again while a reading is waited for: its key would start a
+                            -- second over the first, which would go on watching unseen.
+                            name = "OCR", refocus = true, command = "art.ocr", sameLine = true, func = function() if not ocrJob then run_ocr = true; first_ocr_run = 0 end end,
                             tip = 'Read screen text. This is a new experimental feature.\nYou need to install Tesseract; if it is missing, pressing this says how.\n\nRight-click for what the reading keeps.',
                             -- What the reading keeps. The lines are the module's, not this
                             -- button's: a filter added there is a line here without this
@@ -6049,19 +6110,8 @@ len > 0 ? (
                             end,
                             })
 
-                        if run_ocr then      
-                            local ocrHeaderText = "Select area on screen to read"
-                            reaper.ImGui_OpenPopup(ctx, ocrHeaderText)
-
-                            local center_x, center_y = reaper.ImGui_Viewport_GetCenter(reaper.ImGui_GetWindowViewport(ctx))
-                            reaper.ImGui_SetNextWindowPos(ctx, center_x, center_y, reaper.ImGui_Cond_Appearing(), 0.5, 0.5)
-                            
-                            if reaper.ImGui_BeginPopupModal(ctx, ocrHeaderText, nil, reaper.ImGui_WindowFlags_AlwaysAutoResize()) then
-                                reaper.ImGui_Button(ctx, "Press escape to stop OCR", 300, 20)
-                                reaper.ImGui_EndPopup(ctx)
-                            end
-                            start_importOCR()
-                        end
+                        -- The popup it puts up, and the reading it waits for, are drawn
+                        -- over the whole window: see drawOcrProgress.
 
 
                         -- Both lists are drawn as one grid of columns, each as wide as
@@ -12955,6 +13005,8 @@ end
         drawDelayMeasureProgress()
         -- And every articulation being played in turn: see drawPlayAllProgress.
         drawPlayAllProgress()
+        -- And names being read off the screen: see drawOcrProgress.
+        drawOcrProgress()
 
         windowW, windowH = reaper.ImGui_GetWindowSize(ctx)
         windowH = windowH - 8

@@ -11,6 +11,10 @@
 
     the capture   macOS has screencapture, Windows has the screen snip that Shift-Win-S
                   puts up, and Linux has whichever of half a dozen tools is installed.
+                  Windows' is the odd one out in a second way: it says nothing when it is
+                  given up on, so it is not waited for, but watched by a program of its
+                  own while REAPER goes on (see WINDOWS_SNIP). That is why a reading is
+                  begun, asked after and called off, rather than run.
     Tesseract     the same program everywhere, in a different place on each, and installed
                   a different way -- so when it is missing, what is said depends on where
                   this is running.
@@ -173,25 +177,85 @@ end
 -- Windows has had the screen snip since Windows 10's 1809, and it is the one every
 -- Windows user already knows: the same thing Shift-Win-S puts up. It has no way of
 -- writing to a file, only to the clipboard, so the clipboard is emptied first and then
--- watched -- which is also how the snip being cancelled is noticed, by it never filling.
-local WINDOWS_CAPTURE = [[
+-- watched.
+--
+-- Nor does it say when it has been given up on: escape closes it, and that is all that
+-- happens. So it is not waited for. It used to be, by a script REAPER waited on, and an
+-- escape in the snip then held REAPER for the three minutes the watching went on for,
+-- with Windows offering to close it as a program that had stopped responding. The
+-- watching is a program of its own now, started without waiting for it (run.start), and
+-- REAPER asks after it a frame at a time (export.poll). They talk through files, as
+-- nothing else reaches from one to the other:
+--
+--   the picture   put where it was asked for once one is on the clipboard -- written beside
+--                 it first and then moved there, so it is never read half-written
+--   the status    "waiting" once the snip is up; or why there is to be no picture:
+--                 "nosnip" (no snip on this Windows to open), "timeout", or "error" and
+--                 what the error was
+--   the stop      written by REAPER to call the waiting off; looked for each time round,
+--                 and before the snip is opened, so one called off early never opens
+--
+-- The clipboard is asked again when it cannot be read rather than given up on: whoever
+-- has just written to it can hold it for a moment, the snip included.
+local WINDOWS_SNIP = [[
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-[System.Windows.Forms.Clipboard]::Clear()
-Start-Process 'ms-screenclip:'
-$deadline = (Get-Date).AddSeconds({SECONDS})
-while ((Get-Date) -lt $deadline) {
-    Start-Sleep -Milliseconds 200
-    $image = [System.Windows.Forms.Clipboard]::GetImage()
-    if ($image -ne $null) {
-        $image.Save({PATH}, [System.Drawing.Imaging.ImageFormat]::Png)
-        $image.Dispose()
-        exit 0
-    }
+$picture = {PICTURE}
+$partial = {PARTIAL}
+$stop = {STOP}
+$status = {STATUS}
+
+function Say([string] $text) {
+    try { [System.IO.File]::WriteAllText($status, $text) } catch { }
 }
-exit 98
+
+function Stopped {
+    if (Test-Path -LiteralPath $stop) {
+        Remove-Item -LiteralPath $stop -ErrorAction SilentlyContinue
+        return $true
+    }
+    return $false
+}
+
+try {
+    if (Stopped) { exit 99 }
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    $cleared = $false
+    for ($i = 0; ($i -lt 10) -and (-not $cleared); $i++) {
+        try { [System.Windows.Forms.Clipboard]::Clear(); $cleared = $true }
+        catch { Start-Sleep -Milliseconds 100 }
+    }
+    if (-not $cleared) { [System.Windows.Forms.Clipboard]::Clear() }
+    if (Stopped) { exit 99 }
+    try { Start-Process 'ms-screenclip:' }
+    catch { Say 'nosnip'; exit 98 }
+    Say 'waiting'
+    $deadline = (Get-Date).AddSeconds({SECONDS})
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 200
+        if (Stopped) { exit 99 }
+        $image = $null
+        try { $image = [System.Windows.Forms.Clipboard]::GetImage() } catch { }
+        if ($image -ne $null) {
+            try { $image.Save($partial, [System.Drawing.Imaging.ImageFormat]::Png) }
+            finally { $image.Dispose() }
+            [System.IO.File]::Move($partial, $picture)
+            exit 0
+        }
+    }
+    Say 'timeout'
+    exit 98
+} catch {
+    Say ('error ' + $_.Exception.Message)
+    exit 1
+}
 ]]
+
+-- How long the snip is watched for once it is up, and how long its program is given to say
+-- it is: PowerShell can be slow to start where a virus checker looks at it first. Neither
+-- holds REAPER up; they are only how long before a reading that is going nowhere is let go.
+local SNIP_SECONDS = 180
+local START_SECONDS = 30
 
 -- Whichever of these is installed, in the order a desktop is likely to have them: the two
 -- Wayland ones first, since a Wayland session is where the X11 ones quietly capture
@@ -226,10 +290,15 @@ local NO_CAPTURE_TOOL =
     .. "    gnome-screenshot      (GNOME)"
 
 local NO_SNIP =
-    "Windows' screen snip did not hand anything back.\n\n"
+    "Windows' screen snip could not be opened.\n\n"
     .. "It is the same tool Shift-Win-S opens. If that does nothing either,\n"
-    .. "this version of Windows is older than the snip, and there is no\n"
-    .. "region capture here to use."
+    .. "this version of Windows is older than the snip, or the Snipping Tool\n"
+    .. "has been removed, and there is no region capture here to use."
+
+local NO_START =
+    "Windows' screen snip could not be started.\n\n"
+    .. "PowerShell, which opens it and waits for what it captures,\n"
+    .. "did not start, or did not say it had."
 
 local function shellQuote(text)
     return '"' .. (tostring(text):gsub('(["\\$`])', "\\%1")) .. '"'
@@ -239,9 +308,11 @@ local function powershellQuote(text)
     return "'" .. (tostring(text):gsub("'", "''")) .. "'"
 end
 
--- Puts a picture of a region the user draws at `path`. Returns true, or false and what to
--- say about it -- false with nothing to say being the user changing their mind, which is
--- not something to put a window up about.
+-- Puts a picture of a region the user draws at `path`, on macOS and Linux: their tools end
+-- as soon as the region is drawn or given up on, escape included, so they are waited for
+-- here. Windows' snip does not end that way, and is not waited for: see WINDOWS_SNIP.
+-- Returns true, or false and what to say about it -- false with nothing to say being the
+-- user changing their mind, which is not something to put a window up about.
 function export.captureRegion(path)
     local system = run.osName()
     -- A picture left from last time would be read again as though it were this one.
@@ -252,11 +323,6 @@ function export.captureRegion(path)
         -- avoided everywhere here: a console flashing over REAPER on the platform that
         -- has consoles. macOS does not, but one path is better than two.
         run.run("/usr/sbin/screencapture -i " .. shellQuote(path) .. "\n", 300000, "ocr_capture")
-    elseif system == run.WIN then
-        local code = run.run(run.fill(WINDOWS_CAPTURE, {
-            PATH = powershellQuote(path), SECONDS = 180,
-        }), 300000, "ocr_capture")
-        if code == 98 then return false, NO_SNIP end
     else
         local code = run.run(run.fill(LINUX_CAPTURE, { PATH = shellQuote(path) }),
                              300000, "ocr_capture")
@@ -345,6 +411,8 @@ function export.filterMenu(tick, tip)
 end
 
 --------------------------------------------------------------------------------
+-- A reading, from the press to the names
+--------------------------------------------------------------------------------
 
 -- Somewhere to put the screenshot while tesseract reads it.
 --
@@ -358,26 +426,22 @@ local function capturePath()
     return run.tempPath("ocr_capture", ".png")
 end
 
-function export.main()
-    local tesseract, problem = export.findTesseract()
-    if not tesseract then
-        reaper.ShowMessageBox(problem, "OCR Setup Required", 0)
-        return {}
-    end
+local function readFile(path)
+    local file = io.open(path, "rb")
+    if not file then return nil end
+    local text = file:read("a")
+    file:close()
+    return text
+end
 
-    local path = capturePath()
-    local captured, why = export.captureRegion(path)
-    if not captured then
-        if why then reaper.ShowMessageBox(why, "Screen Capture", 0) end
-        return {}
-    end
-
+-- The picture read by Tesseract. And then taken away: it is a picture of the user's
+-- screen, and it does not need to outlive the reading of it.
+local function readPicture(job)
+    local tesseract, path = job.tesseract, job.picture
     local command = run.isWindows()
         and ("& " .. powershellQuote(tesseract) .. " " .. powershellQuote(path) .. " stdout 2>&1\n")
         or (shellQuote(tesseract) .. " " .. shellQuote(path) .. " stdout 2>&1\n")
     local code, printed = run.run(command, 120000, "ocr_read")
-    -- The capture has been read by now, and it is a picture of the user's screen. It does
-    -- not need to outlive the reading of it.
     os.remove(path)
     if code == nil then
         reaper.ShowMessageBox("Tesseract could not be run at:\n" .. tesseract, "OCR Error", 0)
@@ -390,6 +454,124 @@ function export.main()
             .. tostring(printed or ""), "OCR Error", 0)
     end
     return lines
+end
+
+-- What a Windows reading's program leaves behind once it is done: its script, and what
+-- it said. The picture is the reading's to take away, once it has been read.
+local function tidy(job)
+    if job.script then os.remove(job.script) end
+    os.remove(job.status)
+    os.remove(job.partial)
+end
+
+-- Begins a reading. What comes back is the reading in hand, to be asked after with
+-- export.poll until it has its names -- or nil where there is nothing to wait for, having
+-- said why where there is anything to say.
+--
+-- On macOS and Linux the region has been drawn, or given up on, by the time this
+-- returns: their tools hold REAPER until then, and their own escape ends them. Windows'
+-- snip is opened and left to the user, with REAPER going on meanwhile.
+--
+-- now is for a caller that wants to say what time it is; left out, REAPER is asked.
+function export.start(now)
+    local tesseract, problem = export.findTesseract()
+    if not tesseract then
+        reaper.ShowMessageBox(problem, "OCR Setup Required", 0)
+        return nil
+    end
+
+    local picture = capturePath()
+    local job = { tesseract = tesseract, picture = picture }
+
+    if run.isWindows() then
+        local stem = picture:gsub("%.png$", "")
+        job.windows = true
+        job.began = now or reaper.time_precise()
+        job.partial = stem .. "_partial.png"
+        job.stop = stem .. ".stop"
+        job.status = stem .. ".status"
+        job.script = run.start(run.fill(WINDOWS_SNIP, {
+            PICTURE = powershellQuote(job.picture), PARTIAL = powershellQuote(job.partial),
+            STOP = powershellQuote(job.stop), STATUS = powershellQuote(job.status),
+            SECONDS = SNIP_SECONDS,
+        }), "ocr_snip")
+        if not job.script then
+            reaper.ShowMessageBox(NO_START, "Screen Capture", 0)
+            return nil
+        end
+        return job
+    end
+
+    local captured, why = export.captureRegion(picture)
+    if not captured then
+        if why then reaper.ShowMessageBox(why, "Screen Capture", 0) end
+        return nil
+    end
+    return job
+end
+
+-- Asks after a reading: nil while the region is still being waited for, and the names
+-- once there are some -- none where it was given up on or went wrong, having said so
+-- where that is worth saying. Asked again after that, the same names.
+function export.poll(job, now)
+    if not job then return {} end
+    if job.lines then return job.lines end
+    if not job.windows then
+        job.lines = readPicture(job)
+        return job.lines
+    end
+
+    if fileExists(job.picture) then
+        tidy(job)
+        job.lines = readPicture(job)
+        return job.lines
+    end
+
+    now = now or reaper.time_precise()
+    local said = readFile(job.status) or ""
+    local word = said:match("^%s*(%a+)")
+    if word == "waiting" then
+        -- Up, and being watched. Its own clock ends the watching; this one is for a
+        -- program that has gone without a word.
+        if now - job.began < START_SECONDS + SNIP_SECONDS + 10 then return nil end
+        return export.cancel(job)
+    elseif word == "nosnip" then
+        reaper.ShowMessageBox(NO_SNIP, "Screen Capture", 0)
+    elseif word == "error" then
+        reaper.ShowMessageBox("Windows' screen snip could not be used.\n\n"
+            .. (said:gsub("^%s*error%s*", "")), "Screen Capture", 0)
+    elseif word == "timeout" then
+        -- Nothing drawn in all that time. Given up on, and nothing to say about it.
+    elseif now - job.began < START_SECONDS then
+        -- Not up yet, as far as can be told from here.
+        return nil
+    else
+        reaper.ShowMessageBox(NO_START, "Screen Capture", 0)
+        return export.cancel(job)
+    end
+    tidy(job)
+    job.lines = {}
+    return job.lines
+end
+
+-- Calls a reading off: escape, the popup's button, the window closing. A Windows
+-- reading's program is told to go by the stop file it looks for -- left watching the
+-- clipboard, it would put the next picture copied to it in the temp folder, a picture of
+-- the user's screen with nobody to read it. Gives back the reading's names, which are
+-- none now.
+function export.cancel(job)
+    if not job then return {} end
+    if job.lines then return job.lines end
+    job.lines = {}
+    if job.windows then
+        local file = io.open(job.stop, "w")
+        if file then file:close() end
+        tidy(job)
+    end
+    -- And a picture, where one has turned up since the reading was last asked after:
+    -- nothing is going to read it now.
+    os.remove(job.picture)
+    return job.lines
 end
 
 return export
