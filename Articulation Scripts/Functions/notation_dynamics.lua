@@ -125,14 +125,105 @@ local function standardRow(kind, cc)
     }
 end
 
--- What a map with nothing set is read with: the levels anybody writes, CC1 across all of
--- them, and velocity saying the same thing. Never stored -- it is what nil means.
-function export.standard()
+-- What the scripts come with: the levels anybody writes, CC1 across all of them, and
+-- velocity saying the same thing.
+function export.factory()
     return {
         levels = copy(export.STANDARD_LEVELS),
         rows = { standardRow("cc", 1), standardRow("velocity") },
         standard = true,
     }
+end
+
+--------------------------------------------------------------------------------
+-- The person's own default
+--------------------------------------------------------------------------------
+--
+-- Somebody whose libraries all want CC11 as well, or who likes their sfz softer, can keep
+-- one map's page as what every map with nothing set is read with. Kept with the user rather
+-- than in a script, as the conversion's own settings are, and as json -- read back through
+-- accentRule, which puts the numbers json makes of "+2" back into words.
+
+export.DEFAULT_SECTION = "articulationMap"
+export.DEFAULT_KEY = "notationDynamicsDefault"
+
+local function deepCopy(value)
+    if type(value) ~= "table" then return value end
+    local out = {}
+    for key, inner in pairs(value) do out[key] = deepCopy(inner) end
+    return out
+end
+
+local function json()
+    local ok, module = pcall(require, "json")
+    return ok and type(module) == "table" and module or nil
+end
+
+local function canStore()
+    return type(reaper) == "table" and reaper.GetExtState ~= nil
+end
+
+-- Read once per string stored, the tab asking every frame.
+local stored = { raw = nil, dynamics = nil }
+local function storedDefault()
+    if not canStore() then return nil end
+    local raw = reaper.GetExtState(export.DEFAULT_SECTION, export.DEFAULT_KEY)
+    if raw == nil or raw == "" then return nil end
+    if raw ~= stored.raw then
+        stored.raw, stored.dynamics = raw, nil
+        local codec = json()
+        local ok, decoded = false, nil
+        if codec then ok, decoded = pcall(codec.decodeFromJson, raw) end
+        -- Only something with rows and levels: a default that cannot be read is no default,
+        -- and the factory one is what is left.
+        if ok and type(decoded) == "table" and type(decoded.rows) == "table"
+                and #decoded.rows > 0 and type(decoded.levels) == "table" then
+            stored.dynamics = decoded
+        end
+    end
+    return stored.dynamics
+end
+
+-- Whether the person has kept a default of their own.
+function export.hasStoredDefault()
+    return storedDefault() ~= nil
+end
+
+-- Keeps these dynamics -- the levels, the rows and the accent rules -- as the default.
+-- Answers whether it was kept.
+function export.storeDefault(dynamics)
+    if not canStore() or type(dynamics) ~= "table" or type(dynamics.rows) ~= "table" then
+        return false
+    end
+    local codec = json()
+    if not codec then return false end
+    local keep = {
+        levels = deepCopy(dynamics.levels),
+        rows = deepCopy(dynamics.rows),
+        accents = deepCopy(dynamics.accents),
+    }
+    local ok, text = pcall(codec.encodeToJson, keep)
+    if not ok or type(text) ~= "string" then return false end
+    reaper.SetExtState(export.DEFAULT_SECTION, export.DEFAULT_KEY, text, true)
+    return true
+end
+
+-- Forgets it, so the factory one is the default again.
+function export.forgetDefault()
+    if canStore() then
+        reaper.DeleteExtState(export.DEFAULT_SECTION, export.DEFAULT_KEY, true)
+    end
+end
+
+-- What a map with nothing set is read with: the person's own default where they have kept
+-- one, the factory one otherwise. Never stored in a map -- it is what nil means -- and a
+-- fresh table every time, since the tab writes into what it is given.
+function export.standard()
+    local own = storedDefault()
+    if not own then return export.factory() end
+    local dynamics = deepCopy(own)
+    dynamics.standard = true
+    return dynamics
 end
 
 -- The setup a map gets the first time somebody opens the tab and changes anything. The same
@@ -423,7 +514,8 @@ end
 -- each is a small shape rather than a number: what it hits, how long that is held, how long
 -- it takes to fall away, and where it ends up.
 --
---   hit     a level ("f"), or "+2" for that many levels above where the part is standing
+--   hit     a level ("f"), or "+2" for that many levels above where the part is standing --
+--           and "+0.5", "+1.5" or "+2.5" for halfway between two of them
 --   hold    beats the hit is held
 --   fall    beats it takes to get from the hit to where it settles
 --   settle  a level ("p"), "back" for where the part was standing, or "-2" for that many
@@ -463,16 +555,29 @@ export.ACCENT_DEFAULTS = {
                onLegato = true, onShort = true },
 }
 
--- What a hit and a settle can be set to, in the order a menu offers them.
-export.ACCENT_HITS = { "+1", "+2", "+3", "fff", "ff", "f", "mf", "mp", "p", "pp", "ppp" }
+-- What a hit and a settle can be set to, in the order a menu offers them. A hit can go half
+-- a level up as well: halfway between the two levels' numbers, for an accent that should be
+-- heard without being a whole dynamic louder.
+export.ACCENT_HITS = { "+0.5", "+1", "+1.5", "+2", "+2.5", "+3",
+                       "fff", "ff", "f", "mf", "mp", "p", "pp", "ppp" }
 export.ACCENT_SETTLES = { "back", "-1", "-2", "-3", "fff", "ff", "f", "mf", "mp", "p", "pp", "ppp" }
+
+-- A choice as the menus spell it. The json a script is saved with reads "+2" back as the
+-- number 2 and "-1" as -1, and a rule holding a number would be no choice at all -- the
+-- accent would hit where the part already is -- so a number is put back into words here.
+function export.accentChoice(choice)
+    if type(choice) ~= "number" then return choice end
+    local text = choice == math.floor(choice) and string.format("%d", choice)
+        or string.format("%g", choice)
+    return choice > 0 and ("+" .. text) or text
+end
 
 -- The same, as a person reads them.
 function export.accentChoiceLabel(choice)
-    choice = tostring(choice or "")
+    choice = tostring(export.accentChoice(choice) or "")
     if choice == "back" then return "back where it was" end
-    local up = choice:match("^%+(%d+)$")
-    if up then return up .. (up == "1" and " level up" or " levels up") end
+    local up = choice:match("^%+(%d+%.?%d*)$")
+    if up then return up .. (up == "1" and " level up" or up == "0.5" and " level up" or " levels up") end
     local down = choice:match("^%-(%d+)$")
     if down then return down .. (down == "1" and " level under" or " levels under") end
     return export.LABELS[choice] or choice
@@ -495,6 +600,7 @@ function export.accentRule(dynamics, token)
         local mine = nil
         if type(own) == "table" then mine = own[key] end
         if mine == nil then mine = value end
+        if key == "hit" or key == "settle" then mine = export.accentChoice(mine) end
         rule[key] = mine
     end
     return rule

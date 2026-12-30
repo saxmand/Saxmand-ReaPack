@@ -192,7 +192,9 @@ local function notationDynamicsPanel()
 
     reaper.ImGui_TextColored(ctx, colorGrey, isSet
         and "What this instrument plays at each dynamic."
-        or "Nothing set -- these are the standard numbers, and changing any of them makes them this map's own.")
+        or ((notation_dynamics.hasStoredDefault() and "Nothing set -- these are your default numbers"
+                or "Nothing set -- these are the standard numbers")
+            .. ", and changing any of them makes them this map's own."))
     if reaper.ImGui_IsItemHovered(ctx) then
         setToolTipFunc(
             "Used two ways.\n\n" ..
@@ -392,8 +394,8 @@ local function notationDynamicsPanel()
         end
         if reaper.ImGui_IsItemHovered(ctx) then
             setToolTipFunc("Forgets this map's own numbers and accent rules, so it is read with\n" ..
-                "the standard table again -- and stores nothing, so a map that has been\n" ..
-                "in and out of this tab is no bigger for it.")
+                "the default again -- yours, where you have stored one -- and stores\n" ..
+                "nothing, so a map that has been in and out of this tab is no bigger for it.")
         end
     end
 
@@ -457,7 +459,9 @@ local function notationDynamicsPanel()
                 end
                 if reaper.ImGui_IsItemHovered(ctx) then
                     setToolTipFunc("What the accent goes to: a dynamic of its own, or so many\n" ..
-                        "levels above wherever the part is standing when it comes.")
+                        "levels above wherever the part is standing when it comes.\n\n" ..
+                        "A half level is halfway between two levels' numbers: an accent\n" ..
+                        "that is heard without being a whole dynamic louder.")
                 end
 
                 for _, key in ipairs({ "hold", "fall" }) do
@@ -525,9 +529,43 @@ local function notationDynamicsPanel()
             setToolTipFunc("Forgets this map's own accent rules and leaves its numbers alone.")
         end
     end
+
+    --------------------------------------------------------------------
+    -- The person's own default, for every map that sets nothing
+    --------------------------------------------------------------------
+    reaper.ImGui_Spacing(ctx)
+    reaper.ImGui_Separator(ctx)
+    reaper.ImGui_Spacing(ctx)
+    local hasOwnDefault = notation_dynamics.hasStoredDefault()
+    if reaper.ImGui_Button(ctx, "Store as default") then
+        notation_dynamics.storeDefault(dynamics)
+    end
+    if reaper.ImGui_IsItemHovered(ctx) then
+        setToolTipFunc("Keeps this page -- the dynamics, the numbers and the accent rules -- as the\n" ..
+            "default: what every map with nothing set of its own is read with.\n\n" ..
+            "Kept with you, not in a script, so it is the same in every map you open.")
+    end
+    reaper.ImGui_SameLine(ctx)
+    local nothingToRestore = not hasOwnDefault and not isSet
+    if nothingToRestore then reaper.ImGui_BeginDisabled(ctx) end
+    if reaper.ImGui_Button(ctx, "Restore factory default") then
+        notation_dynamics.forgetDefault()
+        if instrumentSettings then instrumentSettings.dynamics = nil end
+    end
+    if nothingToRestore then reaper.ImGui_EndDisabled(ctx) end
+    if reaper.ImGui_IsItemHovered(ctx, reaper.ImGui_HoveredFlags_AllowWhenDisabled()) then
+        setToolTipFunc(nothingToRestore
+            and "This page is already the factory default."
+            or ("Forgets the default you stored, and this map's own numbers and accent rules,\n" ..
+                "so this map -- and every map that sets nothing -- is read with the\n" ..
+                "numbers and accent rules the scripts come with."))
+    end
+    if hasOwnDefault then
+        reaper.ImGui_SameLine(ctx)
+        reaper.ImGui_TextColored(ctx, colorGrey, "A default of your own is stored.")
+    end
 end
 
-local docking = require("imgui_docking")
 local get_articulation_scripts = require("get_articulation_scripts").get_articulation_scripts
 
 
@@ -4950,9 +4988,7 @@ local function loop()
             reaper.ImGui_SetNextWindowSize(ctx, windowW, windowH +8) 
         end 
     end
-    
-    docking.update(ctx)
-    
+
     --reaper.ImGui_SetNextWindowSize(ctx, minimumsWidth + 8, minimumsWidth*1.5, reaper.ImGui_Cond_FirstUseEver())
     local visible, open = reaper.ImGui_Begin(ctx, 'Articulation Creator', true,
     -- reaper.ImGui_WindowFlags_NoDecoration() |
@@ -5274,9 +5310,6 @@ local function loop()
                 end
                 setToolTipFunc("Off shows the Creator as it looks to everybody else: the unfinished tabs, columns and buttons are hidden.\n\nA view only. The same files are loaded either way, nothing about a map changes, and this is only here on your own machine.")
             end
-
-            reaper.ImGui_Separator(ctx)
-            docking.dropdown(ctx)
         end
         
         
@@ -12240,9 +12273,9 @@ end
                                                         .. ".\nThose cells mean something to a person reading this grid, but no script can match them -- nothing comes in to match.\n"
                                                         .. (#linked > 0 and ("The other " .. #linked .. " can be read from a score.") or "")))
                                             end
-                                            reaper.ImGui_SameLine(ctx)
 
-                                            -- The same shape as the icon column's auto fill: it works
+                                            -- The buttons on a line of their own, under what the
+                                            -- grid holds. The same shape as the icon column's auto fill: it works
                                             -- out what it would do, and writing it is one undo step.
                                             local proposals = notation_grid.guessFrom(tableInfo, layers, notation)
                                             if #proposals == 0 then reaper.ImGui_BeginDisabled(ctx) end
@@ -13036,7 +13069,6 @@ end
 
         windowW, windowH = reaper.ImGui_GetWindowSize(ctx)
         windowH = windowH - 8
-        docking.setCurrent(ctx)
         reaper.ImGui_End(ctx)
     end
 

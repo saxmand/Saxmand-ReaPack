@@ -399,9 +399,11 @@ export.byName = {
     { "sfz",           "Accent" },
     { "whole tone trill", "Trills Major" },
     { "wholetone trill",  "Trills Major" },
+    { "whole step trill", "Trills Major" },
     { "major trill",   "Trills Major" },
     { "trill maj",     "Trills Major" },
     { "half tone trill", "Trills Minor" },
+    { "half step trill", "Trills Minor" },
     { "trill",         "Trills Minor" },
     { "measured tremolo", "Tremolo Measured" },
     { "tremolo measured", "Tremolo Measured" },
@@ -410,6 +412,7 @@ export.byName = {
     { "tremolo",       "Tremolo" },
     { "trem",          "Tremolo" },
     { "snap",          "Snap Pizzicato" },
+    { "bartok",        "Snap Pizzicato" },
     { "pizzicato",     "Pizz." },
     { "pizz",          "Pizz." },
     { "col legno",     "Col Legno" },
@@ -434,18 +437,55 @@ export.byName = {
     { "senza sord",    "Senza Sordino" },
     { "up bow",        "Up Bow" },
     { "down bow",      "Down Bow" },
+    -- Last, so a name saying more than the vibrato -- "Legato - No Vib." -- is read for
+    -- the rest of what it says.
+    { "no vib",        "Non Vibrato" },
+    { "molto vib",     "Molto Vibrato" },
 }
 
+-- A name as words: lower case, with anything between them that is not a letter or a digit
+-- made one space, so "Whole-Step Trill", "trill_maj" and "Legato - No Vib." read the way
+-- they are said.
+local function wordsOf(name)
+    local said = tostring(name or ""):lower():gsub("[^%w]+", " ")
+    return said
+end
+
+-- The icons' own words, for a name with no icon: "Portamento", "Fall" or "Sul C" says what
+-- an icon would have. Longest first, so "pizz bartok" is read before "pizz"; built once,
+-- the tab asking every frame.
+local iconWords
+local function iconWordsInOrder()
+    if not iconWords then
+        iconWords = {}
+        for icon, marking in pairs(export.byIcon) do
+            iconWords[#iconWords + 1] = { wordsOf(icon), marking }
+        end
+        table.sort(iconWords, function(a, b)
+            if #a[1] ~= #b[1] then return #a[1] > #b[1] end
+            return a[1] < b[1]
+        end)
+    end
+    return iconWords
+end
+
 -- The marking an articulation looks like it is for, or nil where nothing says.
+--
+-- The icon first, then the name: the phrases above anywhere in it, then an icon's word as a
+-- word of its own -- whole, because the icons have short ones, and "ord" is in "chord".
 --
 -- Nil rather than a guess: an articulation the map has nothing to say about is better left
 -- empty than pointed at the wrong marking, which somebody then has to notice and undo.
 function export.guessFor(icon, name)
     if icon and export.byIcon[icon] then return export.byIcon[icon], "icon" end
-    local said = tostring(name or ""):lower()
+    local said = wordsOf(name)
     if said ~= "" then
         for _, pair in ipairs(export.byName) do
             if said:find(pair[1], 1, true) then return pair[2], "name" end
+        end
+        local padded = " " .. said .. " "
+        for _, pair in ipairs(iconWordsInOrder()) do
+            if padded:find(" " .. pair[1] .. " ", 1, true) then return pair[2], "name" end
         end
     end
     return nil

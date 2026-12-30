@@ -334,9 +334,14 @@ function export.shape(markings, dynamics, opts)
 
     -- One point to a position. A later word about the same place replaces an earlier one,
     -- which is what lets a hairpin take over the level written under its start.
+    --
+    -- A level can be half of one: { level = "mf", half = "f" } is halfway between the two,
+    -- which is what an accent half a level up hits. The point then carries both.
     local at = {}
     local function put(ppq, level, ramp, sudden)
-        at[ppq] = { ppq = ppq, level = level, ramp = ramp, sudden = sudden }
+        local half
+        if type(level) == "table" then level, half = level.level, level.half end
+        at[ppq] = { ppq = ppq, level = level, half = half, ramp = ramp, sudden = sudden }
         return at[ppq]
     end
 
@@ -392,10 +397,20 @@ function export.shape(markings, dynamics, opts)
         lastHairpin = { gradual = hairpin.gradual, ppq = hairpin.ppq }
     end
 
-    -- A hit or a settle as a level: one written out, or so many levels from another.
+    -- A hit or a settle as a level: one written out, or so many levels from another. Half
+    -- a level more is halfway to the next one, answered as both of them -- and as the one
+    -- where there is no next one to be halfway to, at the top of what the instrument has.
     local function resolve(choice, from, gradual)
-        local by = tonumber(tostring(choice):match("^[%+%-](%d+)$"))
-        if by then return export.step(dynamics, from, gradual, by) end
+        local by = tonumber(tostring(choice):match("^[%+%-](%d+%.?%d*)$"))
+        if by then
+            local whole = math.floor(by)
+            local level = export.step(dynamics, from, gradual, whole)
+            if by > whole then
+                local next = export.step(dynamics, from, gradual, whole + 1)
+                if next ~= level then return { level = level, half = next } end
+            end
+            return level
+        end
         return export.snap(dynamics, choice) or from
     end
 
@@ -442,7 +457,9 @@ function export.shape(markings, dynamics, opts)
         end
         local base = standing or export.snap(dynamics, option(opts, "startLevel"))
         local hit = resolve(rule.hit, base, "crescendo")
-        local settle = rule.settle == "back" and base or resolve(rule.settle, hit, "diminuendo")
+        -- So many levels under a hit halfway between two is counted from the lower of them.
+        local hitLevel = type(hit) == "table" and hit.level or hit
+        local settle = rule.settle == "back" and base or resolve(rule.settle, hitLevel, "diminuendo")
         local hold = round((tonumber(rule.hold) or 0) * ppqPerBeat)
         local fall = round((tonumber(rule.fall) or 0) * ppqPerBeat)
         -- Hitting where the part already is and settling there is nothing happening.
@@ -521,10 +538,10 @@ function export.shape(markings, dynamics, opts)
         for i, point in ipairs(points) do
             local before = points[i - 1]
             if before and not before.ramp and not point.sudden
-                    and before.level ~= point.level then
+                    and (before.level ~= point.level or before.half ~= point.half) then
                 if point.ppq - ease > before.ppq then
                     eased[#eased + 1] = { ppq = point.ppq - ease, level = before.level,
-                                          ramp = "ease" }
+                                          half = before.half, ramp = "ease" }
                 else
                     before.ramp = "ease"
                 end
@@ -560,6 +577,9 @@ function export.pointsFor(points, dynamics, row)
     local out = {}
     for i, point in ipairs(points or {}) do
         local value = export.valueNear(dynamics, row, point.level)
+        -- Halfway between two levels is halfway between their numbers.
+        local other = value and point.half and export.valueNear(dynamics, row, point.half)
+        if other then value = round((value + other) / 2) end
         if value then
             out[#out + 1] = { ppq = point.ppq, value = value, shape = point.ramp and 1 or 0 }
             local after = points[i + 1]
