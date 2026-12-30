@@ -1,7 +1,7 @@
 -- @description Articulation Scripts
 -- @author Saxmand
 -- @package Articulation Scripts
--- @version 1.9.6
+-- @version 1.9.7
 -- @about
 --   A complete system for the MOST advanced articulation system
 --
@@ -28,11 +28,20 @@
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Popup List Overview Surface.lua
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Converter.lua
 -- @changelog
+--   Scripts need regenerating for the changes to the generated scripts to take effect.
+--   Changed
+--   + An empty Channel or Transpose no longer undoes what an earlier layer chose. A layer
+--     now sets the channel or the transpose only where its articulation has one, and a
+--     later layer that has one still wins. With nothing set, notes go out on channel 1,
+--     untransposed. Emptying one of these cells in the Creator now leaves it empty instead
+--     of filling in 1 or 0.
+--   + Keyswitches of an articulation with no channel of its own go out on the channel the
+--     earlier layers chose, so they reach the same instrument as the note.
 --   Fixed
---   + OCR on Windows: pressing Escape in the screen snip no longer freezes REAPER for three
---     minutes, which Windows showed as Not Responding. To cancel a reading on Windows, press
---     Escape twice: once to close the screen snip and once more to stop waiting for it. The
---     OCR button's tooltip says so.
---   + The Converter no longer stops with "bad argument #1 to 'TakeIsMIDI'" when the take it
---     was showing has been deleted, for example by an undo. A deleted take, item or track
---     is let go of rather than read.
+--   + Sustain pedal: in scripts that send on more than one channel, releasing the pedal
+--     now releases it on every channel it was pressed on, not only the one in use, so
+--     notes on an earlier channel no longer keep sustaining.
+--   + A note whose articulations have no Transpose no longer keeps the previous note's.
+--   + Creator: when a script was opened, Transpose and Interval showed as empty fields that
+--     could not be clicked until another field in the table had been selected. They now
+--     show their values straight away.
