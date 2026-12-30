@@ -2043,7 +2043,8 @@ function multipleSelectionOptions(title, modifierNames)
     end
     reaper.ImGui_TextColored(ctx, 0x777777FF, "Fill in options for " .. shownTitle .. ":")
     if not modifierSettings[title] then
-        modifierSettings[title] = modifierNames[1]
+        -- Where the table already drew it from: see startingModifier.
+        modifierSettings[title] = features.startingModifier(title) or modifierNames[1]
     end
     for i, name in ipairs(modifierNames) do
         isSelected = modifierSettings[title] == name
@@ -10152,7 +10153,9 @@ end
                                 end
                                 
                                 function findChannelOffset(row) 
-                                    return tableInfo[row]["Channel"] and (tableInfo[row]["Channel"] - 1) or 0
+                                    -- An emptied cell is "", which is no channel: channel 1.
+                                    local channel = tonumber(tableInfo[row]["Channel"])
+                                    return channel and (channel - 1) or 0
                                 end
                                 
                                 if playingArticulationTime and reaper.ImGui_IsMouseReleased(ctx, 0) and mouseOrKeyHasTriggeredArticulation == "mouse" then 
@@ -10605,7 +10608,12 @@ end
                                                 reaper.ImGui_SetCursorPosY(ctx, reaper.ImGui_GetCursorPosY(ctx) + cellDrop)
                                             end
                                             columnName = mappingType[column]
-                                            modify = modifierSettings[columnName] and modifierSettings[columnName] or "same"
+                                            -- A map saved before this column was given a fill-in option
+                                            -- has none for it: it starts where its header would put it.
+                                            -- The "same" this fell back on matched no option, so no
+                                            -- field was drawn and the cells could not be clicked.
+                                            modify = modifierSettings[columnName]
+                                                or features.startingModifier(columnName) or "Same"
                                             --modify = tableInfo[row][columnName .. "Type"] and tableInfo[row][columnName .. "Type"] or "Same"
                                             if columnName == "Title" then 
                                                 -- The colour box sits beside the name it colours rather

@@ -136,7 +136,10 @@ export.list = {
       lanes = true,
       button = { panel = "mappings", at = 50, name = "Channel", key = "X", ctrl = true,
         tip = "Send articulation and note to sepecific channel." },
-      editor = { kind = "increment", width = "set", min = 1, max = 16, default = 1 },
+      -- No default: an empty Channel leaves the channel to the layers before it, and
+      -- channel 1 if none of them names one. A default filled an emptied cell back in
+      -- with 1, so a later layer always chose the channel.
+      editor = { kind = "increment", width = "set", min = 1, max = 16 },
       state = {
           { phase = "afterNoteArrays", at = 10, lines = {
               { "channelNumber = 0;" },
@@ -202,7 +205,9 @@ export.list = {
       lanes = true,
       button = { panel = "extras", at = 10, column = 1, name = "Transpose", key = "T", ctrl = true,
         tip = "Transpose notes when articulation is selected." },
-      editor = { kind = "increment", width = "set", min = -127, max = 127, default = 0 },
+      -- No default, for the reason Channel has none: an empty Transpose leaves the note
+      -- as the layers before it transposed it.
+      editor = { kind = "increment", width = "set", min = -127, max = 127 },
       state = { { phase = "afterChannelOutput", at = 10, lines = {
           { "transpose = 0;", after = 1 },
       } } },
@@ -559,6 +564,19 @@ function export.find(columnName)
         if n then return f, tonumber(n) end
     end
     return nil
+end
+
+-- The fill-in option a column starts on: its default, or else the first it lists, which is
+-- what its header picks the first time it is opened.
+--
+-- A map remembers the options as they were left, and one saved before a column had been
+-- given one does not have it. Read as nothing, such a column drew no field at all: its
+-- cells looked empty and could not be clicked until the header had been opened.
+function export.startingModifier(columnName)
+    local entry = export.find(columnName)
+    local selection = entry and entry.selection
+    if not selection then return nil end
+    return selection.default or (selection.modifiers and selection.modifiers[1])
 end
 
 -- The keys of the columns that have been retired.
