@@ -1,7 +1,7 @@
 -- @description Articulation Scripts
 -- @author Saxmand
 -- @package Articulation Scripts
--- @version 1.9.7
+-- @version 1.9.8
 -- @about
 --   A complete system for the MOST advanced articulation system
 --
@@ -28,20 +28,12 @@
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Popup List Overview Surface.lua
 --   [main=midi_editor,midi_inlineeditor,main] Saxmand_Articulation_Converter.lua
 -- @changelog
---   Scripts need regenerating for the changes to the generated scripts to take effect.
 --   Changed
---   + An empty Channel or Transpose no longer undoes what an earlier layer chose. A layer
---     now sets the channel or the transpose only where its articulation has one, and a
---     later layer that has one still wins. With nothing set, notes go out on channel 1,
---     untransposed. Emptying one of these cells in the Creator now leaves it empty instead
---     of filling in 1 or 0.
---   + Keyswitches of an articulation with no channel of its own go out on the channel the
---     earlier layers chose, so they reach the same instrument as the note.
+--   + Creator: a CC cell can be emptied. Deleting its value leaves it empty, so no CC is
+--     sent for that articulation. Before, it became 0, which is sent, so a CC could not be
+--     taken off an articulation again.
 --   Fixed
---   + Sustain pedal: in scripts that send on more than one channel, releasing the pedal
---     now releases it on every channel it was pressed on, not only the one in use, so
---     notes on an earlier channel no longer keep sustaining.
---   + A note whose articulations have no Transpose no longer keeps the previous note's.
---   + Creator: when a script was opened, Transpose and Interval showed as empty fields that
---     could not be clicked until another field in the table had been selected. They now
---     show their values straight away.
+--   + Creator: deleting a value with several articulations selected now empties it in all
+--     of them when the column is set to Increment or Even Divided. Increment used to leave
+--     the other rows as they were (text columns got " 1", " 2" and so on), and Even
+--     Divided did nothing.
