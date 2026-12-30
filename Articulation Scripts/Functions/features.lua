@@ -570,6 +570,31 @@ function export.find(columnName)
     return nil
 end
 
+-- The column a value in a row belongs to, by the whole of its name.
+--
+-- A row keeps more than one value for some columns: a filter its second number and how the
+-- two are compared (FilterVelocity2, FilterVelocityType), a Note column its velocity and its
+-- hold (Note1Velocity, Note1Held). Those are the column's name with one of these after it.
+--
+-- Not a search for the column's name inside the key, which is what the generator used to
+-- do: "Velocity" is inside FilterVelocity, "Channel" inside FilterChannel and "Note1" inside
+-- Note12, so a filter taken out of the table was still generated whenever the column it
+-- shares a word with was in it.
+--
+-- nil for a key that is no column's, such as Id or isLane.
+local KEY_ENDINGS = { "Type", "Held", "Velocity" }
+function export.columnOfKey(key)
+    if type(key) ~= "string" then return nil end
+    if export.find(key) then return key end
+    for _, ending in ipairs(KEY_ENDINGS) do
+        local base = key:match("^(.+)" .. ending .. "$")
+        if base and export.find(base) then return base end
+    end
+    local base = key:match("^(.-)%d+$")
+    if base and base ~= "" and export.find(base) then return base end
+    return nil
+end
+
 -- The fill-in option a column starts on: its default, or else the first it lists, which is
 -- what its header picks the first time it is opened.
 --
