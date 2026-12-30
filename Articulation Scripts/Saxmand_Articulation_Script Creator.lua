@@ -6095,7 +6095,12 @@ len > 0 ? (
                             -- Not again while a reading is waited for: its key would start a
                             -- second over the first, which would go on watching unseen.
                             name = "OCR", refocus = true, command = "art.ocr", sameLine = true, func = function() if not ocrJob then run_ocr = true; first_ocr_run = 0 end end,
-                            tip = 'Read screen text. This is a new experimental feature.\nYou need to install Tesseract; if it is missing, pressing this says how.\n\nRight-click for what the reading keeps.',
+                            -- On Windows the snip's escape closes the snip only: the popup
+                            -- waiting for it takes a second (see drawOcrProgress).
+                            tip = 'Read screen text. This is a new experimental feature.\nYou need to install Tesseract; if it is missing, pressing this says how.\n'
+                                .. (tostring(reaper.GetOS and reaper.GetOS() or ""):match("^Win")
+                                    and '\nTo cancel, press escape twice: once to close the screen snip,\nand once more to stop waiting for it.\n' or '')
+                                .. '\nRight-click for what the reading keeps.',
                             -- What the reading keeps. The lines are the module's, not this
                             -- button's: a filter added there is a line here without this
                             -- knowing what it says. Everything is kept unless a filter is
