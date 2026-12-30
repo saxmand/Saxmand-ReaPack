@@ -6687,8 +6687,8 @@ len > 0 ? (
                                     -- same letter is what it would have meant anyway. Anything else that
                                     -- is not a number is nothing -- the filter above keeps it from
                                     -- arriving at all, and this keeps it from being stored if the filter
-                                    -- is not there to. An emptied cell never reaches it: that is a number
-                                    -- by now, whatever the column says its empty value is.
+                                    -- is not there to. An emptied cell comes out of it as nil, which is
+                                    -- as empty as the "" it went in as.
                                     local follows = takesAToggle and mapping_handling.isToggleValue(stringFix)
                                     if follows then
                                         stringFix = "T"
@@ -6696,9 +6696,14 @@ len > 0 ? (
                                         stringFix = nil
                                     end
                                     local counter = notNumber and 1 or 0
-                                    
+                                    -- Emptied: nothing is a value too, and the same one for every row
+                                    -- of the selection, as there is nothing to count up from. Counting
+                                    -- used to leave the other rows as they were, and the text columns
+                                    -- wrote " 1", " 2" and so on into them.
+                                    local emptied = stringInput == nil or stringInput == ""
+
                                     for _, rowKey in ipairs(selectedArticulationsCountKeys) do
-                                        if same or follows or #selectedArticulationsCountKeys == 1 then
+                                        if same or follows or emptied or #selectedArticulationsCountKeys == 1 then
                                             setNewTableValue(rowKey, columnName, stringFix)
                                         else
                                             if notNumber then
@@ -7575,9 +7580,8 @@ len > 0 ? (
                             
                             -- The cell of a column set to Even Divided.
                             --
-                            -- clearedTo is what emptying the field is worth, as in modifyIncrement: the
-                            -- division is a number from 0 up, so an emptied field is the bottom of it
-                            -- rather than nothing at all.
+                            -- clearedTo is what emptying the field is worth, as in modifyIncrement, and
+                            -- emptying it empties the whole selection: there is nothing to divide.
                             --
                             -- The division happens here, when a value is typed into the column, and
                             -- nowhere else. It used to be worked out every frame from globals left
@@ -7594,7 +7598,16 @@ len > 0 ? (
 
                                 if ret and not mainLaneRow then
                                     local typed = tonumber(numberWithinMinMax(stringInput, 0, 127, clearedTo))
-                                    if typed then
+                                    if stringInput == nil or stringInput == "" then
+                                        -- Emptied: every row of the selection is emptied, as there is
+                                        -- nothing to divide. It used to be left as it was.
+                                        local cleared = numberWithinMinMax(stringInput, 0, 127, clearedTo)
+                                        local keys = selectedArticulationsCountKeys or {}
+                                        if #keys == 0 then keys = { row } end
+                                        for _, rowKey in ipairs(keys) do
+                                            setNewTableValue(rowKey, columnName, cleared)
+                                        end
+                                    elseif typed then
                                         -- The value typed goes in first, so the ends of the division
                                         -- are read back with this keystroke in them.
                                         setNewTableValue(row, columnName, typed)

@@ -97,8 +97,12 @@ export.list = {
       labelFromKey = true, width = { sample = "CC127 X" }, lanes = true,
       button = { panel = "mappings", at = 20, name = "Controller", key = "C", ctrl = true, buttonType = "popup",
         tip = "Add a CC switch to the articulation.\nOn a layer holding a single articulation -- a toggle -- the value\ncan be written as T, and then follows the toggle: 127 while it is on,\n0 when it goes off." },
+      -- An emptied cell is empty, as Program's is: no CC sent. It used to become 0, which
+      -- is a value that gets sent, so a CC once typed into a row could not be taken off it
+      -- again. Every send site reads the cell through tonumber, and the generator leaves
+      -- an empty cell out.
       editor = { kind = "increment", width = "set", min = 0, max = 127, evenDivided = true,
-        default = 0, toggleValue = true },
+        default = "", toggleValue = true },
       selection = { kind = "options",  modifiers = { "Same", "Increment", "Even Divided" }, default = "Same" },
     },
 
